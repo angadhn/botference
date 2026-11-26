@@ -126,6 +126,8 @@ function versions(h) {
 }
 // the post's own text, in place: as much as the Feed shows (the head), the rest behind "more"; a truncated body says where the rest is
 function bodyOf(h) {
+  // a post that came back from Older posts by a note or a response: its text is fetched at the next refresh, or here at once
+  if (h.body_state === 'pending') return `<div class="hub-entry-body hub-older-body"><div class="moremsg"><button type="button" class="link" data-act="read" data-key="${escHtml(h.key)}">Read it here</button> <span class="mut">(its text comes with the next refresh)</span></div></div>`;
   if (!h.body_head) return h.excerpt ? `<div class="hub-entry-body"><p>${t(h.excerpt, 300)}</p></div>` : '';
   const quote = x => x.replace(/<blockquote/g, '<blockquote class="hub-quote"');
   // each piece of a post's text travels inside an inert <template> (a browser cannot let anything in it close the page's own
@@ -176,12 +178,14 @@ function pager(data, base) {
   return links.length ? `<nav class="hub-pages" aria-label="pages">${links.join('')}</nav>` : '';
 }
 // What waits, one plain line a blyg (following.mjs view: `waiting`). No number.
+// One sentence a blyg, for its one reason (following.mjs WAIT_REASONS, waitOf).
 const WAIT_WORDS = Object.freeze({
-  new_waiting: 'some of its newer posts are still to come: the last refresh ran out of time or requests before it reached them, and the next one brings them',
   new_failing: 'its newer posts could not be fetched; they are asked for again a little later',
+  run_spent: 'some of its newer posts are still to come: the last refresh ran out of time or requests before it reached them, and the next one brings them',
+  share_spent: 'some of its newer posts are still to come: it had more new posts than one refresh fetches from one blyg, and the next refresh brings the rest',
   mass_edit: 'it changed many posts you had read: they wait in the Archive, marked "edited again"',
 });
-const waitingLines = data => (data.waiting || []).map(w => `<p class="mut hub-waiting" data-origin="${t(w.origin, 500)}">${t(w.blyg_title || w.origin, 160)}: ${w.why.map(x => escHtml(WAIT_WORDS[x] || '')).filter(Boolean).join('; ')}.</p>`).join('');
+const waitingLines = data => (data.waiting || []).filter(w => WAIT_WORDS[w.why]).map(w => `<p class="mut hub-waiting" data-origin="${t(w.origin, 500)}">${t(w.blyg_title || w.origin, 160)}: ${escHtml(WAIT_WORDS[w.why])}.</p>`).join('');
 
 // An Archive line: an Unread button that puts it back in the Feed, kind, blyg, title or first words, dates, Open original. NO text of the post.
 // A post held there with a newer wording (archived_changed) says "edited again" and offers Mark read (keep it read, at the newer version).

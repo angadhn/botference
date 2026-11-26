@@ -684,12 +684,13 @@ choice; never asked until you resume it), *unreachable* (it could not be asked:
 asked again after 10 minutes, then 20, doubling up to 6 hours, and **Retry**
 forces it) or *gone* (it answered three times in a row without a manifest or
 index; not asked again until you resume it). A post is *new*, *opened* (you opened
-it), *responded* (you exported a note for it), *edited* (you had ticked it, and a real
+it), *noted* (you made a highlight or comment on its page and have not exported the note yet),
+*responded* (you exported a note for it), *edited* (you had ticked it, and a real
 edit brought it back: "edited since you read it"), *older* (unread, but it stepped aside
 when newer posts came in at a limit: see "Limits"; listed under **Older posts**, without
-its text), *archived* (you ticked it as read) or
+its text), *older_opened* (the same, for a post you had opened: it comes back *opened*), *archived* (you ticked it as read) or
 *archived_changed* (still in the Archive, but a newer wording exists that you have not
-read: the Archive line says "edited again"). The first four are in the Feed; opening a
+read: the Archive line says "edited again"). The first five are in the Feed; opening a
 post never archives it, only your own tick does. (Older versions also had *seen*; a post
 stored that way is loaded as *new*.)
 
@@ -698,15 +699,20 @@ refresh at most 200 requests and 60 seconds, and 50 post documents per blyg. The
 **new post always comes in**. When a blyg then holds more unread posts than its limit, its *oldest* unread posts step
 aside (state *older*), and when all blygs together hold more than theirs, the oldest of all step aside first. A post that
 steps aside is never deleted and never marked read: a small record of it stays (its blyg, kind, title or first words,
-dates and page address, about a third of a kilobyte, at most 1,000 per blyg; past that the oldest leave the list and are
-read back again in their turn), and only its stored text is let go, so what is kept stays bounded. A starred post, one you
-answered (*responded*) and one that came back *edited* never step aside. The Feed's **Older posts** pages back through the
+dates and page address, about a third of a kilobyte, at most 1,000 per blyg not counting starred ones, which are never
+dropped: so at most 1,000 plus your stars, 500 at most; past that the oldest unstarred leave the list and are read back again
+in their turn), and only its stored text is let go, so what is kept stays bounded. The newest posts up to the limit, a
+starred post, one you made a note on (*noted*) or answered (*responded*), and one that came back *edited* never step aside;
+a note made on, or exported for, a post that had stepped aside brings it back into the Feed (its text comes with the next
+refresh, or at once with **Read it here**), and one you had opened comes back *opened*. The Feed's **Older posts** pages back through the
 posts it holds and then through these; **Read it here** on one fetches its text again from its blyg (one request, through
 the same guard as every other) and the page says so if that fails. As you read and there is room again, the reading back
 brings the newest of them back into the Feed, with their text, before it reads any further back. Nothing is held back in
-silence: if a refresh leaves new posts of a blyg waiting (it ran out of time or requests, or that blyg's share of them, or
-its new posts are failing and wait for a back-off), or a blyg changed many posts you had read, the Feed says so in one
-plain line for that blyg.
+silence: if a blyg's new posts are failing (they wait for a back-off), or a refresh left some waiting because it ran out of
+time or requests, or because that blyg had more new posts than one refresh fetches from one blyg, or a blyg changed many
+posts you had read, the Feed says so in one plain line for that blyg, giving its one reason (the first of these that is
+true). Deleting the text of posts that step aside is bounded too: at most 20 texts a refresh (40 for any other action); the
+rest are deleted by later refreshes' sweeps, 20 at a time.
 A blyg's index and every post document must come from inside the blyg's own
 origin (same scheme, host and port, under its path), also after redirects: a
 manifest that points elsewhere is refused and the reason is shown beside the
@@ -814,10 +820,11 @@ refresh or top-up runs at a time (a lease kept in the store, which lapses if its
 is deleted only once it is an hour old. A `following.json` of the older layout (every post inside it) is converted on first
 read; it is copied to `following-pre-shard.json` until the conversion is done, and a conversion that is cut short is
 simply done again. The layout is numbered in `following.json` (`layout`): 4 since the limits were turned round (a feed may
-hold *older* records). A store of layout 3 is moved to 4 on its first read by one write of `following.json` and nothing
-else; an engine of an older layout then refuses to write to it ("the Hub is being updated") instead of reading an older
-record as a new post with no text. To go back to older code, set `layout` back to 3 by hand first (its *older* posts then
-show as new, without text, until a refresh or a tick). A post keeps its last 10 versions in its history.
+hold *older* records), 5 since *noted* and *older_opened* (and a named cause for what waits). A store of layout 3 or 4 is
+moved to 5 on its first read by one write of `following.json` and nothing else; an engine of an older layout then refuses
+to write to it ("the Hub is being updated") instead of reading a record it does not know as a new post with no text. To
+go back to older code, set `layout` back to that code's number by hand first (posts in states it does not know then show
+as new, without text, until a refresh or a tick). A post keeps its last 10 versions in its history.
 
 ## Reading in the Hub
 

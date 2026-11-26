@@ -5543,6 +5543,12 @@ export function handler(req, res) {
       dedupe.remember(thread);
       store.savePage(page);
       broadcast({ type: 'page', url: page.url });
+      // a note of the owner's on a followed post: it is `noted` in the Hub, so it never steps aside at a limit (one that had
+      // already stepped aside comes back). The answer says when it could not be marked.
+      const posted = hosted.isOwner(req) && page.blyg && page.blyg.status === 'blyg' ? page.blyg.item : null;
+      if (posted) following.noteMove(posted.origin, posted.id, 'note')
+        .then(m => { if (!m.moved && !['its blyg is not followed', 'that post is not held in the Hub'].includes(m.why) && m.read !== 'responded' && m.read !== 'edited') console.warn(`[following] a note was not marked in the Hub: ${m.why}`); })
+        .catch(e => console.warn(`[following] ${e.message}`));
       startGaps(page, thread.id, thread.msgs && thread.msgs[0], threadGaps);
       // a new mark on the document is a new line in the log — and the SECOND
       // one on a page is what brings the log into being at all
@@ -6791,11 +6797,17 @@ export function handler(req, res) {
       // (a message's gaps were written when it was sent: the export asks no agent)
       try { file = exportPage(page, cfg, now, mode, { post }); }
       catch (e) { return fail(res, 500, `export failed: ${e.message}`); }
-      // a note for a post the reader follows: that post is now `responded` on the list
+      // a note for a post the reader follows: that post is now `responded` on the list (one that had stepped aside comes back).
+      // Whatever the Hub answers is said: in the answer (`followed`) and, when it was not marked, in the log too.
+      let followed = '';
       try {
         const posted = page.blyg && page.blyg.status === 'blyg' ? page.blyg.item : null;
-        if (posted) following.markResponded(posted.origin, posted.id).catch(e => console.warn(`[following] ${e.message}`));
-      } catch (e) { console.warn(`[following] ${e.message}`); }
+        if (posted) {
+          const m = await following.noteMove(posted.origin, posted.id, 'respond');
+          followed = m.moved ? 'responded' : `not marked responded in the Hub: ${m.why}`;
+          if (!m.moved && m.why !== 'its blyg is not followed') console.warn(`[following] ${followed}`);
+        }
+      } catch (e) { followed = `not marked responded in the Hub: ${String(e && e.message).slice(0, 200)}`; console.warn(`[following] ${e.message}`); }
       // …and a PDF is also logged: one row in the vault's reading log
       // (Clippings/read-links.md), tagged papers, linking the note just
       // written (export.mjs, logExportedPaper). `words` and `published` are
@@ -6814,7 +6826,7 @@ export function handler(req, res) {
         gapStyleOf(cfg.gap_style).refused, gapAgentOf(cfg.gap_agent).refused,
         gapExportOf(cfg.gap_export).refused].filter(Boolean).join('; ');
       ok(res, { path: file, mode, logged: logged.logged, log: logged.log, ...(warning ? { warning } : {}),
-        ...gapCounts(page) });
+        ...(followed ? { followed } : {}), ...gapCounts(page) });
     });
   }
   // The 'studio' export target (config.js EXPORT_TARGETS): the same page as

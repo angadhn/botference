@@ -271,7 +271,7 @@ test('every post\'s text is kept in a file of its own beside the list; capped, t
   assert.ok(Math.max(...sizes) <= F.LIMITS.bodyBytes + 200, `no body over the cap (${Math.max(...sizes)})`);
   const items = Object.fromEntries(Object.values(state.items).map(i => [i.id, i]));
   assert.deepEqual([items[short].body_state, items[long].body_state], ['whole', 'truncated']);
-  assert.deepEqual(F.BODY_STATES, ['whole', 'truncated', 'none']);
+  assert.deepEqual(F.BODY_STATES, ['whole', 'truncated', 'none', 'pending']);
   assert.match(fs.readFileSync(path.join(r.bodies, `${items[short].body}.html`), 'utf8'), /a short fragment/);
   assert.ok(fs.readFileSync(path.join(r.bodies, `${items[long].body}.html`), 'utf8').endsWith('</p>'), 'a truncated body is still well formed');
   // withdrawn: its file goes

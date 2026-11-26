@@ -183,10 +183,12 @@ await test('exporting a note for a followed post sets it responded', async () =>
   const hints = { blyg: `${A}blyg.json`, json: `${A}items/${EID}.json` };
   await POST(B, '/page', { url: PAGE2, title: 'A made-up fragment', blyg_hints: hints });
   await POST(B, '/thread', { url: PAGE2, quote: 'short invented', msg: { text: 'my reply' }, blyg_hints: hints });
-  assert.equal((await dataOf()).entries.find(e => e.head.id === EID).head.read, 'new');
+  await new Promise(res => setTimeout(res, 50)); // (the note is marked in the Hub after the answer)
+  assert.equal((await dataOf()).entries.find(e => e.head.id === EID).head.read, 'noted', 'a note of the owner\'s: noted, so it never steps aside');
   const before = web.requests.length;
   const r = await POST(B, '/export', { url: PAGE2, mode: 'all', blyg_hints: hints });
   assert.equal(r.status, 200, r.body);
+  assert.equal(r.json.followed, 'responded', 'the answer says what the Hub did');
   assert.ok(web.requests.slice(before).some(u => u.endsWith(`items/${EID}.json`)),
     'the export asks the post\'s own site for its words even though the list knows the post (the list keeps only an excerpt)');
   assert.equal((await dataOf()).entries.find(e => e.head.id === EID).head.read, 'responded');

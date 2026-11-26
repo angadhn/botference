@@ -22,7 +22,7 @@
 //   READ_STATES     where a post is: in the Feed (new, opened, responded,
 //                   edited), stepped aside to make room (older), or in the
 //                   Archive (archived, archived_changed): moveRead
-//   HOLD_STATES     whether a blyg's last refresh left new posts of it waiting: moveHold
+//   HOLD_STATES     whether a blyg's last refresh left new posts of it waiting, and why: moveHold
 //   BACKFILL_MODES  how far back one blyg has been read, a fault named
 //                   in the mode (paused_bad_documents):    moveBackfill
 //   RUN_STATES      the run lease (in the store): whether a refresh or a top-up is going, in all invocations: moveRun
@@ -64,7 +64,7 @@
 // without text (its text is released), and the Feed's "Older posts" pages back through it; reading one fetches its text again.
 // Never stepped aside: a starred post, one responded to (a note was exported), an edited one (it was read before). Nothing is held
 // back at the limit any more. What may still wait (a run's time or requests, a blyg's fair share of them, a failing back-off) is
-// said: the blyg's HOLD_STATES (`held`) puts one plain line on the page for that blyg. When there is room again (the owner reads),
+// said: the blyg's HOLD_STATES (its cause) puts one plain line on the page for that blyg. When there is room again (the owner reads),
 // the reading back brings the newest older posts back first, with their text, before it reads any further back.
 //
 // THE EDIT RULE. A real edit (a new content_hash) of a post the owner read returns it to the Feed as `edited` at most once in 7
@@ -174,9 +174,11 @@ export function moveBlyg(b, ev) { b.state = blygMachine.to(b.state, ev); return 
 //   archived         — ticked by the owner (and only by the owner's own tick); it keeps a small record and no text
 //   archived_changed — still in the Archive, but a newer wording exists that the owner has not read: it could not come back
 //                      yet (its window, or its blyg's quota, see LIMITS.edit*); the Archive says "edited again"
+//   noted            — in the Feed; the owner made a note on it (a highlight or comment on its page) not exported yet
 //   older            — unread, but stepped aside when its blyg (or the Hub) was over its limit and newer posts came in: a slim
 //                      record in its blyg's feed document, no text (released), listed under the Feed's "Older posts". Never
 //                      archived by this, never counted against the limits.
+//   older_opened     — the same, for a post that had been opened: it comes back `opened` (the mark it had)
 // There used to be a `seen` state (the dot only) and an `edited_after_read` marker beside `new`: a stored `seen` loads as `new`, a
 // stored `edited_after_read` as `edited`.
 //
@@ -191,30 +193,37 @@ export function moveBlyg(b, ev) { b.state = blygMachine.to(b.state, ev); return 
 //   respond   a note for the post was exported (a post in the Archive is not moved by one)
 //   resurface a real edit to a post that was opened (and is still unread) → new
 //   renew     the owner's own "mark new" on an opened post
-//   step_aside  over a limit, an unread post that is neither starred, responded to nor edited: Feed → older (stepAside)
-//   restore     the reading back fetched an older post's text again, when its blyg has room: older → new
+//   note        the owner made a note on the post (the companion's highlight or comment on its page): → noted. From older or
+//               older_opened it comes back to the Feed at once; its text is fetched at the next refresh (body_state none)
+//   step_aside  over a limit, a post that is new or opened (not noted, responded, edited or starred): → older / older_opened
+//   restore     the reading back fetched an older post's text again, when its blyg has room: older → new, older_opened → opened
+// (`respond` from older or older_opened: the post comes back responded, its text fetched at the next refresh, as for `note`.)
 // (`tick` also takes an older post to the Archive: the owner read it from "Older posts".)
 // Anything else is refused. A MAINTENANCE version (the same content_hash, §13.2) moves nothing, in any state: its version is
 // recorded and it never counts as an edit.
-export const READ_STATES = Object.freeze(['new', 'opened', 'responded', 'edited', 'older', 'archived', 'archived_changed']);
+export const READ_STATES = Object.freeze(['new', 'opened', 'noted', 'responded', 'edited', 'older', 'older_opened', 'archived', 'archived_changed']);
+/** The read states of a post that stepped aside: `older` (it was new), `older_opened` (it had been opened). */
+export const OLDER_STATES = Object.freeze(['older', 'older_opened']);
+export const isOlder = rec => OLDER_STATES.includes(rec.read);
 /** The read states that are in the Archive. */
 export const ARCHIVE_STATES = Object.freeze(['archived', 'archived_changed']);
 /** The read states whose record holds no text (a slim record only): the Archive's and `older`. Every other held post (not
  * withdrawn) is unread and has its text: that is what the limits count. */
-export const TEXTLESS_STATES = Object.freeze([...ARCHIVE_STATES, 'older']);
+export const TEXTLESS_STATES = Object.freeze([...ARCHIVE_STATES, ...OLDER_STATES]);
 export const READ_MOVES = Object.freeze({
   open: { new: 'opened', edited: 'edited' },
-  respond: { new: 'responded', opened: 'responded', edited: 'responded' },
+  respond: { new: 'responded', opened: 'responded', noted: 'responded', edited: 'responded', older: 'responded', older_opened: 'responded' },
+  note: { new: 'noted', opened: 'noted', noted: 'noted', older: 'noted', older_opened: 'noted' },
   resurface: { opened: 'new' },
   renew: { opened: 'new' },
-  tick: { new: 'archived', opened: 'archived', responded: 'archived', edited: 'archived', older: 'archived', archived_changed: 'archived' },
+  tick: { new: 'archived', opened: 'archived', noted: 'archived', responded: 'archived', edited: 'archived', older: 'archived', older_opened: 'archived', archived_changed: 'archived' },
   untick: { archived: 'new', archived_changed: 'new' },
   edit: { archived: 'edited', edited: 'edited' },
   hold: { archived: 'archived_changed', archived_changed: 'archived_changed' },
   release: { archived_changed: 'edited' },
   revert: { archived_changed: 'archived' },
-  step_aside: { new: 'older', opened: 'older' },
-  restore: { older: 'new' },
+  step_aside: { new: 'older', opened: 'older_opened' },
+  restore: { older: 'new', older_opened: 'opened' },
 });
 const readMachine = machine('read state', READ_STATES, READ_MOVES);
 export const canMoveRead = (rec, ev) => readMachine.can(rec.read, ev);
@@ -258,17 +267,28 @@ export const FRESH_MODES = Object.freeze(['reading', 'failing']);
 export const FRESH_MOVES = Object.freeze({ fail: { reading: 'failing', failing: 'failing' }, recover: { failing: 'reading' } });
 const freshMachine = machine('fresh', FRESH_MODES, FRESH_MOVES);
 export function moveFresh(led, ev) { led.fresh = freshMachine.to(led.fresh, ev); return led.fresh; }
-// Whether a blyg's last refresh left NEW posts of it waiting (kept in its ledger, copied to its feed's summary, which the page
-// reads). A new post is never held back by a limit (see THE LIMITS above); it can still wait for the run's time or requests, the
-// blyg's fair share of them, or its failing back-off (FRESH_MODES). The page then says so in one line for that blyg.
-//   clear — every new post the last refresh of this blyg found is in
-//   held  — some wait for the next refresh
-//   hold   a refresh of the blyg ended with new posts not fetched: clear → held, held → held
-//   clear  a refresh of the blyg fetched every new post it found:  held → clear, clear → clear
-export const HOLD_STATES = Object.freeze(['clear', 'held']);
-export const HOLD_MOVES = Object.freeze({ hold: { clear: 'held', held: 'held' }, clear: { held: 'clear', clear: 'clear' } });
+// Whether a blyg's last refresh left NEW posts of it waiting, and WHY: ONE field, `holding`, in its ledger (copied to its feed's
+// summary, which the page reads), moved only by moveHold. A new post is never held back by a limit (see THE LIMITS above).
+//   clear       — every new post the last refresh of this blyg found is in, or the ones left are its FAILING ones: that is
+//                 FRESH_MODES `failing`, said by the page from there, never repeated here
+//   run_spent   — some wait because the refresh's requests or time ran out
+//   share_spent — some wait because this blyg had more new posts than one refresh fetches from one blyg (its fair share of the
+//                 run, or docsPerBlygRun)
+//   wait_run / wait_share / clear   any → run_spent / share_spent / clear (each refresh of the blyg says which, once)
+// (An earlier version stored `held` with no cause: it loads as `clear`, and the next refresh of the blyg says the cause.)
+export const HOLD_STATES = Object.freeze(['clear', 'run_spent', 'share_spent']);
+const toAll = to => Object.fromEntries(HOLD_STATES.map(x => [x, to]));
+export const HOLD_MOVES = Object.freeze({ wait_run: toAll('run_spent'), wait_share: toAll('share_spent'), clear: toAll('clear') });
 const holdMachine = machine('hold', HOLD_STATES, HOLD_MOVES);
 export function moveHold(led, ev) { led.holding = holdMachine.to(led.holding, ev); return led.holding; }
+// What the page says waits for a blyg: a value worked out (not a state that moves), ONE per blyg, the first that is true of:
+//   new_failing  its new posts are failing (FRESH_MODES failing): asked again after a back-off
+//   run_spent    HOLD_STATES run_spent
+//   share_spent  HOLD_STATES share_spent
+//   mass_edit    it changed more than massEditPerDay posts the owner had read in a day (they wait in the Archive)
+export const WAIT_REASONS = Object.freeze(['new_failing', 'run_spent', 'share_spent', 'mass_edit']);
+export const waitOf = sm => (sm.fresh === 'failing' ? 'new_failing' : sm.holding === 'run_spent' ? 'run_spent' : sm.holding === 'share_spent' ? 'share_spent'
+  : (sm.changes || []).length > LIMITS.massEditPerDay ? 'mass_edit' : '');
 export const canMoveBackfill = (led, ev) => backfillMachine.can(led.backfill, ev);
 export function moveBackfill(led, ev) { led.backfill = backfillMachine.to(led.backfill, ev); return led.backfill; }
 
@@ -430,7 +450,8 @@ export const LAST_CHANGES = Object.freeze(['new-words', 'minor', 'maintenance'])
 export const ANSWER_SOURCES = Object.freeze(['detected', 'from-list', 'item-document']);
 // What is held of a post's body (the sanitised content, in a file of its own): all of it, the first part of it (the
 // stored cap was reached, so "Read here" has the rest), or none (a withdrawn post, or one kept before bodies were).
-export const BODY_STATES = Object.freeze(['whole', 'truncated', 'none']);
+// ...or `pending`: none held YET, because an older post came back to the Feed by a note or a response; the next refresh fetches it.
+export const BODY_STATES = Object.freeze(['whole', 'truncated', 'none', 'pending']);
 // What identityFor says about a page.
 //   none        the list holds no post with that page
 //   agrees      the page's OWN links name the blyg and the item the list holds: the list's identity is used
@@ -469,7 +490,11 @@ export const LIMITS = Object.freeze({
   starsMax: 500,
   bodySweepAgeMs: 3600e3,     // a body (or a blyg's document) nothing names is deleted only when older than this AND found unnamed by
                               // an earlier sweep too (it may belong to a transaction not yet committed: SWEEP_MARKS, TIMED RULES)
-  sweepMarksKept: 2000,       // names a sweep remembers as unnamed (the rest are looked at again by the next sweep)
+  sweepMarksKept: 2000,
+  bodyDeletesPerRun: 20,      // texts a refresh or a top-up deletes in all (its applies and its sweep), outside its fetch deadline: on a
+                              // host whose function is stopped at 30 s (18 s of fetching), ~2 s more at most. The rest: the sweep's backlog
+  bodyDeletesPerOp: 40,       // ... and one other operation (a tick, an unfollow: a page action has 60 s)
+  sweepDeletesPerRun: 20,     // what one sweep deletes of its backlog (marked unnamed by an earlier sweep, an hour old); the rest stay marked       // names a sweep remembers as unnamed (the rest are looked at again by the next sweep)
   migrationQuietMs: 24 * 3600e3, // the conversion's quiet period: its copy and the older bodies are kept this long (MIGRATION_STATES)
   mainEvery: 10,              // a refresh writes what it learned about each blyg (last tried, failures, title) to the main document
                               // once every this many blygs and at its end: a crash loses at most that many blygs' bookkeeping
@@ -850,7 +875,7 @@ export function placementOf(entry) {
   }
   const p = entry.post;
   if (!entry.blyg) return { placement: 'hidden', reason: REASONS.notFollowed };
-  if (p.read === 'older') return { placement: 'older', reason: REASONS.older };
+  if (isOlder(p)) return { placement: 'older', reason: REASONS.older };
   if (ARCHIVE_STATES.includes(p.read)) return { placement: 'archive', reason: p.read === 'archived_changed' ? REASONS.archivedChanged : REASONS.archived };
   if (isWithdrawn(p)) return { placement: 'background', reason: (entry.mine || []).includes(p.origin) ? REASONS.withdrawnOwn : REASONS.withdrawn };
   if (entry.blyg.state === 'paused') return { placement: 'background', reason: REASONS.paused };
@@ -1112,9 +1137,11 @@ class NeedMore extends Error { constructor(wants) { super('the operation needs d
 // `older` records (READ_STATES) and whose ledgers a `holding` (HOLD_STATES). An engine of layout 3 would read an `older` record
 // as a NEW post with no text and write it back so: the number goes up so that it refuses to write instead. A store of layout
 // 3 is moved to 4 by one conditional write of its main document (nothing else changes: an older record appears only after),
-// on the first read (readMain); a store of layout 2 straight to 4. A store of a HIGHER layout was written by a newer engine:
+// on the first read (readMain); a store of layout 2 straight to the current one. 5: the same documents, whose feeds may also
+// hold `noted` and `older_opened` records, and whose ledgers' `holding` names its cause (HOLD_STATES): an engine of layout 4
+// would read those as new posts with no text. A store of layout 3 or 4 is moved to 5 the same way (one write, nothing else). A store of a HIGHER layout was written by a newer engine:
 // this one refuses to write to it (HubNewer), so an older invocation during a deploy can never corrupt it.
-export const LAYOUT = 4;
+export const LAYOUT = 5;
 export class HubNewer extends Error {
   constructor() { super('the Hub is being updated; try again in a minute'); this.name = 'HubNewer'; this.code = 'EHUBNEWER'; }
 }
@@ -1215,8 +1242,8 @@ export function createFollowing({ file, store = fileStore(file), get = netGet, n
         await store.put('state', 'following', { ...content(m), layout: LAYOUT, migration: mig }, { ifVersion: main.version });
         continue;
       }
-      if (m && layoutOf(m) === 3) {
-        // layout 3: the same documents (see LAYOUT); its conversion, whatever its state, goes on as it was (the `migration` kept)
+      if (m && (layoutOf(m) === 3 || layoutOf(m) === 4)) {
+        // layouts 3 and 4: the same documents (see LAYOUT); its conversion, whatever its state, goes on as it was (`migration` kept)
         await store.put('state', 'following', { ...content(m), layout: LAYOUT }, { ifVersion: main.version });
         continue;
       }
@@ -1543,7 +1570,13 @@ export function createFollowing({ file, store = fileStore(file), get = netGet, n
         }
         const del = S.bodiesToDelete;
         drop();
-        for (const n of new Set(del)) { try { await store.delete('body', n); } catch { /* swept later */ } }
+        // texts no record names any more, deleted after the commit: at most what this operation may delete (a refresh's or a
+        // top-up's whole run shares LIMITS.bodyDeletesPerRun: a host's function must end in time); the rest is THE SWEEP'S
+        // BACKLOG: unnamed bodies, found, marked and deleted by later sweeps (SWEEP_MARKS), a bounded number each
+        const names = [...new Set(del)];
+        const room = opCtx ? Math.max(0, opCtx.deletesLeft) : LIMITS.bodyDeletesPerOp;
+        if (opCtx) opCtx.deletesLeft -= Math.min(room, names.length);
+        for (const n of names.slice(0, room)) { try { await store.delete('body', n); } catch { /* swept later */ } }
         return result;
       }
     });
@@ -1864,11 +1897,19 @@ export function createFollowing({ file, store = fileStore(file), get = netGet, n
     if (n) S.touch.add('state/stars');
     return n;
   }
-  /** Beyond olderPerBlyg older records in a blyg, the oldest leave its list (never marked read: the reading back finds them again). */
+  /**
+   * Beyond olderPerBlyg older records in a blyg, the oldest leave its list (never marked read: the reading back finds them again).
+   * Never a starred one (a post may be starred after it stepped aside): so a blyg holds at most olderPerBlyg unstarred older
+   * records plus its starred ones (at most starsMax in all). The decision reads the stars: they are written too (touched).
+   */
   const trimOlder = origin => {
-    const older = itemsOf(origin).filter(i => i.read === 'older');
+    const older = itemsOf(origin).filter(i => isOlder(i));
     if (older.length <= LIMITS.olderPerBlyg) return 0;
-    const drop = older.sort(oldestFirst).slice(0, older.length - LIMITS.olderPerBlyg);
+    needStars();
+    const starred = state.stars;
+    const loose = older.filter(i => !starred[identOf(i.origin, i.id)]);
+    const drop = loose.sort(oldestFirst).slice(0, Math.max(0, loose.length - LIMITS.olderPerBlyg));
+    if (drop.length) S.touch.add('state/stars');
     for (const i of drop) delete load().items[identOf(i.origin, i.id)];
     return drop.length;
   };
@@ -2191,7 +2232,7 @@ export function createFollowing({ file, store = fileStore(file), get = netGet, n
     if (canMoveBlyg(b, 'fail')) { moveBlyg(b, 'fail'); b.retry_after = now() + backoffMs(b.failures); } // (a blyg the owner paused meanwhile stays paused)
   }
   const tombstone = (held, e) => ({ key: held.key || randomKey(held.origin), origin: held.origin, id: held.id, kind: 'withdrawn', version: e.version, index_version: e.version,
-    created: held.created, updated: e.updated || held.updated, fetched_at: now(), page: held.page, content_hash: held.content_hash, read: held.read && held.read !== 'older' ? held.read : 'new',
+    created: held.created, updated: e.updated || held.updated, fetched_at: now(), page: held.page, content_hash: held.content_hash, read: held.read && !isOlder(held) ? held.read : 'new',
     identity: held.identity || 'unverified', last_change: 'new-words', stub_of: null, transclusions: 0, links: 0, refs: [], ref_origins: [],
     title: '', excerpt: '', text: '', text_chars: 0, author: '', versions: [], first_seen: held.first_seen, maintenance: 0 });
   const itemUrlFor = (manifest, origin, id) => {
@@ -2272,7 +2313,7 @@ export function createFollowing({ file, store = fileStore(file), get = netGet, n
   }
   const windowEnd = rec => (rec.returned_at || 0) + LIMITS.editReturnGapMs;
   /** What a refresh compares to see whether a post's record changed between its snapshot and its apply (the lost-update check). */
-  const sigOf = held => (held ? [held.key, ARCHIVE_STATES.includes(held.read) ? 'archive' : held.read === 'older' ? 'older' : isWithdrawn(held) ? 'withdrawn' : 'feed', held.version, held.content_hash, held.archived_at || ''].join('|') : '-');
+  const sigOf = held => (held ? [held.key, ARCHIVE_STATES.includes(held.read) ? 'archive' : isOlder(held) ? 'older' : isWithdrawn(held) ? 'withdrawn' : 'feed', held.version, held.content_hash, held.archived_at || ''].join('|') : '-');
 
   /**
    * Put one fetched document in the list (no request: `got` was fetched before, outside the transaction). `sig` is what the post's
@@ -2306,12 +2347,13 @@ export function createFollowing({ file, store = fileStore(file), get = netGet, n
       if (held && !isWithdrawn(held)) S.bodiesToDelete.push(bodyNameOf(held));
       st.items[ident] = { ...tombstone(held || { ...rec, key: randomKey(b.origin) }, rec), index_version: e.version }; tally.withdrawn++; return 'stored';
     }
-    const change = changeOf(held, rec, cfg.following_barely_changed_percent);
+    // (a post whose text is pending came back from Older posts: what is fetched now is its words, new to the Feed)
+    const change = held && held.body_state === 'pending' ? 'new-words' : changeOf(held, rec, cfg.following_barely_changed_percent);
     if (!held || isWithdrawn(held)) {
       st.items[ident] = { ...rec, ...common, key: (held && held.key) || randomKey(b.origin), read: 'new', identity: 'unverified', first_seen: iso(), maintenance: 0, last_change: 'new-words',
         words_version: rec.version, ...(e.awaits && rec.kind === 'fragment' ? { awaits: e.awaits, part: 'awaiting', awaits_until: now() + LIMITS.burstWaitMs } : {}), ...mismatch };
       tally.new++;
-    } else if (held.read === 'older') {
+    } else if (isOlder(held)) {
       // the reading back brought an older post's text again (its blyg has room now): it is unread in the Feed as before
       if (!bodyName) { tally.deferred++; return 'deferred'; } // (its text could not be kept: it stays older, asked again later)
       const back = { ...rec, ...common, key: held.key, read: held.read, identity: 'unverified', first_seen: held.first_seen || iso(), maintenance: 0,
@@ -2371,7 +2413,7 @@ export function createFollowing({ file, store = fileStore(file), get = netGet, n
     // the body: the one written before this transaction, when the words changed or none was held
     const cur = st.items[ident];
     const hadBody = held && !isWithdrawn(held) && !TEXTLESS_STATES.includes(held.read) && (held.body || held.key);
-    if (bodyName && (change !== 'maintenance' || !hadBody || held.body_state === 'none')) {
+    if (bodyName && (change !== 'maintenance' || !hadBody || held.body_state === 'none' || held.body_state === 'pending')) {
       if (hadBody && bodyNameOf(held) !== bodyName) S.bodiesToDelete.push(bodyNameOf(held));
       cur.body = bodyName;
     } else if (held && held.body) cur.body = held.body;
@@ -2485,7 +2527,7 @@ export function createFollowing({ file, store = fileStore(file), get = netGet, n
         continue;
       }
       const was = held.index_version ?? held.version;
-      if (held.read === 'older' && e.kind !== 'withdrawn') {
+      if (isOlder(held) && e.kind !== 'withdrawn') {
         // stepped aside: never fetched as an update (it keeps no text); the reading back brings it again, before anything older
         if (e.version > was) held.index_version = e.version;
         plan.restore.push({ ...e, sig: sigOf(held) });
@@ -2495,6 +2537,8 @@ export function createFollowing({ file, store = fileStore(file), get = netGet, n
         if (now() < windowEnd(held)) { if (e.version > was) held.index_version = e.version; continue; }
         if (e.version >= was) { plan.archived.push({ e, sig: sigOf(held), read: held.read, hash: held.content_hash }); continue; }
       }
+      // an unread post with no text yet (it came back from older by a note or a response): its document, at its current version
+      if (held.body_state === 'pending' && isUnreadHeld(held) && e.kind !== 'withdrawn' && e.version >= was) { plan.updates.push({ e, sig: sigOf(held), hash: null }); continue; }
       if (e.version === was && (e.kind === 'withdrawn') === isWithdrawn(held)) continue;
       if (e.version < was) { head.tally.regressions++; continue; }
       if (e.kind === 'withdrawn') {
@@ -2546,7 +2590,7 @@ export function createFollowing({ file, store = fileStore(file), get = netGet, n
     return { e, sig, got, bodyName, phase };
   }
   /** Apply what was fetched for a blyg: what an index says, then each result, then (`finish`) its queue, backfill mode and parts. */
-  function applyResults(o, epoch, head, results, cfg, g, t, { finish = null, last_backfill = 0, freshLeft = 0 } = {}) {
+  function applyResults(o, epoch, head, results, cfg, g, t, { finish = null, last_backfill = 0, freshWait = 'clear' } = {}) {
     const st = load();
     const held = st.blygs[o];
     if (!held || held.epoch !== epoch) { t.aborted += results.length || 1; return null; } // unfollowed (or followed again) meanwhile
@@ -2575,8 +2619,8 @@ export function createFollowing({ file, store = fileStore(file), get = netGet, n
         t.fresh_failing++;
       }
       // new posts this refresh found and did not fetch (its time, requests, this blyg's share, a failing back-off): said on the page
-      moveHold(led, freshLeft > 0 ? 'hold' : 'clear');
-      if (freshLeft > 0) t.waiting++;
+      moveHold(led, freshWait);
+      if (freshWait !== 'clear') t.waiting++;
       t.stepped_aside += makeRoom(o, cfg);
       trimOlder(o);
       return { left: plan.left, note };
@@ -2584,10 +2628,10 @@ export function createFollowing({ file, store = fileStore(file), get = netGet, n
     // the end of a refresh for this blyg: what is left of its backfill, in order, is the queue a top-up reads until the next refresh
     const led = plan.led;
     // (its posts that stepped aside are first, newest first, as they are NOW: this very refresh may have moved some after its plan)
-    const olderNow = itemsOf(o).filter(i => i.read === 'older').sort((a, c) => oldestFirst(c, a))
+    const olderNow = itemsOf(o).filter(i => isOlder(i)).sort((a, c) => oldestFirst(c, a))
       .map(i => ({ id: i.id, kind: i.kind, version: i.index_version ?? i.version, created: i.created, updated: i.updated }));
     const ahead = new Set(olderNow.map(e => e.id));
-    const rest = [...olderNow, ...finish.rest.filter(e => !ahead.has(e.id) && !(load().items[identOf(o, e.id)] && load().items[identOf(o, e.id)].read !== 'older'))];
+    const rest = [...olderNow, ...finish.rest.filter(e => !ahead.has(e.id) && !(load().items[identOf(o, e.id)] && !isOlder(load().items[identOf(o, e.id)])))];
     led.queue = rest.slice(0, LIMITS.queuePerBlyg).map(e => ({ id: e.id, kind: e.kind, version: e.version, created: e.created, updated: e.updated, ...(e.awaits ? { awaits: e.awaits } : {}) }));
     if (led.backfill === 'paused_bad_documents') { if (!badFull(led)) moveBackfill(led, 'recover'); }
     else moveBackfill(led, rest.length + finish.left + plan.left > 0 ? 'remain' : 'finish');
@@ -2617,7 +2661,7 @@ export function createFollowing({ file, store = fileStore(file), get = netGet, n
     }, { write: false, docs });
     if (!snap) { tally.aborted++; return null; }
     const results = [];
-    let left = 0;
+    let left = 0, snapWait = 'clear';
     const b = snap.b;
     if (snap.plan) {
       const p = snap.plan;
@@ -2630,16 +2674,21 @@ export function createFollowing({ file, store = fileStore(file), get = netGet, n
       const share = Math.min(LIMITS.docsPerBlygRun, Math.max(LIMITS.freshShareMin, Math.floor(g.budget.cap / Math.max(1, g.due || 1))));
       let freshDocs = 0, freshFails = 0;
       // A NEW post is never held back by the limits: at a limit the oldest unread posts step aside (makeRoom, in the apply). What
-      // waits here (the run's time or requests, this blyg's share, its failing back-off) is counted in `left` and said on the page.
+      // waits here is counted in `left`, and its cause (HOLD_STATES: the run spent, or this blyg's share spent) said on the page;
+      // posts waiting for a failing back-off, or after this run's failures, are FRESH_MODES `failing`'s to say, not the hold's.
+      let freshWait = 'clear';
+      const wait = ev => { if (freshWait !== 'wait_run') freshWait = ev; };
       for (const e of p.fresh) {
-        if (p.waiting || freshDocs >= share || freshFails >= LIMITS.freshFailuresPerRun) { tally.deferred++; left++; continue; }
-        if (docsN >= LIMITS.docsPerBlygRun || g.budget.spent()) { tally.deferred++; left++; continue; }
+        if (p.waiting || freshFails >= LIMITS.freshFailuresPerRun) { tally.deferred++; left++; continue; }
+        if (g.budget.spent()) { wait('wait_run'); tally.deferred++; left++; continue; }
+        if (freshDocs >= share || docsN >= LIMITS.docsPerBlygRun) { wait('wait_share'); tally.deferred++; left++; continue; }
         docsN++; freshDocs++;
         const r = await fetchOne(b, e, '-', 'fresh', g, tally);
         results.push(r);
         if (['missing', 'unusable', 'host_trouble'].includes(r.got.out)) freshFails++;
         if (r.got.out === 'ok') added++;
       }
+      snapWait = freshWait;
       // the documents of posts the owner had read whose index entry moved: at most archivedDocsPerRun, and none while no edit of this
       // blyg could return now (still fetched during a mass edit or with editedPerBlyg edited unread, to be held as "edited again")
       let archivedDocs = 0;
@@ -2654,7 +2703,7 @@ export function createFollowing({ file, store = fileStore(file), get = netGet, n
     }
     const t = newTally();
     const applied = await tx(blygWants(o), onceReturns(g, () => {
-      const x = newTally(); const r = applyResults(o, b0.epoch, head, results, cfg, g, x, { freshLeft: left }); Object.assign(t, x);
+      const x = newTally(); const r = applyResults(o, b0.epoch, head, results, cfg, g, x, { freshWait: snapWait }); Object.assign(t, x);
       return r && { ...r, mine: copy(itemsOf(o).filter(i => !ARCHIVE_STATES.includes(i.read))) };
     }), { docs });
     if (applied && applied.mine) {
@@ -2810,7 +2859,7 @@ export function createFollowing({ file, store = fileStore(file), get = netGet, n
       }, { write: false, docs: run.docs });
       g.due = snap0.todo.length;
       tally.skipped = snap0.followed - snap0.todo.length;
-      opCtx = { unread: new Map(snap0.unread), bad: new Map(snap0.bad) };
+      opCtx = { unread: new Map(snap0.unread), bad: new Map(snap0.bad), deletesLeft: LIMITS.bodyDeletesPerRun };
       run.unread = snap0.feed; run.total = snap0.total; run.items = snap0.items; run.blygs = snap0.blygs;
       let renewAt = now() + leaseMs / 2;
       // While the Feed is short of its target, a share of the run's requests is kept for reading back: with many blygs the
@@ -2872,7 +2921,7 @@ export function createFollowing({ file, store = fileStore(file), get = netGet, n
           .sort((a, c) => (a.last_backfill || 0) - (c.last_backfill || 0)).slice(0, LIMITS.topupRequests).map(b => ({ o: b.origin, epoch: b.epoch, b: copy(b) }));
         return { turn, unread: Object.keys(st.blygs).map(o => [o, unreadOf(o)]), bad: Object.keys(st.blygs).map(o => [o, summaryOf(o).bad]), feed: unreadCount(), total: totalItems() };
       }, { write: false });
-      opCtx = { unread: new Map(snap.unread), bad: new Map(snap.bad) };
+      opCtx = { unread: new Map(snap.unread), bad: new Map(snap.bad), deletesLeft: LIMITS.bodyDeletesPerRun };
       let unread = snap.feed, total = snap.total;
       // each blyg's queue and what it holds, read once (its feed, archive and ledger)
       const docs = new Map();
@@ -2898,7 +2947,7 @@ export function createFollowing({ file, store = fileStore(file), get = netGet, n
           const chk = await tx(blygWants(p.o), () => {
             const led = ledgerFor(p.o);
             const held = load().items[identOf(p.o, e.id)];
-            const skip = !!((held && held.read !== 'older') || led.ids.some(x => x[0] === e.id) || goneTest(led)(e.id)
+            const skip = !!((held && !isOlder(held)) || led.ids.some(x => x[0] === e.id) || goneTest(led)(e.id)
               || (led.bad[e.id] && led.bad[e.id][0] === e.version) || (led.later[e.id] && led.later[e.id][0] > now()));
             return { skip, sig: held ? sigOf(held) : '-' };
           }, { write: false, docs: p.docs });
@@ -2979,7 +3028,8 @@ export function createFollowing({ file, store = fileStore(file), get = netGet, n
       return out;
     });
     const gone = [];
-    for (const key of ripe) {
+    // at most sweepDeletesPerRun (and, in a refresh, no more than its run has left): the rest stay marked, for the next sweep
+    for (const key of ripe.slice(0, Math.max(0, Math.min(LIMITS.sweepDeletesPerRun, opCtx ? opCtx.deletesLeft : Infinity)))) {
       const [kind, ...rest] = key.split('/');
       const name = rest.join('/');
       const got = await store.get(kind, name);
@@ -3212,18 +3262,34 @@ export function createFollowing({ file, store = fileStore(file), get = netGet, n
     const read = move === 'untick' ? await untick(key) : await readMove(key, move);
     return { read, ...(await afterMove()) };
   }
-  /** A note for this post was exported: its read state becomes `responded`. → false when the post is not held, or is archived. */
-  async function markResponded(origin, id) {
+  /**
+   * The owner's note on a followed post: `respond` (a note for it was exported: → responded) or `note` (a highlight or comment was
+   * made on its page, not exported yet: → noted). A post that had stepped aside comes back to the Feed with it, its text fetched at
+   * the next refresh (body_state pending). → { moved, read, why }: `why` says, in words, why it was not moved.
+   */
+  async function noteMove(origin, id, ev) {
     const r = await tx({}, () => {
-      if (!load().blygs[String(origin)]) return false;
+      if (!load().blygs[String(origin)]) return { moved: false, read: '', why: 'its blyg is not followed' };
       const rec = heldItem(String(origin), String(id));
-      if (!rec || isWithdrawn(rec) || !canMoveRead(rec, 'respond')) return false;
-      moveRead(rec, 'respond');
-      return true;
+      if (!rec) return { moved: false, read: '', why: 'that post is not held in the Hub' };
+      if (isWithdrawn(rec)) return { moved: false, read: rec.read, why: 'that post was withdrawn' };
+      if (!canMoveRead(rec, ev)) {
+        // (its own earlier attempt moved it already, before another write made it run again)
+        if (S.rerun === 'again_mine' && Object.values(READ_MOVES[ev]).includes(rec.read)) return { moved: true, read: rec.read, why: '' };
+        return { moved: false, read: rec.read, why: ARCHIVE_STATES.includes(rec.read) ? 'that post is in the Archive (read): a note does not move it' : `it is ${rec.read}` };
+      }
+      const was = isOlder(rec);
+      moveRead(rec, ev);
+      if (was) { rec.body_state = 'pending'; rec.identity = 'unverified'; rec.last_change = 'new-words'; delete rec.older_at; touch(rec); }
+      return { moved: true, read: rec.read, why: '' };
     });
-    if (r) onChange();
+    if (r.moved) onChange();
     return r;
   }
+  /** A note for this post was exported: its read state becomes `responded`. → false when the post is not held, or is archived. */
+  const markResponded = async (origin, id) => (await noteMove(origin, id, 'respond')).moved;
+  /** The owner made a note on this post's page (not exported yet): `noted`, so it never steps aside. → { moved, read, why }. */
+  const markNoted = (origin, id) => noteMove(origin, id, 'note');
   async function mentionSeen(key) {
     const r = await tx({ inbox: true }, () => {
       const m = load().inbox.mentions.find(x => x.key === key);
@@ -3334,7 +3400,7 @@ export function createFollowing({ file, store = fileStore(file), get = netGet, n
     if (!b) throw new Error('that blyg is not followed');
     const html = TEXTLESS_STATES.includes(rec.read) ? '' : readBodyHtml(rec);
     if (!html.trim()) throw new Error(ARCHIVE_STATES.includes(rec.read) ? 'that post is in the Archive, and no text is kept for it'
-      : rec.read === 'older' ? 'that post stepped aside for newer ones, and no text is kept for it: use Read here' : 'no text is held for that post yet: use Read here');
+      : isOlder(rec) ? 'that post stepped aside for newer ones, and no text is kept for it: use Read here' : 'no text is held for that post yet: use Read here');
     if (!recordUrlOf(rec)) throw new Error(REFUSALS.item);
     const pinned = pinnedOf(rec);
     return {
@@ -3426,16 +3492,18 @@ export function createFollowing({ file, store = fileStore(file), get = netGet, n
     // pages back through both, and the page says nothing of how many there are.
     const pageOf = (total, lim) => {
       const n = Math.max(1, Math.min(Number(lim) || LIMITS.feedEntries, 1000));
-      const at = Math.max(0, Math.min(Math.floor(Number(start) || 0), Math.max(0, total - 1)));
+      const asked = Math.max(0, Math.floor(Number(start) || 0));
+      const at = asked < total ? asked : Math.max(0, Math.floor((total - 1) / n) * n); // (past the end: the last page)
       return { start: at, limit: n, newer: at > 0 ? Math.max(0, at - n) : null, older: at + n < total ? at + n : null };
     };
     const olderAll = viewOf(tab) === 'feed' && filterOf(filter) === 'all' ? v.older : [];
     const page = viewOf(tab) === 'feed' ? pageOf(v.feed.entries.length + olderAll.length, limit) : null;
     const shownFeed = page ? v.feed.entries.slice(page.start, page.start + page.limit) : [];
     const shownOlder = page ? olderAll.slice(Math.max(0, page.start - v.feed.entries.length), Math.max(0, page.start + page.limit - v.feed.entries.length)) : [];
-    needBodies(shownFeed.filter(e => e.head.body_state && e.head.body_state !== 'none').map(e => bodyNameOf(e.head)));
+    const hasText = i => i.body_state === 'whole' || i.body_state === 'truncated';
+    needBodies(shownFeed.filter(e => hasText(e.head)).map(e => bodyNameOf(e.head)));
     const decorate = (i, withBody = false) => {
-      const body = withBody && i.body_state && i.body_state !== 'none' ? clipBody(readBodyHtml(i), i.kind, cfg.following_feed_clip_words) : { head: '', rest: '' };
+      const body = withBody && hasText(i) ? clipBody(readBodyHtml(i), i.kind, cfg.following_feed_clip_words) : { head: '', rest: '' };
       return { ...copy(i), excerpt: cleanText(plainText(i.excerpt), LIMITS.excerptChars), title: cleanText(plainText(i.title), LIMITS.titleChars),
         blyg_title: titleOf(i.origin), blyg_label: mine.includes(i.origin) ? 'you' : titleOf(i.origin),
         record_url: isWithdrawn(i) ? '' : recordUrlOf(i), shown_at: new Date(sortTime(i)).toISOString(), reading: readingLabel(i.words || wordsIn(i.text || '')),
@@ -3459,7 +3527,7 @@ export function createFollowing({ file, store = fileStore(file), get = netGet, n
     if (viewOf(tab) === 'starred') needArchives([...new Set(Object.values(st.stars).filter(e => st.blygs[e.origin] && !st.items[identOf(e.origin, e.id)]).map(e => e.origin))]);
     const starredAll = Object.values(st.stars).sort((a, b) => (Date.parse(b.starred_at) || 0) - (Date.parse(a.starred_at) || 0) || (a.key < b.key ? -1 : 1)).map(e => {
       const held = st.blygs[e.origin] ? st.items[identOf(e.origin, e.id)] : null;
-      const where = !held ? (st.blygs[e.origin] ? 'gone' : 'unfollowed') : ARCHIVE_STATES.includes(held.read) ? 'archive' : isWithdrawn(held) ? 'withdrawn' : held.read === 'older' ? 'older' : 'feed';
+      const where = !held ? (st.blygs[e.origin] ? 'gone' : 'unfollowed') : ARCHIVE_STATES.includes(held.read) ? 'archive' : isWithdrawn(held) ? 'withdrawn' : isOlder(held) ? 'older' : 'feed';
       return { key: held && !isWithdrawn(held) ? held.key : e.key, star: 'starred', starred_at: e.starred_at, kind: e.kind, origin: e.origin,
         blyg_title: titleOf(e.origin) || hostOf(e.origin), blyg_label: mine.includes(e.origin) ? 'you' : (titleOf(e.origin) || hostOf(e.origin)),
         title: cleanText(plainText(held && held.title ? held.title : e.title) || plainText(held ? held.excerpt : ''), LIMITS.archiveTitleChars),
@@ -3467,11 +3535,9 @@ export function createFollowing({ file, store = fileStore(file), get = netGet, n
     });
     const starredPage = viewOf(tab) === 'starred' ? pageOf(starredAll.length, Number(limit) || LIMITS.archivePage) : null;
     const active = Object.values(st.blygs).filter(b => b.state !== 'paused');
-    // what waits, one line a blyg (the page words it; no number): new posts not fetched yet (HOLD_STATES held), new posts failing
-    // (FRESH_MODES failing), a mass edit (its read posts wait in the Archive). A paused blyg is asked nothing: it says nothing here.
-    const waiting = active.map(b => { const sm = summaryOf(b.origin); return { origin: b.origin, blyg_title: titleOf(b.origin),
-      why: [...(sm.holding === 'held' ? ['new_waiting'] : []), ...(sm.fresh === 'failing' ? ['new_failing'] : []), ...(sm.changes.length > LIMITS.massEditPerDay ? ['mass_edit'] : [])] }; })
-      .filter(x => x.why.length);
+    // what waits, ONE line a blyg, its one true reason (WAIT_REASONS, worked out by waitOf; the page words it, with no number). A
+    // paused blyg is asked nothing: it says nothing here.
+    const waiting = active.map(b => ({ origin: b.origin, blyg_title: titleOf(b.origin), why: waitOf(summaryOf(b.origin)) })).filter(x => x.why);
     const box = syncInbox(cfg);
     const tabs = { ...v.tabs, starred: starredAll.length,
       // the Archive's count: from each blyg's archive when read (the Archive tab), else from its feed's summary
@@ -3505,7 +3571,7 @@ export function createFollowing({ file, store = fileStore(file), get = netGet, n
   const breakerSnapshot = host => tx({}, () => { const b = S.run.breakers[host]; return b ? Object.freeze({ ...b }) : null; }, { write: false });
 
   return { follow, unfollow, setBlygState, stateRequest, retryBackfill, listBlygs, previewImport, confirmImport, refresh, reschedule, readMove,
-    markResponded, tickMany, tickBatch, untick, readRequest, topUp, unreadCount: () => tx({ allFeeds: true }, unreadCount, { write: false }), mentionSeen, allMentionsSeen, open, identityFor, view, itemByKey, fetchPost, heldPost,
+    markResponded, markNoted, noteMove, tickMany, tickBatch, untick, readRequest, topUp, unreadCount: () => tx({ allFeeds: true }, unreadCount, { write: false }), mentionSeen, allMentionsSeen, open, identityFor, view, itemByKey, fetchPost, heldPost,
     recordUrlOf: rec => tx({}, () => recordUrlOf(rec), { write: false }), openedHere, heldVersion, responseOf: stub => tx({}, () => responseOfNow(stub), { write: false }), bodyHtml, sweep, sweepBodies: sweep,
     keyFor, runState, followCount: () => tx({}, () => Object.keys(load().blygs).length, { write: false }), scheduleMode: () => schedule.mode, inboxState: () => tx({ inbox: true }, () => load().inbox.state, { write: false }),
     breakerSnapshot, store,
