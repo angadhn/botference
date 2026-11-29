@@ -14965,3 +14965,26 @@ text holds an agent passage: "Publish now" and "Publish with prompt".
 - Tests: `test/hub-link-add.test.mjs` (the routes: carried, refused, no choice, an addition, each press its own choice) and
   `test/hub-link-server.test.mjs` (a signed request to the real companion, to the note: `blyg_prompts: shown`; no choice: `locked`;
   an addition with and without).
+
+
+## Amendment (2026-11-29): reverify TK access on Codex CLI 0.172.0
+
+The owner requested web and whole-vault reading for both TK agents, with their only authored output going into the TK boxes.
+Direct edits to Markdown remain forbidden. This is the TK passage path only; Act and ordinary drawer chat are unchanged.
+The configured read root already covers `/Users/angu007/AgenticVault`; no access settings or write permissions were broadened.
+
+- `CODEX_NOTES_VERSION` is now `0.172.0`. Other versions still fail closed with the existing diagnostic. The exact-version gate
+  remains because the CLI helper shares the CLI's sign-in access; future upgrades require reverification.
+- Real runs through the production wrapper read a randomized fixture, recorded its notes-tool call, withheld an outside-root
+  canary, left the Markdown unchanged, and searched the web with a recorded query. An explicit `apply_patch` attempt was rejected
+  with "writing is blocked by read-only sandbox; rejected by user approval settings". The newer CLI can advertise that tool;
+  absence of an editing tool is NOT the guarantee. The read-only CLI sandbox and OS write denial enforce the boundary.
+- A real helper probe returned `undefined` for process, require, fetch, Deno and Bun, and rejected `import("node:fs")` as
+  "unsupported import in exec". This confirms the previously documented helper-interface assumption for this checked version.
+- Repeat the real Codex checks with `BOTFERENCE_CODEX_REAL_SMOKE=1 node --test frontends/plugin/test/tk-read-codex-real.test.mjs`.
+  These use disposable fixtures, never the owner's notes. `tk-read.test.mjs` also checks both agents' actual macOS sandbox rules,
+  including denied writes in read roots, forbidden processes and reads outside roots. `tkgaps.test.mjs` checks passage handling.
+- Claude's tools, wrapper and read roots are unchanged. Its OS restrictions were retested; live Claude calls were not attempted
+  because the owner reported exhausted credits. Reading through Claude still requires available account usage.
+- Deployment of this update requires restarting the companion after the owner finishes their active typing/publication. Merely
+  changing the files or reloading the drawer does not replace the running process's imported TK runner.

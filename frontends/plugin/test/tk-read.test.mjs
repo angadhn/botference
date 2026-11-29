@@ -638,15 +638,15 @@ test('THE PRE-APPROVED HOST LIST IS FOR ONE CLI VERSION: a notes run on another 
   assert.match(say('2.2.0'), /page fetching is off for notes runs on this version of Claude Code \(2\.2\.0/);
   assert.match(say('2.1.330'), /notes runs may fetch pages from the sites their line names/);
   // Codex: the same folders, on the version its reader was verified on; on another, the web only, said plainly
-  assert.match(say('2.1.330'), /Codex CLI 0\.167\.2: Codex passages read \(only read\) the same folders, through the companion's notes reader/);
+  assert.match(say('2.1.330'), /Codex CLI 0\.172\.0: Codex passages read \(only read\) the same folders, through the companion's notes reader/);
   assert.match(say('2.1.330'), /a Claude notes passage fetches pages only from the sites your line names\. A Codex notes passage keeps its\n  provider's web search with no limit by site, so a page or a note that tells the agent to do so could carry text from a note to an\n  outside site/);
   cv = '0.170.0';
-  assert.match(say('2.1.330'), /Codex CLI 0\.170\.0: notes reading is off for Codex passages on this version of the Codex CLI; web search is unavailable for Codex passages on this install of the Codex CLI: this version \(0\.170\.0\) is not the one checked \(0\.167\.2\)\. Codex passages run without notes and without a working web search\./);
+  assert.match(say('2.1.330'), /Codex CLI 0\.170\.0: notes reading is off for Codex passages on this version of the Codex CLI; web search is unavailable for Codex passages on this install of the Codex CLI: this version \(0\.170\.0\) is not the one checked \(0\.172\.0\)\. Codex passages run without notes and without a working web search\./);
   cv = '';
   assert.match(say('2.1.330'), /Codex CLI \(version unknown\): .*this version \(unknown\) is not the one checked/);
   cv = O.CODEX_NOTES_VERSION; helper = false;
   assert.match(say('2.1.330'), /web search is unavailable for Codex passages on this install of the Codex CLI: its code-mode helper is not installed/);
   const none = []; main(['check'], { config: () => ({}), configPath: '/x/config.json', home, say: s => none.push(s), claudeVersion: () => '2.1.330', codexInstall: () => ({ version: O.CODEX_NOTES_VERSION, helper: true }) });
-  assert.match(none.join('\n'), /Codex CLI 0\.167\.2: Codex passages search the web \(no folders are set\)\./);
+  assert.match(none.join('\n'), /Codex CLI 0\.172\.0: Codex passages search the web \(no folders are set\)\./);
   assert.ok(!/A difference to know/.test(none.join('\n')), 'said only when notes are read');
 });

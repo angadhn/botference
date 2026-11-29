@@ -172,10 +172,10 @@ export function codexJail({ env = process.env, work, out, platform = process.pla
 }
 // THE READER a Codex notes run is given (tk-notes-reader.mjs): three read-only tools confined to the read roots, started by the CLI as
 // a tool server, its calls approved on the command line for this run only (the owner's ~/.codex/config.toml is never read or
-// changed: --ignore-user-config). Verified with real runs on Codex CLI 0.167.2 (2026-11-27): the `-c mcp_servers.<name>` table, its
-// `default_tools_approval_mode` and `enabled_tools` are that version's; on any other version a Codex passage does not read notes
-// (CODEX_NOTES_OFF_SAY) and runs with the web only. The version is asked once per companion start.
-export const CODEX_NOTES_VERSION = '0.167.2';
+// changed: --ignore-user-config). Reverified with real runs on Codex CLI 0.172.0 (2026-11-29), including the reader, web search,
+// and unchanged fixture Markdown. On any other version the helper stays off and the passage's record explains that notes and
+// working web search are unavailable. The version is cached by the resolved CLI file's identity, not just by companion start.
+export const CODEX_NOTES_VERSION = '0.172.0';
 // THE CLI'S OWN HELPER: on 0.167.2 the model reaches a tool server, AND THE WEB SEARCH, only through the CLI's "code mode", which runs
 // in a second program shipped beside the CLI (with that feature off, every call of the reader fails: "code-mode host is disabled";
 // with the program refused by the wrapper, as it was until 2026-11-27, a web passage answered "the web search tool was unavailable":
