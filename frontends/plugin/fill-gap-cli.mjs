@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { askWithMedia } from './tk-media.mjs';
 // fill-gap-cli.mjs — `botference fill-gap`: one passage for a gap in the owner's own draft, for a blog's build tooling.
 //
 //   echo '{"agent":"claude","instruction":"explain X in 80 words","context":"…draft with [GAP]…","words":80}' | botference fill-gap
@@ -67,7 +68,10 @@ export async function fillGap(req, { env = process.env, config = CONFIG_PATH, no
   // (a notes run fetches only from the hosts the owner's instruction names)
   const fetchHosts = caps === 'web+notes' ? ownerHosts(req.instruction) : [];
   const prompt = draftPrompt({ task: req.task, instruction: req.instruction, context: req.context, words: req.words, inline: req.inline, caps, roots });
-  const r = await runOneShot(req.agent, prompt, { model, effort, env, caps, roots, fetchHosts, ...override(env) });
+  const r = await askWithMedia(prompt, { model, effort, env, caps, roots, fetchHosts }, {
+    instruction: req.instruction, context: req.context,
+    ask: (p, opts) => runOneShot(req.agent, p, { ...opts, ...override(env) }),
+  });
   let text = r && r.ok ? String(r.text || '').trim().slice(0, GAP_LIMITS.outputChars) : '';
   // ONE RULE FOR EVERY DOOR (tk-links.mjs checkLinks): this door gives no catalogue of published posts, so no name was offered, and
   // every wikilink in the answer is its visible text, as for a /tk passage that ran without one

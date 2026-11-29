@@ -2266,12 +2266,12 @@ function tidyComment(page, { text, thread, quote, page_number, mark, model }) {
 // (tests: a JSON argv array) replaces the bot's CLI, as PLUGIN_BRIDGE_CMD
 // replaces the bridge.
 // (`caps`, `roots`: what the passage's agent may use, tk-read.mjs tkCapsFor; its time limit follows from the set, oneshot timeLimitFor)
-function askGap(page, prompt, { agent = 'claude', caps = 'none', roots = [], fetchHosts = [] } = {}) {
+function askGap(page, prompt, { agent = 'claude', caps = 'none', roots = [], fetchHosts = [], timeoutMs } = {}) {
   if (NO_AGENTS) return Promise.resolve({ ok: false, error: AGENTS_OFF_REASON });
   // the model and effort the owner set for that agent in the companion's own settings (the chat's /model and /effort); the model is
   // not invented when none is set, the effort is medium then
   const { model, effort } = agentSetting(agent);
-  return runOneShot(agent, prompt, { model, effort, caps, roots, fetchHosts, ...oneshotOverride() });
+  return runOneShot(agent, prompt, { model, effort, caps, roots, fetchHosts, timeoutMs, ...oneshotOverride() });
 }
 // (tests: PLUGIN_ONESHOT_CMD replaces the CLI; the stand-in is told where to log, which is the one name added to the child's minimal
 // environment, and the jail is made with the CLI's name, since the stand-in runs in its place)

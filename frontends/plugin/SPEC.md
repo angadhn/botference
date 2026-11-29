@@ -14988,3 +14988,27 @@ The configured read root already covers `/Users/angu007/AgenticVault`; no access
   because the owner reported exhausted credits. Reading through Claude still requires available account usage.
 - Deployment of this update requires restarting the companion after the owner finishes their active typing/publication. Merely
   changing the files or reloading the drawer does not replace the running process's imported TK runner.
+
+### TK public media reading
+
+TK passages with web capability can read public X/Twitter links in the owner's
+instruction, surrounding comment/draft, or current page URL. The companion gets
+public embed text with the DNS-checked HTTP reader; it can be truncated and does
+not establish the contents of images, attached videos, or a whole conversation.
+Unavailable text is explicitly marked unavailable. Other web reading continues
+through the existing TK tools.
+
+For linked public YouTube videos, Claude and Codex can request an internal
+`watch: <listed URL> — <question>` handoff to the existing Gemini watcher. Its
+report is supplied as untrusted reference data before the final passage is
+written. Requests are restricted to the supplied video links, at most two video
+calls per fill, five media links (three tweet fetches), and a three-minute overall
+budget. Private notes must not be included in the Gemini question. Helper control
+lines are never stored as a successful passage. Gemini credentials stay in the
+trusted helper; agents receive no additional process or file-write tools.
+
+This applies to drawer/Hub gap fills and `fill-gap`. Selected agent models and
+vault read-only boundaries remain unchanged. With TK tools disabled there are no
+media fetches. Video reading needs the existing Gemini key and available quota;
+private/unavailable media cannot be guaranteed. A TK retry is still a fresh run,
+not a persistent chat session. Reading provenance stays in the private gap record.

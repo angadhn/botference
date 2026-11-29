@@ -1,3 +1,4 @@
+import { askWithMedia } from './tk-media.mjs';
 // tkgaps.mjs — gaps in the reader's own message that an agent writes.
 //
 // The reader types `/tk an instruction` (or `/tk(…)` mid-sentence; `/tk-claude`,
@@ -530,7 +531,7 @@ export function renderGaps(text, gaps, { style = DEFAULT_GAP_STYLE, calloutType 
 // `catalogue`: the owner's published posts (tk-links.mjs loadCatalogue's answer), or nothing. The passage's linking is chosen from it
 // once (tkLinkingFor); the prompt carries the catalogue only then; the text that comes back is checked against it either way.
 export async function askForGap({ gap, msgText, quote = '', page, post = null, agent, ask, now = Date.now, caps = 'none', roots = [], fetchHosts = [],
-  catalogue = null }) {
+  catalogue = null, media = {} }) {
   if (!ONESHOT_AGENTS.includes(agent)) return { mode: 'failed', reason: `${agent} cannot fill gaps here` };
   if (typeof ask !== 'function') return { mode: 'failed', reason: 'no agent is available' };
   const s = String(msgText || '');
@@ -542,7 +543,7 @@ export async function askForGap({ gap, msgText, quote = '', page, post = null, a
     title: (page && (page.custom_title || page.title)) || '', url: (page && page.url) || '', post,
     inline: !!f && !isBlockGap(s, f), caps, roots, agent, links: linking === 'catalogue' ? promptCatalogue(catalogue, { caps, roots }) : null });
   let r;
-  try { r = await ask(prompt, { agent, caps, roots, fetchHosts }); }
+  try { r = await askWithMedia(prompt, { agent, caps, roots, fetchHosts }, { ...media, ask, instruction: gap.instruction, context: comment, url: page?.url }); }
   catch (e) { r = { ok: false, error: String((e && e.message) || 'the agent failed') }; }
   const answered = r && r.ok ? String(r.text || '').trim().slice(0, GAP_LIMITS.outputChars) : '';
   if (!answered) return { mode: 'failed', reason: (r && r.error) || 'the agent wrote nothing' };
