@@ -92,7 +92,7 @@ article.hub-older .hub-entry-body{margin:.2rem 0}
 }
 `;
 
-const VIEW_LABELS = Object.freeze({ feed: 'Feed', mentions: 'Mentions', background: 'Background', starred: 'Starred', archive: 'Archive' });
+const VIEW_LABELS = Object.freeze({ feed: 'Feed', mentions: 'Mentions', background: 'Background', starred: 'Starred', archive: 'Archive', search: 'Search' });
 // The read button and the star of one post, under its text (in its row of actions). Their labels say what a press does.
 const readBtn = (k, parts) => `<button type="button" class="tick" data-act="tick" data-key="${k}" aria-label="Mark as read: move to Archive${parts ? ' (and its parts)' : ''}">\u2713 Read${parts ? ' (and its parts)' : ''}</button>`;
 export const starBtn = (k, star) => (star === 'starred'
@@ -213,6 +213,17 @@ function starredPane(data) {
   return `<p class="mut">Posts you starred to come back to. A star is yours alone: nothing about it is sent to any blyg. It stays when you mark a post read.</p>
     <section aria-label="starred" id="hub-starred">${data.starred.length ? data.starred.map(starredLine).join('') : '<p class="mut">Nothing starred yet. Star a post in the Feed to keep it here.</p>'}</section>${pager(data, '/hub?view=starred')}`;
 }
+function searchPane(data) {
+  const query = data.search_query || '';
+  return `<p class="mut">Searches all stored posts, including Background and Archive. Full text is searched where retained; read or older posts whose text was discarded are searchable by title and site details. Posts not fetched yet are not included.</p>
+    ${query ? `<p role="status">${Number(data.search_total) || 0} matches across ${Number(data.search_checked) || 0} stored posts.</p>` : '<p>Enter words, an author, or a site. All search words must match.</p>'}
+    <section aria-label="search results">${(data.search_results || []).map(r => `<article class="entry"><div class="meta mut">${t(r.blyg_title || r.origin, 160)} · ${day(r.updated || r.created)} · ${t(r.search_scope, 40)}</div>
+      <h2>${t(r.title || '(untitled post)', 200)}</h2>${r.snippet ? `<p>${t(r.snippet, 260)}</p>` : ''}
+      <button type="button" class="link" data-act="open" data-key="${escHtml(r.key)}">Open original</button></article>`).join('')}
+    ${query && !data.search_total ? '<p>No stored posts match those words. Try fewer words or the author’s name.</p>' : ''}</section>
+    ${pager(data, `/hub?view=search&amp;q=${encodeURIComponent(query)}`)}`;
+}
+
 function archivePane(data) {
   const q = data.archive_query || '';
   const more = pager(data, `/hub?view=archive${q ? `&amp;q=${encodeURIComponent(q)}` : ''}`);
@@ -375,9 +386,10 @@ const SCRIPT = `
       if(a==='tick'&&r.topup)topUp();
     });
   }
-  var search=document.getElementById('hub-search');
-  if(search)search.addEventListener('input',function(){var q=search.value.trim().toLowerCase();
-    document.querySelectorAll('#hub-posts .hub-entry').forEach(function(e){e.hidden=!!q&&e.textContent.toLowerCase().indexOf(q)<0;});});
+  var searchForm=document.getElementById('hub-search-form');
+  if(searchForm)searchForm.addEventListener('submit',function(ev){ev.preventDefault();
+    var q=searchForm.querySelector('input[name=q]').value.trim();
+    location.href=location.pathname+'?view=search&q='+encodeURIComponent(q);});
   document.getElementById('follow-form').addEventListener('submit',function(ev){ev.preventDefault();
     say('looking for the blyg…');post('/following/follow',{url:this.url.value}).then(function(r){done(r,'followed');});});
   var preview=document.getElementById('preview');
@@ -469,7 +481,8 @@ export function followingPage({ data, settings, refused = [], notice = '', nonce
         ${b.state === 'active' || b.state === 'unreachable' ? `<button type="button" data-act="pause" data-origin="${escHtml(b.origin)}">Pause</button>` : ''}
         ${unfollowChoice(b.origin)}</td></tr>`).join('');
   const nums = Object.entries(FOLLOWING_NUMBERS).map(([k, spec]) => `<label>${escHtml(spec.what)} <input type="number" data-num name="${escHtml(k)}" min="${spec.min}" max="${spec.max}" value="${Number(settings[k])}"> <span class="mut">(${spec.min} to ${spec.max})</span></label>`).join('');
-  const pane = data.view === 'mentions' ? mentionsPane(data)
+  const pane = data.view === 'search' ? searchPane(data)
+    : data.view === 'mentions' ? mentionsPane(data)
     : data.view === 'archive' ? archivePane(data)
     : data.view === 'starred' ? starredPane(data)
     : data.view === 'background'
@@ -477,7 +490,7 @@ export function followingPage({ data, settings, refused = [], notice = '', nonce
          ${data.background.length ? data.background.map(backgroundEntry).join('') : '<p class="mut">Nothing here.</p>'}`
       : `<nav class="filters" aria-label="filter">${nav}</nav>
          ${waitingLines(data)}
-         <input type="search" id="hub-search" placeholder="search every word" aria-label="search every word on this page">
+
          <section aria-label="posts" id="hub-posts">${data.entries.length ? data.entries.map(entry).join('')
            : (data.older || []).length ? ''
            : data.read_all ? '<p class="caught-up" role="status">You have read everything from the blygs you follow.</p>'
@@ -494,6 +507,7 @@ export function followingPage({ data, settings, refused = [], notice = '', nonce
 <p class="mut">Blygs you read. Only you see this, and nothing about your reading is sent to any blyg. ${escHtml(lastLine)} ${data.schedule.mode === 'scheduled' ? `Refreshes every ${Number(settings.following_refresh_minutes)} minutes.` : 'Not refreshing on a timer.'}</p>
 ${notice ? `<p class="warn">${t(notice, 300)}</p>` : ''}${refused.length ? `<p class="warn">These settings were not valid and the defaults are used: ${t(refused.join(', '), 300)}.</p>` : ''}
 <div class="acts"><button type="button" data-act="refresh">Refresh now</button>${data.view === 'feed' && data.entries.length ? '<button type="button" data-act="tick-all">Mark all read</button>' : ''}<span id="msg" role="status"></span></div>
+<form id="hub-search-form" role="search"><input type="search" id="hub-search" maxlength="100" name="q" value="${escHtml(data.search_query || '')}" placeholder="Search stored posts" aria-label="Search stored posts"><button type="submit">Search</button></form>
 <nav class="filters hub-tabs" aria-label="views">${tabs}</nav>
 ${pane}
 <h2>Following</h2>

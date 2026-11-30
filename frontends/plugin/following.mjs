@@ -889,7 +889,7 @@ export function placementOf(entry) {
 }
 
 // ---- the view (pure) ----------------------------------------------------------
-export const VIEWS = Object.freeze(['feed', 'mentions', 'background', 'starred', 'archive']);
+export const VIEWS = Object.freeze(['feed', 'mentions', 'background', 'starred', 'archive', 'search']);
 export const viewOf = v => (VIEWS.includes(v) ? v : 'feed');
 export const FILTERS = Object.freeze(['all', 'new', 'threads', 'fragments', 'responses']);
 export const FILTER_LABELS = Object.freeze({ all: 'All', new: 'New', threads: 'Threads', fragments: 'Fragments', responses: 'Responses to me' });
@@ -3481,7 +3481,7 @@ export function createFollowing({ file, store = fileStore(file), get = netGet, n
    * Everything a page shows, in ONE read-only transaction: the main document, the run document, every feed, the inbox and the
    * stars (the Archive tab: every archive too); the bodies of the posts it shows. No ledger is read.
    */
-  const view = ({ view: tab = 'feed', filter = 'all', mine = [], limit = LIMITS.feedEntries, q = '', start = 0 } = {}) => tx({ allFeeds: true, inbox: true, stars: true, ...(viewOf(tab) === 'archive' ? { allArchives: true } : {}) }, () => {
+  const view = ({ view: tab = 'feed', filter = 'all', mine = [], limit = LIMITS.feedEntries, q = '', start = 0 } = {}) => tx({ allFeeds: true, inbox: true, stars: true, ...(['archive', 'search'].includes(viewOf(tab)) ? { allArchives: true } : {}) }, () => {
     const st = load();
     const cfg = settings();
     const v = buildView({ items: Object.values(st.items), blygs: st.blygs, mentions: st.inbox.mentions, mine, filter, now: now() });
@@ -3522,6 +3522,29 @@ export function createFollowing({ file, store = fileStore(file), get = netGet, n
     const needle = cleanText(String(q || ''), 100).toLowerCase();
     const archiveAll = viewOf(tab) === 'archive' ? v.archive.map(line).filter(l => !needle || `${l.title} ${l.blyg_title} ${l.origin}`.toLowerCase().includes(needle)) : [];
     const archivePage = viewOf(tab) === 'archive' ? pageOf(archiveAll.length, Math.min(Number(limit) || LIMITS.archivePage, LIMITS.archiveShownMax)) : null;
+    // Search every stored post before paging, including Background and read
+    // history. Only retained bodies are read; search never fetches the network
+    // or changes read state. Archived/older posts have metadata only.
+    const searchable = viewOf(tab) === 'search' ? Object.values(st.items).filter(i => st.blygs[i.origin] && !isWithdrawn(i)) : [];
+    const terms = needle.split(/\s+/).filter(Boolean).slice(0, 12);
+    if (terms.length) needBodies(searchable.filter(i => hasText(i)).map(bodyNameOf));
+    let textCount = 0;
+    const searchAll = [];
+    for (const i of searchable) {
+      const body = terms.length && hasText(i) ? plainText(textContent(readBodyHtml(i))) : '';
+      if (body) textCount++;
+      const meta = [i.title, i.excerpt, i.author, titleOf(i.origin), i.origin, i.page].filter(Boolean).join(' ');
+      const hay = (meta + ' ' + body).toLowerCase();
+      if (!terms.length || !terms.every(term => hay.includes(term))) continue;
+      const text = body || cleanText(plainText(i.excerpt || ''), LIMITS.excerptChars);
+      const at = terms.map(term => text.toLowerCase().indexOf(term)).filter(n => n >= 0).sort((a,b) => a-b)[0] || 0;
+      const from = Math.max(0, at - 70);
+      searchAll.push({ ...line(i), author: i.author || '', search_scope: body ? (i.body_state === 'truncated' ? 'partial text' : 'stored text') : 'title and site details',
+        snippet: (from ? '…' : '') + text.slice(from, from + 240) + (text.length > from + 240 ? '…' : '') });
+    }
+    searchAll.sort((a,b) => String(b.updated || b.created).localeCompare(String(a.updated || a.created)) || a.key.localeCompare(b.key));
+    const searchPage = viewOf(tab) === 'search' ? pageOf(searchAll.length, Math.min(Number(limit) || 30, 50)) : null;
+
     // the Starred tab: newest starred first; a post still unread and held says so (and links to it in the Feed). It reads the
     // archives of the blygs whose starred posts are not in their feeds (to say "read, in the Archive"), and no others.
     if (viewOf(tab) === 'starred') needArchives([...new Set(Object.values(st.stars).filter(e => st.blygs[e.origin] && !st.items[identOf(e.origin, e.id)]).map(e => e.origin))]);
@@ -3547,7 +3570,8 @@ export function createFollowing({ file, store = fileStore(file), get = netGet, n
       read_all: v.tabs.feed === 0 && active.length > 0 && active.every(b => b.state === 'active' && summaryOf(b.origin).backfill === 'caught_up'),
       archive: archivePage ? archiveAll.slice(archivePage.start, archivePage.start + archivePage.limit) : [], archive_total: archiveAll.length, archive_query: needle,
       starred: starredPage ? starredAll.slice(starredPage.start, starredPage.start + starredPage.limit) : [], stars_max: LIMITS.starsMax,
-      page: page || archivePage || starredPage || { start: 0, limit: Number(limit) || 0, newer: null, older: null },
+      search_results: searchPage ? searchAll.slice(searchPage.start, searchPage.start + searchPage.limit) : [], search_total: searchAll.length, search_query: needle, search_checked: searchable.length, search_text_count: textCount,
+      page: page || archivePage || starredPage || searchPage || { start: 0, limit: Number(limit) || 0, newer: null, older: null },
       waiting,
       older: shownOlder.map(line),
       archive_notices: viewOf(tab) === 'archive' ? Object.keys(st.blygs).map(o => ({ origin: o, blyg_title: titleOf(o),

@@ -434,11 +434,11 @@ test('the Feed entry reads like the reference: meta line, version lines, title l
   assert.match(body, /class="acts right hub-entry-actions"><button type="button" data-act="respond"[^>]*>Respond<\/button><button type="button" data-act="read"[^>]*>Read here<\/button><button type="button" data-act="open"[^>]*>Open original<\/button><button type="button" class="tick" data-act="tick" data-key="[0-9a-f]{24}" aria-label="Mark as read: move to Archive">\u2713 Read<\/button><button type="button" class="star" data-act="star"[^>]*>\u2606 Star<\/button><\/div>/);
   assert.ok(!/Mark seen|data-act="see"/.test(body), 'there is no "seen" any more');
   assert.match(body, /<div class="meta mut hub-entry-meta">(<span class="dot"[^>]*><\/span>)?<span class="kind">/, 'the meta line starts with the unread dot (no control on it)');
-  assert.match(body, /<input type="search" id="hub-search" placeholder="search every word"/);
+  assert.match(body, /<input type="search" id="hub-search" maxlength="100" name="q"/);
   assert.ok(!/[\u202a-\u202e]/.test(html));
-  // the search is plain substring, case-insensitive, over the loaded page, in the page's script (no new fetch)
+  // Search navigates to server results across stored posts.
   const script = /<script nonce="N">([\s\S]*?)<\/script>/.exec(html)[1];
-  assert.match(script, /toLowerCase\(\)\.indexOf\(q\)<0/);
+  assert.ok(script.includes('?view=search&q='));
   assert.ok(!/fetch\([^)]*search/.test(script));
   r.done();
 });

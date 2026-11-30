@@ -64,7 +64,7 @@ async function hub({ n = 4, settings = {}, evil = false } = {}) {
   return x;
 }
 // NO UNREAD COUNTERS: the page shows no number of posts anywhere; the one number is the mentions not yet seen
-const TABS = ['Feed', 'Mentions', 'Background', 'Starred', 'Archive'];
+const TABS = ['Feed', 'Mentions', 'Background', 'Starred', 'Archive', 'Search'];
 const noCounts = doc => { assert.equal(doc.querySelectorAll('[data-n]:not([data-n="mentions-unseen"])').length, 0, 'no counter on the page'); };
 
 test('Feed: every post has ONE "✓ Read" button under its text, beside Open original, labelled for what it does, reachable by keyboard', async () => {
@@ -179,7 +179,7 @@ test('a Read that fails leaves the post where it is, its row ready again with th
   x.done();
 });
 
-test('Mark all read: asks first; sends exactly the posts shown (not the ones the search hides); declining sends nothing', async () => {
+test('Mark all read: asks first; sends exactly the posts shown (typing a search does not hide posts); declining sends nothing', async () => {
   const x = await hub({ n: 4 });
   let p = await x.run({}, { confirmAnswer: false });
   p.doc.querySelector('button[data-act=tick-all]').click();
@@ -196,7 +196,7 @@ test('Mark all read: asks first; sends exactly the posts shown (not the ones the
   assert.equal(p.confirms[0], 'Mark the posts shown as read (move them to the Archive)?');
   const shown = [...p.doc.querySelectorAll('article.hub-entry')].filter(e => !e.hidden).map(e => e.dataset.key);
   assert.deepEqual(p.calls, [{ url: '/following/read', body: { ticks: shown.map(key => ({ key, members: [] })) } }]);
-  assert.equal(shown.length, 1);
+  assert.equal(shown.length, 4);
   x.done();
 });
 
@@ -469,4 +469,19 @@ test('the Starred tab: newest starred first, light lines (no text), where each p
   const empty = await hub({ n: 1 });
   assert.match((await empty.run({ view: 'starred' })).html, /Nothing starred yet/);
   empty.done(); x.done();
+});
+
+test('Search submits an encoded query to the full stored-post results, with snippets and paging', async () => {
+  const x = await hub({ n: 4 });
+  try {
+    const p = await x.run({ view: 'search', q: 'distinctive', limit: 2 });
+    assert.equal(p.doc.querySelectorAll('section[aria-label="search results"] article').length, 2);
+    assert.match([...p.doc.querySelectorAll('[role=status]')].map(e => e.textContent).join(' '), /4 matches across 4 stored posts/);
+    assert.match(p.doc.querySelector('section[aria-label="search results"]').textContent, /Distinctive words/);
+    globalThis.location.pathname = '/blyg-hub/';
+    p.doc.getElementById('hub-search').value = 'Alpha & coffee';
+    p.doc.getElementById('hub-search-form').dispatchEvent(new p.w.Event('submit', { bubbles: true, cancelable: true }));
+    assert.equal(globalThis.location.href, '/blyg-hub/?view=search&q=Alpha%20%26%20coffee');
+    assert.deepEqual(p.calls, [], 'search does not mark a post read or send a mutation');
+  } finally { x.done(); }
 });

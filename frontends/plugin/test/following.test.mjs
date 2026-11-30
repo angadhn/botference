@@ -1170,3 +1170,33 @@ test('the identity stamp says which version is read, as one named value: current
   assert.equal(got.result.item.pinned, true);
   r.done();
 });
+
+
+test('search spans stored history before pagination and reads deep retained text without fetching or marking read', async () => {
+  const r = rig();
+  try {
+    const site = r.web.add(A, { title: 'Alpha Notes' });
+    for (let n = 1; n <= 4; n++) site.put(makeDoc({ id: idOf(n), origin: A, title: `Orchard ${n}`,
+      body: 'ordinary words '.repeat(180) + `deepneedle${n} sharedneedle`, created: `2026-11-0${n}T10:00:00Z` }));
+    await follow(r, A); await r.f.refresh();
+    const before = await items(r);
+    const requests = r.web.requests.length;
+    const hit = await r.f.view({ view: 'search', q: 'ALPHA deepneedle1', limit: 1 });
+    assert.equal(hit.search_total, 1);
+    assert.equal(hit.search_results[0].title, 'Orchard 1');
+    assert.match(hit.search_results[0].snippet, /deepneedle1/);
+    assert.equal(hit.search_results[0].search_scope, 'stored text');
+    const page = await r.f.view({ view: 'search', q: 'sharedneedle', limit: 2, start: 2 });
+    assert.equal(page.search_total, 4);
+    assert.equal(page.search_results.length, 2);
+    assert.equal(page.page.newer, 0);
+    assert.equal(r.web.requests.length, requests);
+    assert.deepEqual((await items(r)).map(i => [i.key, i.read]), before.map(i => [i.key, i.read]));
+    await r.f.tickMany([await r.f.keyFor(A, idOf(1))]);
+    const archived = await r.f.view({ view: 'search', q: 'orchard 1' });
+    assert.equal(archived.search_total, 1);
+    assert.equal(archived.search_results[0].search_scope, 'title and site details');
+    assert.equal((await r.f.view({ view: 'search', q: 'deepneedle1' })).search_total, 0);
+    assert.equal((await r.f.view({ view: 'search', q: '' })).search_total, 0);
+  } finally { r.done(); }
+});
