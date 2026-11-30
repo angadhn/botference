@@ -151,7 +151,24 @@ except Exception:
     pass
 PY
 )
-    [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null && return 0
+    # A sandbox may forbid signalling an existing process. EPERM means the
+    # broker exists, not that it died; the bounded spool timeout still detects
+    # a broker that cannot answer.
+    if [ -n "$pid" ] && python3 - "$pid" <<'PYALIVE' 2>/dev/null
+import os, sys
+try:
+    pid = int(sys.argv[1])
+    if pid <= 0:
+        sys.exit(1)
+    os.kill(pid, 0)
+except PermissionError:
+    pass
+except (ProcessLookupError, ValueError, OSError):
+    sys.exit(1)
+PYALIVE
+    then
+      return 0
+    fi
   done
   return 1
 }
