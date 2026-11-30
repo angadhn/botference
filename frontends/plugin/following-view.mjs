@@ -72,7 +72,7 @@ ul.history{margin:.3rem 0;padding-left:1.1rem}
 details.unfollow{display:block}details.unfollow[open]{flex-basis:100%}details.unfollow summary{display:inline-block}
 details.unfollow .pop{position:static;margin-top:.4rem;min-width:0;max-width:28rem}details.unfollow .pop button{text-align:left}
 .badge{font-size:.78em;padding:0 .4rem;border:1px solid var(--line);border-radius:.6rem}
-.warn{color:var(--new)}input[type=search]{width:100%;font:inherit;padding:.4rem .6rem;border:1px solid var(--line);border-radius:.3rem;background:var(--card);color:var(--fg)}
+.warn{color:var(--new)}#hub-search-form{display:flex;gap:.5rem;margin:.8rem 0}#hub-search-form input{flex:1}input[type=search]{width:100%;font:inherit;padding:.4rem .6rem;border:1px solid var(--line);border-radius:.3rem;background:var(--card);color:var(--fg)}
 table{border-collapse:collapse;width:100%}td,th{padding:.25rem .4rem;border-bottom:1px solid var(--line);text-align:left;vertical-align:top}
 input[type=text],input[type=url],input[type=number],textarea{font:inherit;padding:.25rem .4rem;border:1px solid var(--line);border-radius:.3rem;background:var(--card);color:var(--fg);max-width:100%}
 input[type=url],input[type=text]{width:100%}textarea{width:100%;min-height:5rem}label{display:block;margin:.3rem 0}#msg{min-height:1.4em}
@@ -507,8 +507,8 @@ export function followingPage({ data, settings, refused = [], notice = '', nonce
 <p class="mut">Blygs you read. Only you see this, and nothing about your reading is sent to any blyg. ${escHtml(lastLine)} ${data.schedule.mode === 'scheduled' ? `Refreshes every ${Number(settings.following_refresh_minutes)} minutes.` : 'Not refreshing on a timer.'}</p>
 ${notice ? `<p class="warn">${t(notice, 300)}</p>` : ''}${refused.length ? `<p class="warn">These settings were not valid and the defaults are used: ${t(refused.join(', '), 300)}.</p>` : ''}
 <div class="acts"><button type="button" data-act="refresh">Refresh now</button>${data.view === 'feed' && data.entries.length ? '<button type="button" data-act="tick-all">Mark all read</button>' : ''}<span id="msg" role="status"></span></div>
-<form id="hub-search-form" role="search"><input type="search" id="hub-search" maxlength="100" name="q" value="${escHtml(data.search_query || '')}" placeholder="Search stored posts" aria-label="Search stored posts"><button type="submit">Search</button></form>
 <nav class="filters hub-tabs" aria-label="views">${tabs}</nav>
+<form id="hub-search-form" role="search"><input type="search" id="hub-search" maxlength="100" name="q" value="${escHtml(data.search_query || '')}" placeholder="Search stored posts" aria-label="Search stored posts"><button type="submit">Search</button></form>
 ${pane}
 <h2>Following</h2>
 <p class="mut">The blygs you follow. Add one, import a blogroll, or change the settings below.</p>
