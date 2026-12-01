@@ -6,10 +6,8 @@
 // proxied unbuffered end-to-end, so the live-event streams ride WS first and
 // keep SSE as the fallback transport.
 //
-// Scope: server->client text frames only. The browser clients never send
-// application data over the socket (input travels over POST); the reader
-// exists to honor close and answer protocol pings. No extensions, no
-// fragmentation of outgoing messages (our events are far below frame limits).
+// Event sockets are server->client. Dictation opts into small incoming text
+// messages by setting onmessage. No extensions or fragmented messages.
 import crypto from 'node:crypto';
 
 const GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
@@ -37,9 +35,12 @@ function frame(opcode, payload) {
 }
 
 function makeWs(socket) {
+  const utf8 = new TextDecoder('utf-8', { fatal: true });
   const ws = {
     alive: true,
     onclose: null,
+    // Opt-in duplex consumers (dictation); existing event sockets still drop data.
+    onmessage: null,
     send(text) {
       if (!ws.alive) return;
       try { socket.write(frame(0x1, text)); } catch { ws.alive = false; }
@@ -70,11 +71,12 @@ function makeWs(socket) {
   // honor close (0x8), answer ping (0x9) with pong; drop everything else
   let carry = Buffer.alloc(0);
   socket.on('data', chunk => {
-    if (!ws.alive && !ws.onclose) return; // closed: nothing more is read
+    if (!ws.alive) return; // closing: never dispatch the same buffered command again
     carry = Buffer.concat([carry, chunk]);
     while (carry.length >= 2) {
       const op = carry[0] & 0x0f;
       const masked = carry[1] & 0x80;
+      if (ws.onmessage && (!(carry[0] & 0x80) || (carry[0] & 0x70) || !masked || ![1,8,9,10].includes(op))) return closeWith(CLOSE_CODES.protocol);
       let len = carry[1] & 0x7f;
       let off = 2;
       if (len === 126) { if (carry.length < off + 2) return; len = carry.readUInt16BE(off); off += 2; }
@@ -98,6 +100,14 @@ function makeWs(socket) {
         }
         try { socket.write(frame(0xa, payload)); } catch { }
       }
+      if (ws.onmessage && (op === 0x1 || op === 0x2 || op === 0x0)) {
+        // Browser dictation uses small, complete masked text messages only.
+        if (op !== 0x1 || !(carry[0] & 0x80) || (carry[0] & 0x70) || !masked) return closeWith(CLOSE_CODES.protocol);
+        const mask = carry.slice(maskOff, maskOff + 4);
+        const payload = Buffer.from(carry.slice(off, off + len).map((b, i) => b ^ mask[i % 4]));
+        try { ws.onmessage(utf8.decode(payload)); } catch { return closeWith(CLOSE_CODES.protocol); }
+        if (!ws.alive) return;
+      }
       carry = carry.slice(off + len);
     }
   });
@@ -110,13 +120,13 @@ function makeWs(socket) {
 // upgrade request (cookies/Authorization present as on any request);
 // onOpen(ws, req) receives the ready socket.
 export function attachWs(server, { path = '/ws', authorize = () => true, onOpen }) {
-  server.on('upgrade', (req, socket) => {
+  server.on('upgrade', (req, socket, head) => {
     // An exception here is not caught by anything above it: it would end the whole process. A reset socket also raises 'error' on
     // the socket itself. So: an error listener first, and the whole upgrade inside a try; anything that throws ends THIS socket only.
     socket.on('error', () => { });
-    try { upgrade(req, socket); } catch { try { socket.destroy(); } catch { } }
+    try { upgrade(req, socket, head); } catch { try { socket.destroy(); } catch { } }
   });
-  function upgrade(req, socket) {
+  function upgrade(req, socket, head) {
     const url = (req.url || '').split('?')[0];
     const key = req.headers['sec-websocket-key'];
     if (url !== path || !key || String(req.headers.upgrade || '').toLowerCase() !== 'websocket') {
@@ -148,6 +158,7 @@ export function attachWs(server, { path = '/ws', authorize = () => true, onOpen 
       `Sec-WebSocket-Accept: ${accept}\r\n\r\n`);
     socket.setNoDelay(true);
     onOpen(makeWs(socket), req);
+    if (head?.length) socket.emit('data', head);
     }
   }
 }

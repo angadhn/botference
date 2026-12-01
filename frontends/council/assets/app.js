@@ -3853,6 +3853,7 @@
       : 'Enter for a new line · Shift+Enter or ⌘Enter to send';
   }
   function submit() {
+    if (claudeDictation?.active) return;
     const text = els.input.value.trim();
     // "/help" is for the reader, not the bots: it opens the popup and is
     // never sent. Anything attached stays attached for the next message.
@@ -3968,6 +3969,7 @@
     'stopping>transcribing', 'stopping>idle', 'transcribing>idle',
   ]);
   const dict = { mode: 'idle', rec: null, stream: null, chunks: [], timer: null, hint: '' };
+  let claudeDictation = null;
   function dictMime() {
     const MR = window.MediaRecorder;
     if (!MR || typeof MR.isTypeSupported !== 'function') return '';
@@ -4005,6 +4007,7 @@
   }
   function dictUi(mode) { // '' | 'recording' | 'transcribing'
     if (!els.mic) return;
+    if (claudeDictation) claudeDictation.select.disabled = dict.mode !== 'idle';
     els.mic.classList.toggle('recording', mode === 'recording');
     els.mic.classList.toggle('transcribing', mode === 'transcribing');
     els.mic.setAttribute('aria-pressed', mode === 'recording' ? 'true' : 'false');
@@ -4076,7 +4079,7 @@
     if (!blob.size) { setDictMode('idle'); toast('nothing was recorded'); return; }
     setDictMode('transcribing');
     try {
-      const r = await post('/transcribe', { audio_b64: await blobToB64(blob), mime: blob.type || type, lang: 'en' });
+      const r = await post('/dictation/transcribe', { audio_b64: await blobToB64(blob), mime: blob.type || type, lang: 'en' });
       if (!r) toast('transcription failed: no reply from the server');
       else if (!r.ok) toast(r.error || 'transcription failed');
       else if (!String(r.text || '').trim()) toast('no speech was heard');
@@ -4095,9 +4098,14 @@
     if (!navigator.mediaDevices || typeof navigator.mediaDevices.getUserMedia !== 'function'
       || typeof window.MediaRecorder !== 'function') return;
     try {
-      const r = await fetch('/transcribe', { method: 'GET' });
+      const r = await fetch('/dictation/transcribe', { method: 'GET' });
       const j = r && r.status === 200 ? await r.json() : null;
       if (j && j.ok) els.mic.hidden = false;
+      if (!claudeDictation && j?.claude?.available && window.initClaudeDictation) claudeDictation = window.initClaudeDictation({
+        mic:els.mic, input:els.input, toast,
+        isWhisperBusy:()=>dict.mode!=='idle',
+        onChange:()=>{autosize();syncSend();refreshCompletions();},
+      });
     } catch { }
   }
   if (els.mic) {

@@ -3033,6 +3033,16 @@ test('a Gemini video report is its own message — folded, with the watcher’s 
 
 // ---------------------------------------------------------------- dictation
 
+test('dictation: full Council page initializes Claude selector when advertised',
+  { skip: HAPPY ? false : 'happy-dom not installed (cd tests && npm install)' }, async t => {
+  const {doc,C}=await mkMicHarness(t,{status:{ok:true,claude:{available:true,busy:false}}});
+  assert.equal(doc.getElementById('mic').hidden,false);
+  assert.ok(doc.getElementById('dictation-engine'));
+  assert.equal(doc.getElementById('dictation-engine').value,'whisper');
+  await C.dictInit();
+  assert.equal(doc.querySelectorAll('#dictation-engine').length,1,'refresh does not duplicate selector');
+});
+
 // a fake page for the mic: GET /transcribe answers `status`, POST /transcribe
 // answers with `text`; MediaRecorder and getUserMedia are minimal fakes that
 // hand back one chunk of "audio" when stopped
@@ -3047,13 +3057,13 @@ async function mkMicHarness(t, { status = { ok: true, model: 'm' }, text = 'hell
   const posts = [];
   const gets = [];
   w.fetch = async (url, opts) => {
-    if (url === '/transcribe' && (!opts || opts.method === 'GET')) {
+    if (url === '/dictation/transcribe' && (!opts || opts.method === 'GET')) {
       gets.push(url);
       return { status: 200, json: async () => status };
     }
     const body = opts && opts.body ? JSON.parse(opts.body) : null;
     posts.push({ url, body });
-    if (url === '/transcribe') return { status: 200, json: async () => ({ ok: true, text, seconds: 1, took_ms: 5, model: 'm' }) };
+    if (url === '/dictation/transcribe') return { status: 200, json: async () => ({ ok: true, text, seconds: 1, took_ms: 5, model: 'm' }) };
     return { status: 200, json: async () => ({ ok: true }) };
   };
   w.EventSource = class { constructor() { } close() { } };
@@ -3077,6 +3087,7 @@ async function mkMicHarness(t, { status = { ok: true, model: 'm' }, text = 'hell
     }
   };
   vm.createContext(w);
+  vm.runInContext(fs.readFileSync(path.join(HOME, 'frontends', 'council', 'assets', 'claude-dictation.js'), 'utf8'), w);
   vm.runInContext(fs.readFileSync(path.join(HOME, 'frontends', 'council', 'assets', 'app.js'), 'utf8'), w);
   await new Promise(r => setTimeout(r, 20)); // the status GET settles
   return { w, doc, C: w.__council, posts, gets, rec };
@@ -3091,7 +3102,7 @@ test('dictation: tap, tap posts the clip to /transcribe and the words land at th
   const { doc, posts, gets, rec } = await mkMicHarness(t, { text: 'dictated words' });
   const mic = doc.getElementById('mic');
   const input = doc.getElementById('input');
-  assert.deepEqual(gets, ['/transcribe'], 'status asked once on load');
+  assert.deepEqual(gets, ['/dictation/transcribe'], 'status asked once on load');
   assert.equal(mic.hidden, false, 'mic shows when the server can transcribe');
   input.value = 'before after';
   input.setSelectionRange(6, 6); // caret right after "before"
@@ -3101,8 +3112,8 @@ test('dictation: tap, tap posts the clip to /transcribe and the words land at th
   assert.deepEqual([...rec.mimes], ['audio/mp4'], 'first supported type in the preference list');
   assert.match(doc.querySelector('.composer-hint').textContent, /recording… tap to stop/);
   mic.click();
-  await until(() => posts.some(p => p.url === '/transcribe'));
-  const p = posts.find(p => p.url === '/transcribe');
+  await until(() => posts.some(p => p.url === '/dictation/transcribe'));
+  const p = posts.find(p => p.url === '/dictation/transcribe');
   assert.equal(p.body.mime, 'audio/mp4');
   assert.equal(Buffer.from(p.body.audio_b64, 'base64').toString(), 'fake-audio');
   await until(() => !mic.classList.contains('transcribing'));
@@ -3122,7 +3133,7 @@ test('dictation: Esc while recording throws the clip away; no request (happy-dom
   doc.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
   await new Promise(r => setTimeout(r, 30));
   assert.equal(mic.classList.contains('recording'), false);
-  assert.equal(posts.filter(p => p.url === '/transcribe').length, 0);
+  assert.equal(posts.filter(p => p.url === '/dictation/transcribe').length, 0);
   assert.equal(rec.stopped, 1);
   assert.equal(doc.getElementById('input').value, '');
 });

@@ -37,6 +37,7 @@ import { attachWs } from '../review/ws.mjs';
 import * as keys from '../shared/keys.mjs';
 import { isLocalDirect } from '../shared/local.mjs';
 import { transcribeRequest, whisperStatus } from '../shared/transcribe.mjs';
+import { claudeDictationStatus, attachClaudeDictation, claudeTranscribeRequest } from '../shared/claude-dictation.mjs';
 import * as projectNetwork from '../shared/project-network.mjs';
 import { Presence } from './presence.mjs';
 import * as pageChats from './page-chats.mjs';
@@ -1241,15 +1242,22 @@ export function handler(req, res) {
     return;
   }
   // the mic button: a recorded clip in, its words out (frontends/shared/transcribe.mjs)
-  if (req.method === 'POST' && url === '/transcribe') {
+  // Browser requests stay under the parent Council Access application. The
+  // original /transcribe remains the service-token endpoint for Shortcuts.
+  const transcriptionPath = url === '/transcribe' || url === '/dictation/transcribe';
+  if (req.method === 'POST' && transcriptionPath) {
     readBody(req, res, 16 * 1024 * 1024, async data => {
-      const r = await transcribeRequest(data);
+      const abort = new AbortController();
+      res.on('close', () => { if (!res.writableEnded) abort.abort(); });
+      const r = data?.engine === 'claude-code'
+        ? await claudeTranscribeRequest(data, {signal:abort.signal}) : await transcribeRequest(data);
+      if (res.destroyed) return;
       res.writeHead(r.status, JSON_HEAD).end(JSON.stringify(r.body));
     });
     return;
   }
-  if (req.method === 'GET' && url === '/transcribe') {
-    res.writeHead(200, JSON_HEAD).end(JSON.stringify({ ok: true, ...whisperStatus() }));
+  if (req.method === 'GET' && transcriptionPath) {
+    res.writeHead(200, JSON_HEAD).end(JSON.stringify({ ok: true, ...whisperStatus(), claude:claudeDictationStatus() }));
     return;
   }
   // a checklist tick: the item's text and its new state, to the bridge, which
@@ -1396,6 +1404,11 @@ if (process.env.COUNCIL_NO_LISTEN !== '1') {
     path: '/ws',
     authorize: authorized,
     onOpen(ws, req) {
+      if (new URL(req.url, 'http://localhost').searchParams.get('dictation') === 'claude') {
+        // Same existing authenticated WS connection path; no extra tunnel or policy.
+        attachClaudeDictation(ws);
+        return;
+      }
       if (presenceOnly(req)) {
         ws.send(JSON.stringify(presence.snapshot()));
         presenceWs.add(ws);
