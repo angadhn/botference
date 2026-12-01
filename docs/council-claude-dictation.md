@@ -88,3 +88,12 @@ local integration measurements, not an iPhone network benchmark.
 
 To disable the experiment, remove `COUNCIL_CLAUDE_DICTATION` (or set it to `0`)
 and restart Council. Whisper and the original phone shortcut remain available.
+
+## Deployment result (December 1, 2026)
+
+Enabled in the existing Council service after the owner restarted a stuck macOS
+CoreAudio service. Deployed authenticated M4A upload returned the expected
+transcript in 12.48 seconds; deployed WebSocket produced 20 partials and the
+correct final text in 12.55 seconds (8.7-second synthetic sample). The owner
+confirmed real iPhone browser streaming works. The separate configured
+Fn Dictate Claude clipboard Shortcut still needs a physical-phone run.
