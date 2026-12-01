@@ -11,3 +11,9 @@ The prompt adds paragraph breaks, removes filler and light repetition, and prese
 Haiku failures cause a one-hour process-local cooldown. Each formatter has a 25-second timeout and one concurrent call. If both fail, the endpoint preserves the original transcript and returns `cleanup: "unavailable"` with a warning. Successful results identify `format: "email"` and `cleanup: "haiku"` or `"codex-luna"`. Existing shortcuts still copy `text`.
 
 Tests: `node --test frontends/plugin/test/dictation-cleanup.test.mjs`. Synthetic live Luna cleanup verified. Haiku currently returns the account's weekly-limit error, so its live formatting remains unverified until that resets.
+
+## HTTPS app-aware message formatting
+
+Fn Dictate HTTPS continues to send the app name captured before recording. Recognized email apps (Mail, Gmail, Outlook, Spark, Proton Mail, Yahoo Mail, Fastmail, Airmail, Edison, Canary, HEY and Superhuman) request email formatting. Recognized messaging apps (Messages, WhatsApp/Business, Signal, Telegram, Messenger, Slack, Teams, Discord, Google Messages, Viber, LINE and WeChat) request terse messages: one concise paragraph for one point, numbered points for several. Names, numbers, negations, uncertainty, commitments and all distinct points must be retained. Unknown apps and browsers stay plain; detecting the foreground app does not reveal which website or compose field is open. Additional app names can be added to the explicit sets in `dictation-cleanup.mjs`. A caller can explicitly request `format: "email"` or `format: "message"`.
+
+Claude's installed shortcut sends neither app context nor a format, so it remains plain. The existing credential and Back Tap mapping need no change. Formatter failures return the original transcript. Five routing/failure tests passed, and a synthetic three-point message passed a live Luna check without recording audio.

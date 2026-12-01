@@ -1,8 +1,8 @@
 import test from 'node:test';import assert from 'node:assert/strict';
-import {formatDictation,runCleanup,wantsEmailCleanup} from '../../shared/dictation-cleanup.mjs';
+import {formatDictation,runCleanup,wantsEmailCleanup,cleanupFormat,MESSAGE_PROMPT} from '../../shared/dictation-cleanup.mjs';
 const original={status:200,body:{ok:true,text:'Hello Alex thanks Sam',engine:'whisper'}};
-test('only Outlook or explicit email format requests cleanup',async()=>{
- for(const origin_app of ['WhatsApp','Shortcuts',''])assert.equal(await formatDictation({origin_app},original,{run:()=>{throw Error('must not run');}}),original);
+test('email apps request email formatting; unknown apps stay unchanged',async()=>{
+ for(const origin_app of ['Safari','Shortcuts',''])assert.equal(await formatDictation({origin_app},original,{run:()=>{throw Error('must not run');}}),original);
  assert.ok(wantsEmailCleanup({origin_app:'Microsoft Outlook'}));assert.ok(wantsEmailCleanup({origin_app:'com.microsoft.Office.Outlook'}));
  const r=await formatDictation({origin_app:'Outlook'},original,{run:async()=>({text:'Hello Alex,\n\nThanks,\nSam',model:'codex-luna'})});assert.equal(r.body.cleanup,'codex-luna');assert.match(r.body.text,/\n\n/);assert.equal(original.body.text,'Hello Alex thanks Sam');
 });
@@ -13,4 +13,15 @@ test('failed transcription or cleanup never invents a success or loses original 
 test('Haiku failure falls back to Codex and subsequent requests skip unavailable Haiku',async()=>{
  let h=0,c=0;const opts={haiku:async()=>{h++;throw Error('quota');},codex:async()=>{c++;return 'Email';}};
  assert.equal((await runCleanup('words',opts)).model,'codex-luna');await runCleanup('words',opts);assert.equal(h,1);assert.equal(c,2);
+});
+
+test('phone email and messaging apps select the correct format',async()=>{
+ for(const app of ['Mail','Gmail','Outlook','Spark','Proton Mail','Yahoo Mail','Fastmail','com.apple.mobilemail'])assert.equal(cleanupFormat({origin_app:app}),'email',app);
+ for(const app of ['Messages','WhatsApp','WhatsApp Business','Signal','Telegram','Messenger','Slack','Teams','Discord'])assert.equal(cleanupFormat({origin_app:app}),'message',app);
+ let seen;const r=await formatDictation({origin_app:'WhatsApp'},original,{run:async(text,opts)=>{seen=opts.format;return {text:'1. Meet at 5.\n2. Bring the report.',model:'codex-luna'};}});
+ assert.equal(seen,'message');assert.equal(r.body.format,'message');assert.equal(r.body.cleanup,'codex-luna');assert.match(r.body.text,/2\. Bring/);
+ assert.match(MESSAGE_PROMPT,/every distinct point/);assert.match(MESSAGE_PROMPT,/numbered list/);
+});
+test('message cleanup failure preserves the complete transcript',async()=>{
+ const r=await formatDictation({origin_app:'Signal'},original,{run:async()=>{throw Error('offline');}});assert.equal(r.body.text,original.body.text);assert.equal(r.body.cleanup,'unavailable');
 });
