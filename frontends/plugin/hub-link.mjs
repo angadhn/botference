@@ -144,6 +144,7 @@ export const HUB_LINK_ROUTES = Object.freeze({
   clipping: Object.freeze({ path: '/hub-link/clipping', does: 'one allow-listed clipping: its facts, its markdown and plain text, paged' }),
   earlier: Object.freeze({ path: '/hub-link/earlier', does: 'the owner\'s published reply to a blyg post that a new reply can be added to' }),
   transcribe: Object.freeze({ path: '/hub-link/transcribe', does: 'starts turning a recording into text: a job', body: 'audio' }),
+  'transcribe-claude': Object.freeze({ path: '/hub-link/transcribe-claude', does: 'transcribes a recording with Claude Code: a job', body: 'audio' }),
   transcript: Object.freeze({ path: '/hub-link/transcript', does: 'a speech job: pending, done with its text, or failed' }),
   // a picture from the reply box's "Add image" (hub-image.mjs): the body is the JPEG itself; signed like a recording
   image: Object.freeze({ path: '/hub-link/image', does: 'saves a picture into the site\'s image folder (metadata taken out) and answers its address for the markdown', body: 'image' }),
@@ -675,6 +676,10 @@ export function createHubLink(deps) {
     async ping(_data, key) { return { status: 200, body: { ok: true, version: HUB_LINK_VERSION, publish: key.publish, key_id: key.key_id, speech: speechGate(), images: imageGate() } }; },
 
     // ---- speech: a job, answered at once; the recording is in the job only (hub-speech.mjs) ----
+    async 'transcribe-claude'(audio, _key, container) {
+      const r = deps.speech.submit({ audio, container, engine: 'claude-code' });
+      return r.ok ? { status: 200, body: { ok: true, job: r.job, state: 'pending' } } : { status: r.status, body: { ok: false, error: r.error, ...(r.limit ? { limit: r.limit } : {}) } };
+    },
     async transcribe(audio, _key, container) {
       const r = deps.speech.submit({ audio, container });
       if (!r.ok) return { status: r.status, body: { ok: false, error: r.error, ...(r.limit ? { limit: r.limit } : {}) } };

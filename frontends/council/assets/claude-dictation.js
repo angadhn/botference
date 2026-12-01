@@ -7,6 +7,9 @@ window.initClaudeDictation = function ({mic,input,onChange,toast,isWhisperBusy=(
   select.innerHTML='<option value="whisper">Whisper</option><option value="claude">Claude live (test)</option>';
   select.style.cssText='max-width:150px;background:transparent;color:inherit;border:1px solid currentColor;border-radius:6px;padding:4px;font:inherit;font-size:12px';
   mic.after(select);
+  const preferenceKey='botference.dictation-engine';
+  try { const saved=localStorage.getItem(preferenceKey); if(saved==='claude'||saved==='whisper')select.value=saved; } catch {}
+  select.addEventListener('change',()=>{try{localStorage.setItem(preferenceKey,select.value);}catch{}});
   let phase='idle',socket,stream,context,source,node,mute,timer,snapshot,lastText='',settled=false,generation=0,flushDone;
   function display(text) {
     if(!snapshot)return;

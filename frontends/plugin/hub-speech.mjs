@@ -20,6 +20,8 @@
 // fresh (mkdtemp, random), private (0700), the audio file has a fixed name, and the folder is deleted in a `finally`. No path, name or
 // option comes from the request. Where the sandbox cannot be made (not macOS), speech is off.
 //
+// OPTIONAL CLAUDE: an explicitly selected job uses the same jailed conversion, then sends the WAV
+// through the shared FnDictate Claude worker (Anthropic). It does not use the Whisper sandbox/model.
 // PRIVATE. The audio and the transcript are never logged, never written outside the job's folder, never put on a page record. The log
 // says a job id's first 6 characters, a state and a failure code.
 import fs from 'node:fs';
@@ -28,6 +30,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { spawn, execFileSync } from 'node:child_process';
 import { modelPath, cleanTranscript } from '../shared/transcribe.mjs';
+import { claudeDictationStatus, claudeTranscribeRequest } from '../shared/claude-dictation.mjs';
 
 export const SANDBOX_EXEC = '/usr/bin/sandbox-exec';
 const SH = '/bin/sh';
@@ -190,6 +193,8 @@ export function moveJob(job, to, facts = {}) {
 /** Why a job failed, one code each, with the sentence the Hub may show as it is. */
 export const SPEECH_FAILURES = Object.freeze({
   'unreadable-audio': 'The recording could not be read. Try again.',
+  'claude-too-long': 'Claude recordings must be 90 seconds or shorter. Choose Whisper for longer recordings.',
+  'claude-failed': 'Claude could not transcribe this recording. It may be busy; try again or choose Whisper.',
   'no-speech': 'No speech was heard in the recording.',
   'timed-out': 'Turning the recording into text took too long. Try a shorter one.',
   'unavailable': 'Speech is not available on your computer now.',
@@ -283,6 +288,8 @@ export function createSpeech(deps = {}) {
   const now = () => (deps.now ? deps.now() : Date.now());
   const find = deps.find || (() => speechTools());
   const run = deps.run || runJailed;
+  const claudeStatus = deps.claudeStatus || claudeDictationStatus;
+  const claudeRun = deps.claudeRun || claudeTranscribeRequest;
   const say = line => { try { (deps.log || (() => {}))(`speech: ${line}`); } catch { /* nowhere */ } };
   const jobs = new Map();
   let accepted = [];             // times jobs were accepted, for the hourly cap
@@ -310,7 +317,7 @@ export function createSpeech(deps = {}) {
       moveJob(job, 'converting');
       const c = await run({ tools, tool: 'ffmpeg', work: dir, timeoutMs: L.convertMs,
         args: ['-nostdin', '-hide_banner', '-loglevel', 'error', '-protocol_whitelist', 'file', '-f', DEMUXER[job.container], '-i', input,
-          '-vn', '-sn', '-dn', '-t', String(L.maxSeconds), '-ar', '16000', '-ac', '1', '-c:a', 'pcm_s16le', '-f', 'wav', '-y', wav] });
+          '-vn', '-sn', '-dn', '-t', String(job.engine === 'claude-code' ? 91 : L.maxSeconds), '-ar', '16000', '-ac', '1', '-c:a', 'pcm_s16le', '-f', 'wav', '-y', wav] });
       if (c.group !== 'gone') return finish(job, 'failed', { why: 'internal' });
       if (c.timedOut) return finish(job, 'failed', { why: 'timed-out' });
       let size = 0;
@@ -318,6 +325,13 @@ export function createSpeech(deps = {}) {
       if (c.code !== 0 || size <= 44) return finish(job, 'failed', { why: 'unreadable-audio' });
       const seconds = Math.round(((size - 44) / 32000) * 10) / 10;
       moveJob(job, 'transcribing', { seconds });
+      if (job.engine === 'claude-code') {
+        if (seconds > 90) return finish(job, 'failed', { why: 'claude-too-long' });
+        const result = await claudeRun({ audio_b64: fs.readFileSync(wav).toString('base64') });
+        const text = result.body?.ok ? String(result.body.text || '').trim().slice(0, L.textChars) : '';
+        if (!text) return finish(job, 'failed', { why: result.body?.ok ? 'no-speech' : 'claude-failed' });
+        return finish(job, 'done', { text });
+      }
       const w = await run({ tools, tool: 'whisper', work: dir, timeoutMs: L.transcribeMs,
         args: ['-m', tools.model, '-f', wav, '-nt', '-np', '-l', SPEECH_LANGUAGE, '-t', String(tools.gpu ? 4 : Math.min(16, Math.max(1, os.cpus().length))), ...(tools.gpu ? [] : ['-ng'])] });
       if (w.group !== 'gone') return finish(job, 'failed', { why: 'internal' });
@@ -338,14 +352,16 @@ export function createSpeech(deps = {}) {
     gate: () => speechGate(find()),
     missing: () => find().missing,
     /** A recording, already checked for size, type and container by the route. → { ok, job } | { ok: false, status, error, limit? } */
-    submit({ audio, container }) {
+    submit({ audio, container, engine = 'whisper' }) {
+      if (!['whisper', 'claude-code'].includes(engine)) return { ok: false, status: 400, error: 'unknown speech engine' };
+      if (engine === 'claude-code' && !claudeStatus().available) return { ok: false, status: 503, error: 'Claude dictation is unavailable; choose Whisper.' };
       if (speechGate(find()) !== 'on') return { ok: false, status: 404, error: 'not found' };
       const t = now();
       accepted = accepted.filter(x => t - x < 3600 * 1000);
       if (accepted.length >= L.perHour) return { ok: false, status: 429, error: 'limit', limit: 'speech-per-hour' };
       if ([...jobs.values()].filter(j => OPEN_JOB_STATES.includes(j.state)).length >= L.open) return { ok: false, status: 429, error: 'limit', limit: 'speech-busy' };
       accepted.push(t);
-      const job = { id: crypto.randomBytes(12).toString('hex'), state: 'queued', container, at: t };
+      const job = { id: crypto.randomBytes(12).toString('hex'), state: 'queued', container, engine, at: t };
       jobs.set(job.id, job);
       say(`${job.id.slice(0, 6)} queued`);
       runner = runner.then(() => work(job, audio)).catch(() => {});

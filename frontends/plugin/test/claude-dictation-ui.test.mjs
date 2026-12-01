@@ -5,7 +5,7 @@ import {Window} from '../../../tests/node_modules/happy-dom/lib/index.js';
 
 const source=fs.readFileSync(new URL('../../council/assets/claude-dictation.js',import.meta.url),'utf8');
 const tick=()=>new Promise(r=>setImmediate(r));
-function fixture({permission,whisperBusy=false}={}){
+function fixture({permission,whisperBusy=false,saved}={}){
   const window=new Window({url:'https://council.test/'});
   window.document.body.innerHTML='<textarea id="input"></textarea><button id="mic"></button><button id="send"></button><span class="composer-hint">Enter to send</span>';
   const sockets=[],nodes=[],streams=[],messages=[];
@@ -34,12 +34,13 @@ function fixture({permission,whisperBusy=false}={}){
     }};}
     connect(){}disconnect(){}
   };
+  if(saved)window.localStorage.setItem('botference.dictation-engine',saved);
   window.eval(source);
   const mic=window.document.getElementById('mic'),input=window.document.getElementById('input');
   input.value='before after';input.setSelectionRange(7,7);
   const api=window.initClaudeDictation({mic,input,onChange(){},toast:s=>messages.push(s),isWhisperBusy:()=>whisperBusy});
-  api.select.value='claude';
-  return {window,api,mic,input,sockets,nodes,streams,messages,media};
+  const restored=api.select.value;api.select.value='claude';
+  return {window,api,mic,input,sockets,nodes,streams,messages,media,restored};
 }
 test('live partials stay in draft, Enter cannot submit, tail is sent before stop, final restores editing',async()=>{
   const f=fixture();let submitted=0;f.input.addEventListener('keydown',()=>submitted++);
@@ -60,4 +61,11 @@ test('Whisper recording is not intercepted and a failed Claude session restores 
   const busy=fixture({whisperBusy:true});let oldMic=0;busy.mic.addEventListener('click',()=>oldMic++);busy.mic.click();assert.equal(oldMic,1);assert.equal(busy.api.active,false);await busy.window.happyDOM.close();
   const f=fixture();f.mic.click();await tick();f.sockets[0].open();f.sockets[0].receive({type:'listening'});f.sockets[0].receive({type:'partial',text:'partial'});f.sockets[0].receive({type:'error',error:'busy'});
   assert.equal(f.input.value,'before after');assert.equal(f.api.active,false);assert.match(f.messages[0],/Whisper/);await f.window.happyDOM.close();
+});
+
+test('dictation preference survives initialization and changes are saved',async()=>{
+ const f=fixture({saved:'claude'});assert.equal(f.restored,'claude');
+ f.api.select.value='whisper';f.api.select.dispatchEvent(new f.window.Event('change'));
+ assert.equal(f.window.localStorage.getItem('botference.dictation-engine'),'whisper');await f.window.happyDOM.close();
+ const invalid=fixture({saved:'bogus'});assert.equal(invalid.restored,'whisper');await invalid.window.happyDOM.close();
 });

@@ -422,3 +422,18 @@ test('A READ SLOT ONLY FOR A KEY HOLDER: the signature (over the body hash the r
     assert.equal((await k.send('transcribe', WEBM, { type: 'audio/webm' })).status, 200);
   } finally { await k.close(); }
 });
+
+ test('Claude selection is signed separately and never runs Whisper; long clips are refused', async () => {
+  let calls=0;
+  const speech=S.createSpeech({find:()=>TOOLS,run:stubRun().run,claudeStatus:()=>({available:true}),claudeRun:async data=>{calls++;assert.ok(data.audio_b64);return {status:200,body:{ok:true,text:'Claude words'}};}});
+  const h=await linkWith({speech});
+  try {
+    const r=await h.send('transcribe-claude',MP4,{type:'audio/mp4'});
+    assert.equal(r.status,200);
+    await speech.idle();
+    assert.equal(calls,1);
+    assert.equal(speech.view(r.json.job).text,'Claude words');
+  } finally {await h.close();}
+  const long=S.createSpeech({find:()=>TOOLS,run:stubRun({seconds:91}).run,claudeStatus:()=>({available:true}),claudeRun:async()=>{throw new Error('must not run');}});
+  const job=long.submit({audio:MP4,container:'mp4',engine:'claude-code'});await long.idle();assert.equal(long.view(job.job).why,'claude-too-long');
+});
