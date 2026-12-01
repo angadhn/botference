@@ -1,5 +1,6 @@
 import test from 'node:test';import assert from 'node:assert/strict';
-import {formatDictation,runCleanup,wantsEmailCleanup,cleanupFormat,MESSAGE_PROMPT} from '../../shared/dictation-cleanup.mjs';
+import {formatDictation,runCleanup,wantsEmailCleanup,cleanupFormat,MESSAGE_PROMPT,needsMessageCleanup} from '../../shared/dictation-cleanup.mjs';
+const longMessage={status:200,body:{ok:true,text:'Please keep every point in this longer message. '.repeat(8),engine:'whisper'}};
 const original={status:200,body:{ok:true,text:'Hello Alex thanks Sam',engine:'whisper'}};
 test('email apps request email formatting; unknown apps stay unchanged',async()=>{
  for(const origin_app of ['Safari','Shortcuts',''])assert.equal(await formatDictation({origin_app},original,{run:()=>{throw Error('must not run');}}),original);
@@ -18,10 +19,21 @@ test('Haiku failure falls back to Codex and subsequent requests skip unavailable
 test('phone email and messaging apps select the correct format',async()=>{
  for(const app of ['Mail','Gmail','Outlook','Spark','Proton Mail','Yahoo Mail','Fastmail','com.apple.mobilemail'])assert.equal(cleanupFormat({origin_app:app}),'email',app);
  for(const app of ['Messages','WhatsApp','WhatsApp Business','Signal','Telegram','Messenger','Slack','Teams','Discord'])assert.equal(cleanupFormat({origin_app:app}),'message',app);
- let seen;const r=await formatDictation({origin_app:'WhatsApp'},original,{run:async(text,opts)=>{seen=opts.format;return {text:'1. Meet at 5.\n2. Bring the report.',model:'codex-luna'};}});
+ let seen;const r=await formatDictation({origin_app:'WhatsApp'},longMessage,{run:async(text,opts)=>{seen=opts.format;return {text:'1. Meet at 5.\n2. Bring the report.',model:'codex-luna'};}});
  assert.equal(seen,'message');assert.equal(r.body.format,'message');assert.equal(r.body.cleanup,'codex-luna');assert.match(r.body.text,/2\. Bring/);
  assert.match(MESSAGE_PROMPT,/every distinct point/);assert.match(MESSAGE_PROMPT,/numbered list/);
 });
 test('message cleanup failure preserves the complete transcript',async()=>{
- const r=await formatDictation({origin_app:'Signal'},original,{run:async()=>{throw Error('offline');}});assert.equal(r.body.text,original.body.text);assert.equal(r.body.cleanup,'unavailable');
+ const r=await formatDictation({origin_app:'Signal'},longMessage,{run:async()=>{throw Error('offline');}});assert.equal(r.body.text,longMessage.body.text);assert.equal(r.body.cleanup,'unavailable');
+});
+
+test('short messages keep every character and never call a formatter',async()=>{
+ const input={status:200,body:{ok:true,text:'Oh brilliant. Another meeting that could have been an email 🙃'}};
+ const r=await formatDictation({origin_app:'WhatsApp'},input,{run:async()=>{throw Error('must not run');}});
+ assert.equal(r.body.text,input.body.text);assert.equal(r.body.cleanup,'not_needed');
+ assert.equal(needsMessageCleanup('a '.repeat(40)),false);assert.equal(needsMessageCleanup('a '.repeat(41)),true);
+ assert.equal(needsMessageCleanup('x'.repeat(240)),false);assert.equal(needsMessageCleanup('x'.repeat(241)),true);
+});
+test('short emails still receive paragraph formatting',async()=>{
+ let calls=0;await formatDictation({origin_app:'Gmail'},original,{run:async()=>{calls++;return 'Hello Alex,\n\nThanks,\nSam';}});assert.equal(calls,1);
 });

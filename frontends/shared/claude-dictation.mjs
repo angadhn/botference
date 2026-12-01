@@ -33,7 +33,7 @@ export function noteTranscriptionUpload(engine, result, context = {}) {
     app_context_present: Boolean(String(context?.origin_app || '').trim()),
     requested_format: cleanupFormat(context),
     returned_format: ['email','message'].includes(result?.body?.format) ? result.body.format : null,
-    cleanup: ['haiku','codex-luna','unavailable'].includes(result?.body?.cleanup) ? result.body.cleanup : null,
+    cleanup: ['haiku','codex-luna','unavailable','not_needed'].includes(result?.body?.cleanup) ? result.body.cleanup : null,
     chars: typeof result?.body?.text === 'string' ? result.body.text.trim().length : 0,
     error: result?.body?.ok ? null : (codes.find(([pattern]) => pattern.test(error))?.[1] || 'transcription_failed'),
   });
