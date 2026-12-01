@@ -1,6 +1,6 @@
 # Outlook dictation cleanup
 
-Both existing iPhone HTTPS shortcuts can capture **Get Current App** as their first action, before recording. Add JSON text field `origin_app` to the existing authenticated `/transcribe` request, using **Current App → Name** as its magic variable. No endpoint, tunnel, credential, gesture or clipboard changes are required. These edits were applied to the owner's installed **Fn Dictate HTTPS** and **Fn Dictate Claude** shortcuts on 1 December 2026; iCloud sync and a real iPhone Outlook test remain device-side checks.
+Both existing iPhone HTTPS shortcuts can capture **Get Current App** as their first action, before recording. Add JSON text field `origin_app` to the existing authenticated `/transcribe` request, using **Current App → Name** as its magic variable. No endpoint, tunnel, credential, gesture or clipboard changes are required. These edits remain enabled in the owner's installed **Fn Dictate HTTPS** shortcut. On 1 December 2026, the owner requested plain transcription for **Fn Dictate Claude**: its Get Current App action and origin_app request field were removed from the installed Mac copy. iCloud propagation and a real iPhone Back Tap test remain device-side checks.
 
 The server requests email cleanup only for Outlook (name or bundle identifier), or an explicit `format: "email"`. Other apps keep ordinary dictation. It supports either Whisper or Claude transcription. It does not read the email thread or recipient and does not send mail.
 
