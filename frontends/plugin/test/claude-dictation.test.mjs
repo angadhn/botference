@@ -96,7 +96,7 @@ test('completed phone recording returns final text through same worker',async()=
     const defaultEngine=await post({});assert.equal(defaultEngine.status,400,'omitted engine still reaches Whisper validation');
     const claude=await post({engine:'claude-code',audio_b64:wav.toString('base64')});assert.equal(claude.status,200);assert.equal((await claude.json()).text,'hello world');await free();
     const diagnostic=(await (await fetch(councilURL+endpoint,{headers:auth})).json()).last_upload;
-    assert.deepEqual(Object.keys(diagnostic).sort(),['chars','completed_at','engine','error','status']);
+    assert.deepEqual(Object.keys(diagnostic).sort(),['app_context_present','chars','cleanup','completed_at','engine','error','requested_format','returned_format','status']);
     assert.equal(diagnostic.engine,'claude-code');assert.equal(diagnostic.status,200);assert.equal(diagnostic.chars,11);assert.equal(diagnostic.error,null);
     assert.ok(!JSON.stringify(diagnostic).includes('hello world'),'diagnostic never contains transcript');
   }
@@ -113,4 +113,13 @@ test('upload diagnostics retain safe metadata only and cannot be mutated by call
   noteTranscriptionUpload('whisper',{status:503,body:{ok:false,error:'unrecognized private worker detail'}});
   const status=transcriptionUploadStatus();assert.equal(status.engine,'whisper');assert.equal(status.error,'transcription_failed');assert.equal(status.chars,0);
   assert.ok(!JSON.stringify(status).includes('private'));status.error='mutated';assert.equal(transcriptionUploadStatus().error,'transcription_failed');
+});
+
+test('upload diagnostics distinguish app detection from formatter fallback without keeping app names',()=>{
+ noteTranscriptionUpload('whisper',{status:200,body:{ok:true,text:'private words',format:'message',cleanup:'codex-luna'}},{origin_app:'WhatsApp'});
+ let s=transcriptionUploadStatus();assert.equal(s.requested_format,'message');assert.equal(s.returned_format,'message');assert.equal(s.cleanup,'codex-luna');assert.equal(s.app_context_present,true);assert.ok(!JSON.stringify(s).includes('WhatsApp'));assert.ok(!JSON.stringify(s).includes('private words'));
+ noteTranscriptionUpload('whisper',{status:200,body:{ok:true,text:'words',cleanup:'unavailable'}},{origin_app:'WhatsApp'});
+ s=transcriptionUploadStatus();assert.equal(s.requested_format,'message');assert.equal(s.returned_format,null);assert.equal(s.cleanup,'unavailable');
+ noteTranscriptionUpload('whisper',{status:200,body:{ok:true,text:'words'}},{origin_app:'private unknown app'});
+ s=transcriptionUploadStatus();assert.equal(s.requested_format,null);assert.equal(s.app_context_present,true);assert.ok(!JSON.stringify(s).includes('private unknown app'));
 });

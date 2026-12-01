@@ -5,6 +5,7 @@ import path from 'node:path';
 import {spawn} from 'node:child_process';
 import {setTimeout as delay} from 'node:timers/promises';
 import {MAX_AUDIO_BYTES} from './transcribe.mjs';
+import {cleanupFormat} from './dictation-cleanup.mjs';
 
 const worker = process.env.FNDICTATE_CLAUDE_WORKER || path.join(os.homedir(), 'Developer/FnDictate/build/Fn Dictate Claude Bridge.app/Contents/MacOS/ClaudeBridge');
 // Completed clips replay in real time; leave room for startup/finalization
@@ -15,7 +16,7 @@ let state = 'idle';
 let lastUpload = null;
 // Process-local troubleshooting metadata only: never retain audio, transcript,
 // credentials or the worker's free-form error message in status/logs.
-export function noteTranscriptionUpload(engine, result) {
+export function noteTranscriptionUpload(engine, result, context = {}) {
   const error = String(result?.body?.error || '');
   const codes = [
     [/empty transcript|no speech/i, 'empty_transcript'],
@@ -29,6 +30,10 @@ export function noteTranscriptionUpload(engine, result) {
     completed_at: new Date().toISOString(),
     engine: engine === 'claude-code' ? 'claude-code' : 'whisper',
     status: Number(result?.status) || 500,
+    app_context_present: Boolean(String(context?.origin_app || '').trim()),
+    requested_format: cleanupFormat(context),
+    returned_format: ['email','message'].includes(result?.body?.format) ? result.body.format : null,
+    cleanup: ['haiku','codex-luna','unavailable'].includes(result?.body?.cleanup) ? result.body.cleanup : null,
     chars: typeof result?.body?.text === 'string' ? result.body.text.trim().length : 0,
     error: result?.body?.ok ? null : (codes.find(([pattern]) => pattern.test(error))?.[1] || 'transcription_failed'),
   });

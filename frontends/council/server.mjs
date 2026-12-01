@@ -1253,7 +1253,7 @@ export function handler(req, res) {
       let r = data?.engine === 'claude-code'
         ? await claudeTranscribeRequest(data, {signal:abort.signal}) : await transcribeRequest(data);
       r = await formatDictation(data, r, {signal:abort.signal});
-      noteTranscriptionUpload(data?.engine, r);
+      noteTranscriptionUpload(data?.engine, r, data);
       if (res.destroyed) return;
       res.writeHead(r.status, JSON_HEAD).end(JSON.stringify(r.body));
     });
