@@ -36,6 +36,7 @@ import { attachWs } from '../review/ws.mjs';
 // both. Only the MODE is the council's own (see COUNCIL_MODES below).
 import * as keys from '../shared/keys.mjs';
 import { isLocalDirect } from '../shared/local.mjs';
+import { formatDictation } from '../shared/dictation-cleanup.mjs';
 import { transcribeRequest, whisperStatus } from '../shared/transcribe.mjs';
 import { claudeDictationStatus, attachClaudeDictation, claudeTranscribeRequest, noteTranscriptionUpload, transcriptionUploadStatus } from '../shared/claude-dictation.mjs';
 import * as projectNetwork from '../shared/project-network.mjs';
@@ -1249,8 +1250,9 @@ export function handler(req, res) {
     readBody(req, res, 16 * 1024 * 1024, async data => {
       const abort = new AbortController();
       res.on('close', () => { if (!res.writableEnded) abort.abort(); });
-      const r = data?.engine === 'claude-code'
+      let r = data?.engine === 'claude-code'
         ? await claudeTranscribeRequest(data, {signal:abort.signal}) : await transcribeRequest(data);
+      r = await formatDictation(data, r, {signal:abort.signal});
       noteTranscriptionUpload(data?.engine, r);
       if (res.destroyed) return;
       res.writeHead(r.status, JSON_HEAD).end(JSON.stringify(r.body));

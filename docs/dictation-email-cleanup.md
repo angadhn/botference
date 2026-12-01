@@ -1,0 +1,13 @@
+# Outlook dictation cleanup
+
+Both existing iPhone HTTPS shortcuts can capture **Get Current App** as their first action, before recording. Add JSON text field `origin_app` to the existing authenticated `/transcribe` request, using **Current App → Name** as its magic variable. No endpoint, tunnel, credential, gesture or clipboard changes are required. These edits were applied to the owner's installed **Fn Dictate HTTPS** and **Fn Dictate Claude** shortcuts on 1 December 2026; iCloud sync and a real iPhone Outlook test remain device-side checks.
+
+The server requests email cleanup only for Outlook (name or bundle identifier), or an explicit `format: "email"`. Other apps keep ordinary dictation. It supports either Whisper or Claude transcription. It does not read the email thread or recipient and does not send mail.
+
+A dedicated ephemeral Claude Code print call tries Haiku first. On failure, Codex CLI uses `gpt-6-luna`, low reasoning, isolated user configuration, read-only sandbox, and disabled shell, app, browser, plugin and hook features. No existing conversation is resumed. The text is sent to Anthropic for Haiku or OpenAI for the fallback. Temporary Codex output is deleted in `finally`. No configured shortcut, credentials, recordings, or real email bodies belong in this repository.
+
+The prompt adds paragraph breaks, removes filler and light repetition, and preserves meaning, facts, names, numbers, dates, tone and uncertainty. It must not invent greetings, signatures or commitments. This is model editing: review before sending.
+
+Haiku failures cause a one-hour process-local cooldown. Each formatter has a 25-second timeout and one concurrent call. If both fail, the endpoint preserves the original transcript and returns `cleanup: "unavailable"` with a warning. Successful results identify `format: "email"` and `cleanup: "haiku"` or `"codex-luna"`. Existing shortcuts still copy `text`.
+
+Tests: `node --test frontends/plugin/test/dictation-cleanup.test.mjs`. Synthetic live Luna cleanup verified. Haiku currently returns the account's weekly-limit error, so its live formatting remains unverified until that resets.
