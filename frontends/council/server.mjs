@@ -37,7 +37,7 @@ import { attachWs } from '../review/ws.mjs';
 import * as keys from '../shared/keys.mjs';
 import { isLocalDirect } from '../shared/local.mjs';
 import { transcribeRequest, whisperStatus } from '../shared/transcribe.mjs';
-import { claudeDictationStatus, attachClaudeDictation, claudeTranscribeRequest } from '../shared/claude-dictation.mjs';
+import { claudeDictationStatus, attachClaudeDictation, claudeTranscribeRequest, noteTranscriptionUpload, transcriptionUploadStatus } from '../shared/claude-dictation.mjs';
 import * as projectNetwork from '../shared/project-network.mjs';
 import { Presence } from './presence.mjs';
 import * as pageChats from './page-chats.mjs';
@@ -1251,13 +1251,14 @@ export function handler(req, res) {
       res.on('close', () => { if (!res.writableEnded) abort.abort(); });
       const r = data?.engine === 'claude-code'
         ? await claudeTranscribeRequest(data, {signal:abort.signal}) : await transcribeRequest(data);
+      noteTranscriptionUpload(data?.engine, r);
       if (res.destroyed) return;
       res.writeHead(r.status, JSON_HEAD).end(JSON.stringify(r.body));
     });
     return;
   }
   if (req.method === 'GET' && transcriptionPath) {
-    res.writeHead(200, JSON_HEAD).end(JSON.stringify({ ok: true, ...whisperStatus(), claude:claudeDictationStatus() }));
+    res.writeHead(200, JSON_HEAD).end(JSON.stringify({ ok: true, ...whisperStatus(), claude:claudeDictationStatus(), last_upload:transcriptionUploadStatus() }));
     return;
   }
   // a checklist tick: the item's text and its new state, to the bridge, which

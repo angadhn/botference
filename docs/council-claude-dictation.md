@@ -43,6 +43,11 @@ The existing authenticated `POST /transcribe` accepts an additional JSON field:
 ```
 
 It returns `{ "ok": true, "text": "…", "engine": "claude-code", "took_ms": 1234 }`.
+An empty/whitespace Claude result is a `422` error with `ok:false`, never a
+successful copy result. Authenticated status GETs include `last_upload` with
+completion time, engine, HTTP status, character count and a safe error code.
+This process-local diagnostic contains no audio, transcript or credentials and
+resets when Council restarts. It records HTTP uploads, not live WebSocket sessions.
 Omitting `engine` retains the existing Whisper behavior. A separate Claude
 Shortcut is preferable to overwriting the working Whisper shortcut. Only show
 the Copied notification after `ok` is true and nonempty `text` has been copied.

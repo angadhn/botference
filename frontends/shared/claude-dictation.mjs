@@ -12,6 +12,28 @@ const worker = process.env.FNDICTATE_CLAUDE_WORKER || path.join(os.homedir(), 'D
 const MAX_CLIP_SECONDS = 90;
 let busy = false;
 let state = 'idle';
+let lastUpload = null;
+// Process-local troubleshooting metadata only: never retain audio, transcript,
+// credentials or the worker's free-form error message in status/logs.
+export function noteTranscriptionUpload(engine, result) {
+  const error = String(result?.body?.error || '');
+  const codes = [
+    [/empty transcript|no speech/i, 'empty_transcript'],
+    [/not enabled/i, 'engine_disabled'], [/busy/i, 'busy'],
+    [/90 seconds|too large/i, 'clip_too_long'],
+    [/audio encoding|audio size|no audio/i, 'invalid_audio'],
+    [/conversion/i, 'conversion_failed'], [/cancel|abort/i, 'cancelled'],
+    [/timed out|did not|stopped responding/i, 'timeout'],
+  ];
+  lastUpload = Object.freeze({
+    completed_at: new Date().toISOString(),
+    engine: engine === 'claude-code' ? 'claude-code' : 'whisper',
+    status: Number(result?.status) || 500,
+    chars: typeof result?.body?.text === 'string' ? result.body.text.trim().length : 0,
+    error: result?.body?.ok ? null : (codes.find(([pattern]) => pattern.test(error))?.[1] || 'transcription_failed'),
+  });
+}
+export function transcriptionUploadStatus() { return lastUpload && {...lastUpload}; }
 export function claudeDictationStatus() {
   return {available:process.env.COUNCIL_CLAUDE_DICTATION === '1' && fs.existsSync(worker), busy, state};
 }
@@ -158,7 +180,9 @@ export async function claudeTranscribeRequest(data, {signal}={}) {
       },24000);
       if(signal?.aborted)abort();
     });
-    return {status:200,body:{ok:true,text:result,engine:'claude-code',took_ms:Date.now()-started}};
+    const text=String(result??'').trim();
+    if(!text)return {status:422,body:{ok:false,error:'Claude returned an empty transcript. No speech was captured; try again or use Whisper.',engine:'claude-code'}};
+    return {status:200,body:{ok:true,text,engine:'claude-code',took_ms:Date.now()-started}};
   }catch(e){session?.cancel();child?.kill();return {status:503,body:{ok:false,error:e.message}};}
   finally {if(temp)fs.rmSync(temp,{recursive:true,force:true});}
 }

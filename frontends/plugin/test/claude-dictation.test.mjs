@@ -23,14 +23,14 @@ readline.createInterface({input:process.stdin}).on('line',line=>{
   if(m.op==='start'&&m.sampleRate===44100){process.on('SIGTERM',()=>{});fs.writeSync(1,JSON.stringify({type:'listening'})+'\\n');while(true){}}
   if(m.op==='start')send({type:'listening'});
   if(m.op==='audio')send({type:'partial',text:'hello'});
-  if(m.op==='stop')send({type:'final',text:process.env.COUNCIL_PASSWORD?'SECRET LEAK':'hello world'});
+  if(m.op==='stop')send({type:'final',text:fs.existsSync(${JSON.stringify(path.join(dir,'reply'))})?fs.readFileSync(${JSON.stringify(path.join(dir,'reply'))},'utf8'):(process.env.COUNCIL_PASSWORD?'SECRET LEAK':'hello world')});
   if(m.op==='quit')process.exit(0);
 });
 `,{mode:0o700});
 process.env.FNDICTATE_CLAUDE_WORKER=worker;
 process.env.COUNCIL_CLAUDE_DICTATION='1';
 process.env.COUNCIL_PASSWORD='test-only-not-a-real-password';
-const {attachClaudeDictation,claudeDictationStatus,claudeTranscribeRequest}=await import('../../shared/claude-dictation.mjs');
+const {attachClaudeDictation,claudeDictationStatus,claudeTranscribeRequest,noteTranscriptionUpload,transcriptionUploadStatus}=await import('../../shared/claude-dictation.mjs');
 process.env.COUNCIL_NO_LISTEN='1';
 process.env.BOTFERENCE_PROJECT_ROOT=dir;
 process.env.BOTFERENCE_SECRETS_DIR=path.join(dir,'secrets');
@@ -95,5 +95,22 @@ test('completed phone recording returns final text through same worker',async()=
     const status=await (await fetch(councilURL+endpoint,{headers:auth})).json();assert.equal(status.claude.available,true);
     const defaultEngine=await post({});assert.equal(defaultEngine.status,400,'omitted engine still reaches Whisper validation');
     const claude=await post({engine:'claude-code',audio_b64:wav.toString('base64')});assert.equal(claude.status,200);assert.equal((await claude.json()).text,'hello world');await free();
+    const diagnostic=(await (await fetch(councilURL+endpoint,{headers:auth})).json()).last_upload;
+    assert.deepEqual(Object.keys(diagnostic).sort(),['chars','completed_at','engine','error','status']);
+    assert.equal(diagnostic.engine,'claude-code');assert.equal(diagnostic.status,200);assert.equal(diagnostic.chars,11);assert.equal(diagnostic.error,null);
+    assert.ok(!JSON.stringify(diagnostic).includes('hello world'),'diagnostic never contains transcript');
   }
+  for(const text of ['', ' \n\t ']){
+    fs.writeFileSync(path.join(dir,'reply'),text);
+    const response=await fetch(councilURL+'/transcribe',{method:'POST',headers:{...auth,'content-type':'application/json'},body:JSON.stringify({engine:'claude-code',audio_b64:wav.toString('base64')})});
+    const body=await response.json();assert.equal(response.status,422);assert.equal(body.ok,false);assert.match(body.error,/empty transcript/);assert.equal(body.text,undefined);await free();
+    const diagnostic=(await (await fetch(councilURL+'/transcribe',{headers:auth})).json()).last_upload;
+    assert.equal(diagnostic.status,422);assert.equal(diagnostic.chars,0);assert.equal(diagnostic.error,'empty_transcript');
+  }
+  fs.unlinkSync(path.join(dir,'reply'));
+});
+test('upload diagnostics retain safe metadata only and cannot be mutated by callers',()=>{
+  noteTranscriptionUpload('whisper',{status:503,body:{ok:false,error:'unrecognized private worker detail'}});
+  const status=transcriptionUploadStatus();assert.equal(status.engine,'whisper');assert.equal(status.error,'transcription_failed');assert.equal(status.chars,0);
+  assert.ok(!JSON.stringify(status).includes('private'));status.error='mutated';assert.equal(transcriptionUploadStatus().error,'transcription_failed');
 });
