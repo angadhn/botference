@@ -2142,6 +2142,19 @@ export function resolvePassage(page, thread, passage, html, wantPage) {
   };
 }
 
+// Reorder only an exact, current snapshot: concurrent additions/deletions/reorders
+// must be refreshed, never silently dropped or overwritten.
+export function reorderThreads(page, ids, expected) {
+  const current = (page.threads || []).map(t => t.id);
+  if (!Array.isArray(ids) || !Array.isArray(expected) ||
+      JSON.stringify(current) !== JSON.stringify(expected) || ids.length !== current.length ||
+      new Set(ids).size !== current.length || ids.some(id => !current.includes(id))) return false;
+  const byId = new Map(page.threads.map(t => [t.id, t]));
+  page.threads = ids.map(id => byId.get(id));
+  page.thread_order = 'custom';
+  return true;
+}
+
 export function addThread(page, { quote, prefix, suffix, text, author, index, page_number, section, ordinal, occurrences, route, origin, ts, mark, from_thread, from_msg, from_idx, passage_named }) {
   const thread = {
     id: newThreadId(),
@@ -2206,7 +2219,7 @@ export function addThread(page, { quote, prefix, suffix, text, author, index, pa
   if (occ > 1 && ord >= 1 && ord <= occ) { thread.ordinal = ord; thread.occurrences = occ; }
   // the extension knows the page order of its highlights; when it tells us
   // where the new one sits we honor it, otherwise the thread appends
-  const at = Number.isInteger(index) && index >= 0 && index <= page.threads.length
+  const at = page.thread_order !== 'custom' && Number.isInteger(index) && index >= 0 && index <= page.threads.length
     ? index : page.threads.length;
   page.threads.splice(at, 0, thread);
   return thread;

@@ -3264,6 +3264,12 @@
         return { ok: true };
       },
 
+      onThreadOrder: async (ids, expected) => {
+        const r = await api('POST', '/thread-order', { url: URL_NOW, ids, expected });
+        await loadPage();
+        return r.ok ? { ok: true } : failure(r);
+      },
+
       onDelete: async (threadId, ts) => {
         const body = { url: URL_NOW, thread_id: threadId };
         if (ts) body.ts = ts;

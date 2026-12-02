@@ -2784,3 +2784,12 @@ li.md-task.done .md-tasktext { text-decoration: line-through; color: var(--muted
 .gapused { margin-top: 4px; font-size: 11.5px; color: var(--muted); }
 .gapused summary { cursor: pointer; }
 .gapused .gapsrc { overflow-wrap: anywhere; padding-left: 12px; }
+
+/* Optional saved comment order; highlight markers never intercept page input. */
+.thread-order-bar { display:flex; flex-wrap:wrap; align-items:center; gap:6px; padding:8px; font-size:11px; }
+.thread-order-bar > span { flex-basis:100%; opacity:.8; }
+.thread-order-controls { display:inline-flex; align-items:center; flex-shrink:0; gap:2px; }
+.order-handle { cursor:grab; white-space:nowrap; }
+.order-handle:active { cursor:grabbing; }
+.highlight-order-layer { position:fixed; inset:0; pointer-events:none; z-index:2147483646; }
+.highlight-order-number { position:fixed; min-width:18px; padding:1px 3px; border-radius:8px; background:#176b71; color:white; font:bold 11px/16px system-ui,sans-serif; text-align:center; box-shadow:0 1px 3px #0005; }

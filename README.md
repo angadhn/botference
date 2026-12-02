@@ -681,6 +681,20 @@ Load unpacked → `frontends/plugin/extension`. Highlight a passage on any
 article and leave a comment. Done — the terminal council is a separate
 thing you never have to run.
 
+- **Comment order:** in Comments, turn **Order numbers** on to show matching
+  numbers beside each highlight's last line and on its thread. Drag a numbered
+  handle or use ↑/↓ to save a custom order; **Creation order** restores the
+  sequence of first messages. This view includes resolved threads. Switching
+  numbering off returns to the usual grouped view without undoing the order.
+  New comments append after a custom order. Ordering alone publishes nothing.
+- **Publish several threads together:** use the plane on the last relevant
+  unpublished thread, then **Publish this thread and the threads above**.
+  If an earlier published post is offered, choose **Publish as a new post** to
+  expose this bulk option. It includes eligible unpublished threads in saved
+  order; adding to an existing published post currently accepts one new thread
+  at a time. Agent conversations and already-published threads are not swept
+  into the bulk selection.
+
 - **Hub** (`/hub` on the companion): one console for your blygs. A feed of the
   blygs you follow (import a blogroll), the responses to your own posts from your
   own inbox, and a Background for what should not interrupt reading. Read-only:

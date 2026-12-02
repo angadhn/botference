@@ -1,0 +1,7 @@
+<!doctype html><meta charset="utf-8"><title>Discuss order preview</title>
+<style>body{font:20px/1.8 Georgia;margin:50px;width:500px}mark{background:#ffec9a}#result{font:14px system-ui}</style>
+<h1>Discuss order preview</h1><p><mark class="bfp-hl" data-bfp="first">This first highlighted passage wraps across multiple lines to check that its number appears at the end of the final line.</mark></p><p><mark class="bfp-hl" data-bfp="second">This is the second highlighted passage.</mark></p><p id="result">No saved reorder yet.</p>
+<script src="../extension/config.js"></script><script src="../extension/tkgrammar.js"></script><script src="../extension/drawer.js"></script><script>
+const record={url:location.href,title:'Order preview',page_chat:[],threads:[{id:'first',quote:'First passage',status:'open',msgs:[{author:'owner',ts:'2026-12-02T10:01:00Z',text:'First comment',provenance:'owner-typed',channel:'drawer'}]},{id:'second',quote:'Second passage',status:'open',msgs:[{author:'owner',ts:'2026-12-02T10:00:00Z',text:'Second comment (written first)',provenance:'owner-typed',channel:'drawer'}]}]};
+const d=BFPDrawer.create({hostname:'order-preview',cssUrl:'../extension/drawer.css',onThreadOrder:async(ids)=>{record.threads=ids.map(id=>record.threads.find(t=>t.id===id));d.setPage(record);document.getElementById('result').textContent='Saved: '+ids.join(', ');return {ok:true}}});d.mount();d.setAuthor('owner');d.setOwner(true);d.setPage(record);d.open('comments');
+</script>

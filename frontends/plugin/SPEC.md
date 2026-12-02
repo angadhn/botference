@@ -15012,3 +15012,21 @@ vault read-only boundaries remain unchanged. With TK tools disabled there are no
 media fetches. Video reading needs the existing Gemini key and available quota;
 private/unavailable media cannot be guaranteed. A TK retry is still a fresh run,
 not a persistent chat session. Reading provenance stays in the private gap record.
+
+
+## 2026-12-02 — Optional comment numbering and saved order
+
+Comments exposes an owner-only Order numbers switch (browser preference). While
+on, all threads appear in one ordered list, without status/filter grouping.
+Matching noninteractive numbers sit after the final rectangle of each highlight.
+Drag handles and accessible up/down buttons reorder that list. Creation order
+sorts by first-message timestamp, stably for ties. Saved order is the page's
+`threads` array, also consumed by existing bulk publishing; this operation does
+not publish or rewrite any live post. New threads append after a custom order.
+
+`POST /thread-order {url, ids, expected}` is owner-only. Both ID arrays must be
+an exact permutation of the current list, and `expected` must match its current
+order. A stale tab receives 409 and must reload; no threads/messages are dropped.
+On success the companion stores `thread_order: "custom"`, saves, and broadcasts
+the usual page event. Content uses `onThreadOrder(ids, expected)` to refetch.
+Drawer hosts without this callback do not expose ordering controls.

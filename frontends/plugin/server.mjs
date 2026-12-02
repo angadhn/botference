@@ -6334,6 +6334,20 @@ export function handler(req, res) {
       ok(res, { text, ...(found.ambiguous ? { ambiguous: true } : {}) });
     });
   }
+  if (req.method === 'POST' && url === '/thread-order') {
+    return readBody(req, res, data => {
+      const me = authorOf(req, res);
+      if (!me) return;
+      if (!me.owner) return fail(res, 403, 'owner only');
+      const page = pageOf(req, res, data);
+      if (!page) return;
+      if (!store.reorderThreads(page, data.ids, data.expected))
+        return fail(res, 409, 'The comments changed. Refresh and try ordering them again.');
+      store.savePage(page);
+      broadcast({ type: 'page', url: page.url });
+      ok(res, { ok: true });
+    });
+  }
   if (req.method === 'POST' && url === '/delete') {
     return readBody(req, res, data => {
       const me = authorOf(req, res);

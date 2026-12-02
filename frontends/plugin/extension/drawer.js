@@ -3120,6 +3120,9 @@
       restoreExportMode();
       restoreTyping();
       restoreBubbles();
+      readKey('bfp:thread-order-numbers', v => { orderMode = v === 'on' ? 'on' : 'off'; render(); });
+      window.addEventListener('scroll', scheduleOrderNumbers, true);
+      window.addEventListener('resize', scheduleOrderNumbers);
       restoreFilter();
       return D;
     }
@@ -5437,7 +5440,7 @@ ${bubbleShellHtml()}`;
       return `<div class="${cls}" data-thread="${esc(t.id)}" style="--author:${speakerColor(author)}">
         ${heldHtml(t)}
         <div class="chead">
-          ${quoteHtml(t, orph, badge)}
+          ${orderControls(t)}${quoteHtml(t, orph, badge)}
           ${head}
         </div>
         ${pubLine(t)}
@@ -6047,6 +6050,72 @@ ${bubbleShellHtml()}`;
       });
     }
 
+    // Order mode is opt-in and remembered; numbers describe the saved list,
+    // the same list consumed by bulk publishing. Creation order is recoverable.
+    let orderMode = 'off', orderRequest = 'idle', orderError = '', orderDrag = '';
+    function setOrderMode(value) {
+      orderMode = value === 'on' ? 'on' : 'off';
+      writeKey('bfp:thread-order-numbers', orderMode);
+      render();
+    }
+    const orderAvailable = () => D.owner && typeof opts.onThreadOrder === 'function';
+    const orderOn = () => orderMode === 'on' && orderAvailable();
+    const orderThreads = () => (D.page && D.page.threads) || [];
+    function orderControls(t) {
+      if (!orderOn()) return '';
+      const i = orderThreads().findIndex(x => x.id === t.id);
+      const busy = orderRequest === 'saving';
+      return `<span class="thread-order-controls"><button type="button" class="rebtn order-handle" draggable="${!busy}" data-order-drag="${esc(t.id)}" title="Drag to reorder comment ${i + 1}" aria-label="Drag comment ${i + 1}">#${i + 1} ⋮⋮</button>
+        <button type="button" class="rebtn" data-act="order-up" data-target="${esc(t.id)}" aria-label="Move comment ${i + 1} up" ${i === 0 || busy ? 'disabled' : ''}>↑</button>
+        <button type="button" class="rebtn" data-act="order-down" data-target="${esc(t.id)}" aria-label="Move comment ${i + 1} down" ${i === orderThreads().length - 1 || busy ? 'disabled' : ''}>↓</button></span>`;
+    }
+    function orderBar() {
+      if (!orderAvailable() || !orderThreads().length) return '';
+      return `<div class="thread-order-bar"><button type="button" class="rebtn" data-act="order-toggle" aria-pressed="${orderOn()}">Order numbers: ${orderOn() ? 'on' : 'off'}</button>${orderOn() ? `<button type="button" class="rebtn" data-act="order-created" ${orderRequest === 'saving' ? 'disabled' : ''}>Creation order</button><span>Drag a numbered handle or use ↑ ↓. This order is used when publishing together.</span>` : ''}${orderError ? `<span role="alert">${esc(orderError)}</span>` : ''}</div>`;
+    }
+    async function saveThreadOrder(ids) {
+      if (!D.owner || orderRequest !== 'idle') return;
+      const expected = orderThreads().map(t => t.id);
+      if (JSON.stringify(ids) === JSON.stringify(expected)) return;
+      orderRequest = 'saving'; orderError = ''; render();
+      try {
+        const r = await cb('onThreadOrder')(ids, expected);
+        if (!r || !r.ok) orderError = (r && r.error) || 'Could not save the comment order.';
+      } catch (_) { orderError = 'Could not save the comment order. Try again.'; }
+      finally { orderRequest = 'idle'; render(); }
+    }
+    function moveThreadOrder(id, delta) {
+      const ids = orderThreads().map(t => t.id), at = ids.indexOf(id), to = at + delta;
+      if (at < 0 || to < 0 || to >= ids.length) return;
+      ids.splice(at, 1); ids.splice(to, 0, id); saveThreadOrder(ids);
+    }
+    function creationThreadOrder() {
+      const sorted = orderThreads().map((t, i) => ({ t, i, ts: (t.msgs || []).find(m => m && m.ts)?.ts || '' }))
+        .sort((a, b) => String(a.ts).localeCompare(String(b.ts)) || a.i - b.i);
+      saveThreadOrder(sorted.map(x => x.t.id));
+    }
+    let orderLayer = null, orderFrame = 0;
+    function paintOrderNumbers() {
+      if (!D.shadow) return;
+      if (!orderLayer || !orderLayer.isConnected) {
+        orderLayer = document.createElement('div'); orderLayer.className = 'highlight-order-layer';
+        orderLayer.setAttribute('aria-hidden', 'true'); D.shadow.appendChild(orderLayer);
+      }
+      orderLayer.textContent = '';
+      if (!orderOn()) return;
+      orderThreads().forEach((t, i) => {
+        const rs = markRects(t.id), r = rs[rs.length - 1];
+        if (!r || r.bottom < 0 || r.top > innerHeight) return;
+        const n = document.createElement('span'); n.className = 'highlight-order-number'; n.textContent = String(i + 1);
+        n.style.left = Math.max(0, Math.min(innerWidth - 28, r.right + 2)) + 'px';
+        n.style.top = Math.max(0, r.top - 6) + 'px'; orderLayer.appendChild(n);
+      });
+    }
+    function scheduleOrderNumbers() {
+      if (orderFrame) return;
+      orderFrame = requestAnimationFrame(() => { orderFrame = 0; paintOrderNumbers(); });
+    }
+
     function renderComments() {
       const all = (D.page && D.page.threads) || [];
       syncHolds(all);
@@ -6054,23 +6123,23 @@ ${bubbleShellHtml()}`;
       // open list, Ready for review and the Resolved archive are all the same
       // slice, their counts are counts under this pill, and every fold state
       // carries on untouched.
-      const threads = all.filter(inPill);
+      const threads = orderOn() ? all : all.filter(inPill);
       D.pillShown = {};
       for (const t of threads) D.pillShown[t.id] = true;
       // nothing to separate on a page with no comments at all — unless a pill
       // is chosen, which must stay visible so it can be un-chosen
-      const bar = all.length || D.commentPill !== 'all' ? pillBarHtml(all) : '';
+      const bar = !orderOn() && (all.length || D.commentPill !== 'all') ? pillBarHtml(all) : '';
       // three buckets, in the order a thread travels through them: still
       // waiting on somebody → answered and waiting on the reader → filed
       const live = threads.filter(t => !isResolved(t));
-      const open = live.filter(t => !isAddressed(t));
-      const ready = live.filter(isAddressed);
-      const done = threads.filter(isResolved);
+      const open = orderOn() ? threads : live.filter(t => !isAddressed(t));
+      const ready = orderOn() ? [] : live.filter(isAddressed);
+      const done = orderOn() ? [] : threads.filter(isResolved);
       // the file's own comments, offered. Held in a variable because it also
       // answers the empty state below: "No comments yet" directly under "this
       // PDF carries 7 comments" is two sentences contradicting each other.
       const pdfOffer = pdfImportHtml();
-      let html = bar + pubQueueHtml() + offlineHtml() + nohlHtml() + standdownHtml() + trackHtml() + qnoteHtml()
+      let html = orderBar() + bar + pubQueueHtml() + offlineHtml() + nohlHtml() + standdownHtml() + trackHtml() + qnoteHtml()
         + pdfOffer + pdfSavedHtml() + projectTaskCardHtml() + taskCardHtml();
       html += D.pending ? pendingHtml() : '';
       // a pill with nothing under it says so in one plain line — "No comments
@@ -7295,6 +7364,7 @@ ${bubbleShellHtml()}`;
         // cards park their text in the same slot map every other message does,
         // and fillMarkdown clears the map when it is done
         renderBubbles();
+        scheduleOrderNumbers();
         fillMarkdown(D.shadow);
         // …and then the code blocks get their Run buttons and their results,
         // which need the markdown to exist first and the record to say what the
@@ -8629,6 +8699,10 @@ ${bubbleShellHtml()}`;
       },
       'export-run': (btn) => pickExport(btn.dataset.mode),
       // ---- Publish as blyg (every one of these runs only on a trusted click: the delegated handler above) ----
+      'order-toggle': () => setOrderMode(orderOn() ? 'off' : 'on'),
+      'order-created': () => creationThreadOrder(),
+      'order-up': (btn, target) => moveThreadOrder(target, -1),
+      'order-down': (btn, target) => moveThreadOrder(target, 1),
       'pub-open': (btn, target) => pubOpen(target),
       'pub-open-upto': (btn, target) => pubOpen(target, btn.dataset.ts),
       'pub-scope': (btn, t, e) => pubStart(btn.dataset.scope, e),
@@ -8914,6 +8988,28 @@ ${bubbleShellHtml()}`;
         if (!box || !box.classList || !box.classList.contains('md-tick')) return;
         doTick(box);
       });
+
+      D.shadow.addEventListener('dragstart', e => {
+        if (!isTrustedEvent(e) || !orderOn() || orderRequest !== 'idle') return;
+        const h = e.target.closest && e.target.closest('[data-order-drag]');
+        if (!h) return;
+        orderDrag = h.dataset.orderDrag; e.dataTransfer.effectAllowed = 'move';
+        e.dataTransfer.setData('text/plain', orderDrag);
+      });
+      D.shadow.addEventListener('dragover', e => {
+        if (orderDrag && e.target.closest && e.target.closest('.card[data-thread]')) { e.preventDefault(); e.dataTransfer.dropEffect = 'move'; }
+      });
+      D.shadow.addEventListener('drop', e => {
+        if (!isTrustedEvent(e) || !orderDrag) return;
+        e.preventDefault();
+        const card = e.target.closest && e.target.closest('.card[data-thread]'), id = orderDrag; orderDrag = '';
+        if (!card || card.dataset.thread === id) return;
+        const ids = orderThreads().map(t => t.id).filter(x => x !== id), at = ids.indexOf(card.dataset.thread);
+        if (at < 0) return;
+        const r = card.getBoundingClientRect();
+        ids.splice(at + (e.clientY > r.top + r.height / 2 ? 1 : 0), 0, id); saveThreadOrder(ids);
+      });
+      D.shadow.addEventListener('dragend', () => { orderDrag = ''; });
 
       D.shadow.addEventListener('click', e => {
         // a click a page made up is not the person's (isTrusted is the browser's word and a script's dispatchEvent cannot say it): none
