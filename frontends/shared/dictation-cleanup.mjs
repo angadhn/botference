@@ -11,7 +11,7 @@ const EMAIL_APPS = new Set(['mail','apple mail','gmail','outlook','microsoft out
 const MESSAGE_APPS = new Set(['messages','imessage','whatsapp','whatsapp business','wa business','signal','telegram','messenger','facebook messenger','slack','teams','microsoft teams','discord','google messages','viber','line','wechat','com.apple.mobilesms','net.whatsapp.whatsapp','net.whatsapp.whatsappsmb','org.whispersystems.signal','ph.telegra.telegraph','com.facebook.messenger']);
 export function cleanupFormat(data) {
   if (['email','message'].includes(data?.format)) return data.format;
-  const app=String(data?.origin_app || '').trim().toLowerCase();
+  const app=String(data?.origin_app || '').normalize('NFKC').replace(/\p{Cf}/gu, '').trim().replace(/\s+/gu, ' ').toLowerCase();
   return EMAIL_APPS.has(app) ? 'email' : MESSAGE_APPS.has(app) ? 'message' : null;
 }
 export function wantsEmailCleanup(data) { return cleanupFormat(data) === 'email'; }

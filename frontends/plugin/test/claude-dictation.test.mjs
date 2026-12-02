@@ -123,3 +123,16 @@ test('upload diagnostics distinguish app detection from formatter fallback witho
  noteTranscriptionUpload('whisper',{status:200,body:{ok:true,text:'words'}},{origin_app:'private unknown app'});
  s=transcriptionUploadStatus();assert.equal(s.requested_format,null);assert.equal(s.app_context_present,true);assert.ok(!JSON.stringify(s).includes('private unknown app'));
 });
+
+test('opt-in app debugging keeps only the bounded app label, never transcript',()=>{
+ const before=process.env.FNDICTATE_DEBUG_APP_CONTEXT;
+ try {
+  process.env.FNDICTATE_DEBUG_APP_CONTEXT='1';
+  noteTranscriptionUpload('whisper',{status:200,body:{ok:true,text:'secret transcript'}},{origin_app:'WA Business\n'});
+  assert.equal(transcriptionUploadStatus().debug_origin_app,'WA Business');
+  assert.ok(!JSON.stringify(transcriptionUploadStatus()).includes('secret transcript'));
+  delete process.env.FNDICTATE_DEBUG_APP_CONTEXT;
+  noteTranscriptionUpload('whisper',{status:200,body:{ok:true,text:'words'}},{origin_app:'WA Business'});
+  assert.equal(transcriptionUploadStatus().debug_origin_app,undefined);
+ } finally {if(before===undefined)delete process.env.FNDICTATE_DEBUG_APP_CONTEXT;else process.env.FNDICTATE_DEBUG_APP_CONTEXT=before;}
+});

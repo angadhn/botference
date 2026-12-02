@@ -31,6 +31,7 @@ export function noteTranscriptionUpload(engine, result, context = {}) {
     engine: engine === 'claude-code' ? 'claude-code' : 'whisper',
     status: Number(result?.status) || 500,
     app_context_present: Boolean(String(context?.origin_app || '').trim()),
+    ...(process.env.FNDICTATE_DEBUG_APP_CONTEXT === '1' ? {debug_origin_app: typeof context?.origin_app === 'string' ? context.origin_app.replace(/[\u0000-\u001f\u007f]/g, '').slice(0, 120) : null} : {}),
     requested_format: cleanupFormat(context),
     returned_format: ['email','message'].includes(result?.body?.format) ? result.body.format : null,
     cleanup: ['haiku','codex-luna','unavailable','not_needed'].includes(result?.body?.cleanup) ? result.body.cleanup : null,

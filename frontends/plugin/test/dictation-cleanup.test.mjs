@@ -46,3 +46,13 @@ test('WA Business long dictation is shortened; short dictation remains intact', 
  const short=await formatDictation({origin_app:'WA Business'},original,{run});
  assert.equal(calls,1);assert.equal(short.body.text,original.body.text);assert.equal(short.body.cleanup,'not_needed');
 });
+
+test('iOS app labels ignore invisible direction marks without matching unrelated names', async()=>{
+ for(const origin_app of ['\u200eWA Business','\u200fWA Business','\u2066WA Business\u2069','WA\u00a0Business']) {
+  assert.equal(cleanupFormat({origin_app}),'message');
+  let calls=0;
+  const result=await formatDictation({origin_app},longMessage,{run:async()=>{calls++;return {text:'Shortened message.',model:'codex-luna'};}});
+  assert.equal(calls,1);assert.equal(result.body.cleanup,'codex-luna');
+ }
+ assert.equal(cleanupFormat({origin_app:'Not WA Business'}),null);
+});
