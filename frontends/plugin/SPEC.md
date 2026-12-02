@@ -15030,3 +15030,13 @@ order. A stale tab receives 409 and must reload; no threads/messages are dropped
 On success the companion stores `thread_order: "custom"`, saves, and broadcasts
 the usual page event. Content uses `onThreadOrder(ids, expected)` to refetch.
 Drawer hosts without this callback do not expose ordering controls.
+
+### 2026-12-02: comment numbers stay below publication dialogs
+
+The full-viewport highlight-order layer uses drawer-local z-index 5: above bubbles
+(4), below the figure lightbox (8) and publish dialog (9). It must not use the
+host's global maximum stacking order. Chromium visibility tracking treats even
+its empty, pointer-transparent box as an obstruction when it is above publishing
+buttons. Keep the visibility guard intact. Verified in a real Brave mock-backend
+fixture: before, isVisible=false with intersectionRatio=1; after, isVisible=true
+and the mock start action is reached. No live post is needed for this check.

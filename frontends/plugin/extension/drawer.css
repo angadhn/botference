@@ -2791,5 +2791,7 @@ li.md-task.done .md-tasktext { text-decoration: line-through; color: var(--muted
 .thread-order-controls { display:inline-flex; align-items:center; flex-shrink:0; gap:2px; }
 .order-handle { cursor:grab; white-space:nowrap; }
 .order-handle:active { cursor:grabbing; }
-.highlight-order-layer { position:fixed; inset:0; pointer-events:none; z-index:2147483646; }
+/* Above highlight bubbles (4), below lightbox (8) and publishing (9): even an empty
+ * transparent layer above a button makes Chromium visibility tracking reject it. */
+.highlight-order-layer { position:fixed; inset:0; pointer-events:none; z-index:5; }
 .highlight-order-number { position:fixed; min-width:18px; padding:1px 3px; border-radius:8px; background:#176b71; color:white; font:bold 11px/16px system-ui,sans-serif; text-align:center; box-shadow:0 1px 3px #0005; }
