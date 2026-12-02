@@ -863,7 +863,6 @@ export function createPublisher(deps) {
     const editing = isPublishedThread(here);
     // adding this comment to the earlier post from this page (the owner's choice): that post's new version, through the edit path
     const adding = !editing && join === 'add';
-    if (adding && scope !== 'one') return fail(400, 'Only this one comment can be added to your earlier post.');
     if ((editing || adding) && !EDIT_STEPS.every(k => S.commands[k])) return fail(409, 'Publishing a new version is not set up on the companion yet (its edit commands are missing).');
     // THE PRE-FLIGHT, before anything is written: a broken environment fails here, in about a second, with the check's own sentence
     if (S.commands.check) {
@@ -889,7 +888,7 @@ export function createPublisher(deps) {
       if (!earlier) return fail(409, ADD_GONE_SAY);
       // THE POST SHOWN IS THE POST ADDED TO: the start carries the id and the version the dialog named
       if (String(post) !== earlier.post || Number(postVersion) !== earlier.version) return fail(409, ADD_CHANGED_SAY);
-      return startEdit({ page, here: earlier.thread, S, id, adding: here, outside, cut, chosen: here, presence, drawerText, prompts });
+      return startEdit({ page, here: earlier.thread, S, id, adding: here, additions: scope === 'above' ? [...aboveOf(threads, at, S), here] : [here], outside, cut, chosen: here, presence, drawerText, prompts });
     }
     return editing ? startEdit({ page, here, S, shown, id, outside, cut, chosen: here, presence, drawerText, prompts }) : startNew({ page, threads, at, here, scope, S, id, cut, presence, prompts: prompts || DEFAULT_PROMPTS });
   }
@@ -973,7 +972,10 @@ export function createPublisher(deps) {
     // every comment the post holds is still here: adding never drops one silently
     const ids = recordedIdsOf(rec);
     if (!ids.length || !ids.every(i => mates.some(t => String(t.id) === i))) return null;
-    if (!sameTarget(rec.snapshot, page)) return null;
+    // Explicitly marking this same source page a response may add attribution to an existing essay.
+    const nowTarget = stubOfPage(page);
+    const addsSource = rec.snapshot.target === hashOf('') && nowTarget && nowTarget.url === page.url;
+    if (!sameTarget(rec.snapshot, page) && !addsSource) return null;
     const post = String(pub.permalink || '').split('/').filter(Boolean).pop() || '';
     return { thread, permalink: pub.permalink, post, title: String(thread.blyg_published.title || ''), version: Number(rec.version) || 1,
       address: String(thread.blyg_published.address || ''), date: String(thread.blyg_published.first_at || thread.blyg_published.at || ''),
@@ -1136,7 +1138,7 @@ export function createPublisher(deps) {
 
   // A NEW VERSION of a post published from here: the same note file, rewritten with the same id and address (created and released
   // kept), the changelog line written from the difference (no model), and the site's commands in their edit form.
-  async function startEdit({ page, here, S, id, adding = null, outside = '', cut = { extent: 'whole', upto: '' }, chosen = null, presence = 'here', drawerText = false, prompts = '' }) {
+  async function startEdit({ page, here, S, id, adding = null, additions = null, outside = '', cut = { extent: 'whole', upto: '' }, chosen = null, presence = 'here', drawerText = false, prompts = '' }) {
     const pub = { ...here.blyg_published, ...(postOf(here.blyg_published.permalink) || {}) };
     // THE POINTS: as recorded, with the chosen thread's moved (only forward) or, from the header, taken to the end
     const points = { ...(pub.points && typeof pub.points === 'object' ? pub.points : {}) };
@@ -1161,7 +1163,14 @@ export function createPublisher(deps) {
     const threads = page.threads || [];
     // the threads that went into that post (in the order they went in), and the comment being added to it, last
     const mates = matesOf(threads, pub);
-    const picked = [...(mates.length ? mates : [here]), ...(adding ? [adding] : [])];
+    const extraThreads = additions || (adding ? [adding] : []);
+    const selected = [...(mates.length ? mates : [here]), ...extraThreads];
+    const picked = extraThreads.length > 1 ? threads.filter(t => selected.includes(t)) : selected;
+    if (extraThreads.length > 1) {
+      // Bulk update means current text, including new replies in previously published threads.
+      for (const t of picked) delete points[t.id];
+      if (cut.extent === 'upto' && chosen) points[chosen.id] = cut.upto;
+    }
     if (!picked.some(t => (t.msgs || []).some(m => isPublishableMsg(m) && String(m.text || '').trim()))) return fail(409, 'Withdrawing a post is done on your site, not from here.');
     for (const t of picked) { const el = eligibleThread(t); if (!el.ok) return fail(409, el.why === 'that comment has no words' ? 'Withdrawing a post is done on your site, not from here.' : el.why); }
     if (picked.length > LIMITS.comments) return fail(409, `At most ${LIMITS.comments} threads can go in one post.`);

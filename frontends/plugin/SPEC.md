@@ -15054,3 +15054,15 @@ meta tags or Article/BlogPosting JSON-LD into `article_meta`. For pages marked
 as a response, these become `blyg_stub_of` title/author/published fields; the
 site renders them in its existing response card. Missing metadata is omitted;
 modified dates and fetch dates are never substituted for publication dates.
+
+### Bulk additions to an existing essay
+
+The add-to-earlier-post choice accepts scope `above` as well as `one`. Its explicit
+“Update essay with all threads through here” button adds eligible unpublished
+threads through the selected thread and rebuilds the existing essay with current
+edits/replies in its published threads, in current page order. Later unpublished
+threads and threads belonging to other posts are excluded. Single additions keep
+the previous append order. The chosen post/version, missing-thread, outside-edit,
+size and click-visibility guards remain in force; cancel restores the old note.
+An explicit response marking can add this same page's URL to a previously untargeted
+post; changing an existing response target is still refused for additions.

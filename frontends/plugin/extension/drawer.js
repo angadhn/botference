@@ -3329,7 +3329,7 @@ ${bubbleShellHtml()}`;
       if (D.pub.view !== 'choosing' && D.pub.view !== 'starting') return false;
       const t = ((D.page && D.page.threads) || []).find(x => x && x.id === D.pub.thread);
       const target = pubPromptsTarget();
-      return pubHasAgentText(t) || !!(target && target.agent_text) || (pubPromptsPost() === 'new' && pubAbove(D.pub.thread, D.pub.shown).some(pubHasAgentText));
+      return pubHasAgentText(t) || !!(target && target.agent_text) || pubAbove(D.pub.thread, D.pub.shown).some(pubHasAgentText);
     }
     function pubPromptsHtml() {
       if (!pubPromptsOffered()) return '';
@@ -11482,7 +11482,6 @@ ${bubbleShellHtml()}`;
     }
     async function pubStart(scope, e) {
       if (!D.owner || D.pub.view !== 'choosing' || ['one', 'above'].indexOf(scope) === -1) return;
-      if (D.pub.join === 'add' && scope !== 'one') return;
       { const framed = pubFramed(); if (framed) { D.pub.error = framed; paintPub(); return; } }
       const early = pubArmRefusal();
       if (early) { D.pub.error = early; paintPub(); return; }
@@ -11685,7 +11684,7 @@ ${bubbleShellHtml()}`;
               <p>${esc(OUTSIDE_SAY)}</p>
               ${lost ? `<p class="pubquiet">${lost === 1 ? 'One line' : esc(String(lost)) + ' lines'} of the post as it is now would not be kept.</p>` : ''}
               <div class="pubbtns"><button class="pbtn primary" type="button" data-act="pub-outside-keep">Keep the post as it is</button>`
-              + `<button class="pbtn" type="button" data-act="pub-outside-replace">Replace it with this thread's text</button>${closeBtn}</div>`;
+              + `<button class="pbtn" type="button" data-act="pub-outside-replace">Replace it with the selected comments</button>${closeBtn}</div>`;
           }
           const words = pubWordsFor(t);
           const uptoSay = words.line ? `<p class="pubupto">${esc(words.line)}</p>` : '';
@@ -11702,9 +11701,11 @@ ${bubbleShellHtml()}`;
           if (P.join === 'add' && P.earlier) {
             const v = (Number(P.earlier.version) || 1) + 1;
             const named = P.earlier.title ? `“${esc(P.earlier.title)}”` : 'your earlier post';
+            const additions = pubAbove(P.thread, P.shown).length;
+            const bulk = additions ? `<p>Update the existing essay with this thread and ${additions} earlier unpublished threads, plus the latest edits and replies in its already-published threads. Uses your current thread order.</p><button class="pbtn primary" type="button" data-act="pub-scope" data-scope="above">Update essay with all threads through here</button>` : '';
             return `<h2>${esc(pubCap('Publish ' + words.head))}</h2><p class="pubq">${esc(first)}</p>${err}${lookSay}${queueSay}${joinHtml}${uptoSay}
               <p>${look ? `${words.subject} goes after the earlier one, as version ${v} of ${named}. Nothing is published yet: first you will see it.` : `This publishes version ${v} of ${named} now, with ${words.subject.charAt(0).toLowerCase() + words.subject.slice(1)} after the earlier one.`}</p>
-              ${pubPromptsHtml()}<div class="pubbtns"><button class="pbtn primary" type="button" data-act="pub-scope" data-scope="one">${look ? 'Prepare version ' + v : 'Publish version ' + v}</button>${closeBtn}</div>`;
+              ${bulk}${pubPromptsHtml()}<div class="pubbtns"><button class="pbtn primary" type="button" data-act="pub-scope" data-scope="one">${look ? 'Prepare version ' + v : 'Publish version ' + v}</button>${closeBtn}</div>`;
           }
           const n = pubAbove(P.thread, P.shown).length;
           const aboveWords = n === 1 ? '1 thread above' : n + ' threads above';

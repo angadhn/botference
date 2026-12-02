@@ -1760,7 +1760,7 @@ test('ADD TO THE EARLIER POST: a second comment from the same page becomes the n
   assert.equal(b.mode(), 'published', 'nothing was started (the start held the run while it looked, then put it back)');
   assert.deepEqual(b.pub.earlierOf({ page: P(), threadId: 't1' }).earlier, null);
   assert.equal((await b.pub.start({ page: P(), threadId: 't2', scope: 'one', shown: 'always', join: 'merge' })).status, 400);
-  assert.equal((await b.pub.start({ page: P(), threadId: 't2', scope: 'above', shown: 'always', join: 'add' })).status, 400);
+  assert.equal((await b.pub.start({ page: P(), threadId: 't2', scope: 'above', shown: 'always', join: 'add' })).status, 409, 'bulk additions still require the displayed post identity');
   // add t2
   const n = fs.readdirSync(rig.folder).length;
   const a = await b.pub.start({ page: P(), threadId: 't2', scope: 'one', shown: 'always', ...addArgs(b.pub, P(), 't2') });
@@ -2201,4 +2201,40 @@ test('A lone-link response and a header republish that adds held-back messages p
   await f.start('t1', 'one', 'never'); await until(() => f.mode() === 'published' && f.pub.current().version === 2, 'f v2 published');
   v = f.pub.current();
   assert.deepEqual([v.review, v.confirm, v.further, v.reasons], ['none', 'never', 1, ['further']]);
+});
+
+test('bulk add updates one existing web essay with old edits, all new threads and replies in current order', async t => {
+  const rig = makeRig({ discard: true }); t.after(rig.done);
+  const home = { ...rig.home, commands: { ...rig.home.commands, ...EDIT(rig) } };
+  const page = { url: 'https://example.test/essay', title: 'Source essay', threads: [thread('t1', '', 'Original one'), thread('t2', '', 'Original two')] };
+  const b = boot(rig, { page, config: home });
+  const P = () => b.pages.get(page.url);
+  assert.ok((await b.start('t2', 'above')).ok);
+  await until(() => b.mode() === 'planned', 'initial plan');
+  let v = b.pub.current();
+  const rel = recOf(v).note_rel;
+  await b.pub.confirm({ id: v.id, token: v.token });
+  await until(() => b.mode() === 'published', 'initial publish');
+  const permalink = P().threads[0].blyg_published.permalink;
+  P().threads[0].msgs[0].text = 'Edited first section';
+  P().threads[0].msgs.push(mine('New reply in original thread', { ts: '2026-11-23T12:01:00Z' }));
+  P().threads.push(thread('t3', '', 'Incentives'), thread('t4', '', 'Team'), thread('t5', '', 'Timing'));
+  P().threads[4].msgs.push(mine('Conclusion', { ts: '2026-11-23T12:02:00Z' }));
+  P().threads.push(thread('t6', '', 'Later thread not selected'));
+  P().export_response = 'response';
+  P().article_meta = { author: 'Source author' };
+  const args = addArgs(b.pub, P(), 't5');
+  assert.ok(args.post, 'the new source attribution does not hide the existing essay');
+  const r = await b.pub.start({ page: P(), threadId: 't5', scope: 'above', shown: 'always', ...args });
+  assert.ok(r.ok, r.error);
+  await until(() => b.mode() === 'planned', 'bulk edit plan');
+  v = b.pub.current();
+  assert.deepEqual(recOf(v).thread_ids, ['t1', 't2', 't3', 't4', 't5']);
+  assert.equal(recOf(v).note_rel, rel);
+  const body = fs.readFileSync(path.join(rig.top, rel), 'utf8');
+  for (const text of ['Edited first section', 'New reply in original thread', 'Incentives', 'Team', 'Timing', 'Conclusion']) assert.ok(body.includes(text), text);
+  assert.ok(!body.includes('Later thread not selected'));
+  assert.ok(body.includes(permalink));
+  await b.pub.cancel({ id: v.id, token: v.token });
+  assert.ok(fs.readFileSync(path.join(rig.top, rel), 'utf8').includes('Original one'), 'cancel restores the previous essay');
 });
