@@ -2352,10 +2352,36 @@
     }
     return out;
   }
+  // Attribution supplied by the article itself; never infer a publication date from a fetch time.
+  function articleMeta() {
+    const meta = key => {
+      const el = document.querySelector(`meta[name="${key}"], meta[property="${key}"]`);
+      return el ? (el.getAttribute('content') || '').trim() : '';
+    };
+    let author = meta('author');
+    let published = meta('article:published_time') || meta('datePublished');
+    let title = meta('og:title');
+    for (const el of document.querySelectorAll('script[type="application/ld+json"]')) {
+      if (el.textContent.length > 200000) continue;
+      try {
+        const root = JSON.parse(el.textContent);
+        const nodes = (Array.isArray(root) ? root : [root]).flatMap(x => x && Array.isArray(x['@graph']) ? x['@graph'] : [x]);
+        for (const x of nodes) {
+          if (!x || ![].concat(x['@type'] || []).some(t => ['Article', 'BlogPosting', 'NewsArticle', 'ScholarlyArticle'].includes(t))) continue;
+          const names = [].concat(x.author || []).map(a => typeof a === 'string' ? a : a && a.name).filter(a => typeof a === 'string');
+          author ||= names.join(', ');
+          published ||= typeof x.datePublished === 'string' ? x.datePublished : '';
+          title ||= typeof x.headline === 'string' ? x.headline : '';
+          break;
+        }
+      } catch (_) { /* malformed publisher metadata is optional */ }
+    }
+    return { title: title.slice(0, 300), author: author.slice(0, 300), published: published.slice(0, 80) };
+  }
   function postPage() {
     lastPostedTitle = headline();
     return api('POST', '/page', { url: URL_NOW, title: lastPostedTitle, site: HOSTNAME,
-      kind: PAGE_KIND, file_name: FILE_NAME, ...sourceMeta(), blyg_hints: blygHints() });
+      kind: PAGE_KIND, file_name: FILE_NAME, ...sourceMeta(), article_meta: articleMeta(), blyg_hints: blygHints() });
   }
   // The record-earning gate. Every action that writes about this page — a
   // thread, a reply, an export — awaits this first, so the record exists (with

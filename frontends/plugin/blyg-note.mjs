@@ -865,7 +865,7 @@ export function blygKeyLines({ sources = [], stubOf = null, generated = [], sile
     out.push('blyg_stub_of:', `  origin: ${yamlString(stubOf.origin)}`, `  id: ${yamlString(stubOf.id)}`, `  version: ${Number(stubOf.version)}`);
   } else if (stubOf && stubOf.url) {
     // (the page's title, when it had one: the site's "In response to" line shows it; never on the wire)
-    out.push('blyg_stub_of:', `  url: ${yamlString(stubOf.url)}`, ...(stubOf.title ? [`  title: ${yamlString(stubOf.title)}`] : []));
+    out.push('blyg_stub_of:', `  url: ${yamlString(stubOf.url)}`, ...['title', 'author', 'published'].filter(k => stubOf[k]).map(k => `  ${k}: ${yamlString(stubOf[k])}`));
   }
   // one entry per agent-written passage, in note order (tkgaps.generatedLines: model, at, edited_by_author, format)
   for (const l of generatedLines(generated)) out.push(...l.split('\n'));
@@ -923,8 +923,11 @@ export function stubOfPage(page) {
   if (item) return { origin: item.origin, id: item.id, version: readVersion(page, { id: item.id, version: item.version }) };
   const webPage = isWebUrl(page.url) ? safeWebUrl(page.url) : '';
   if (!webPage) return null;
-  const title = pageTitleOf(page);
-  return { url: webPage, ...(title ? { title } : {}) };
+  const meta = page.article_meta || {};
+  const title = pageTitleOf({ title: meta.title || page.title });
+  const author = pageTitleOf({ title: meta.author });
+  const published = typeof meta.published === 'string' && /^\d{4}-\d{2}-\d{2}(?:T.*)?$/.test(meta.published) ? meta.published : '';
+  return { url: webPage, ...(title ? { title } : {}), ...(author ? { author } : {}), ...(published ? { published } : {}) };
 }
 /** WHICH page a post responds to, whatever version was read and whatever the page is called now: '' for none. Two posts answer the
  *  same target when these are equal (a post adding another comment from the same page must keep its ONE target). */

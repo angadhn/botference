@@ -972,3 +972,18 @@ rb('owner note tags survive a later comment-based revision', async () => {
   assert.deepEqual(yamlOf(r.text).tags, tags);
   assert.match(r.text, /Revised body/);
 });
+
+rb('ordinary response records optional article attribution as safe YAML', () => {
+  const page = webPage([thread('t', 'Quote', 'My response')], {
+    export_response: 'response', article_meta: { title: 'Article title', author: 'Ada & Bea', published: '2026-12-02' }
+  });
+  const r = make(page, page.threads);
+  assert.equal(r.ok, true);
+  assert.deepEqual(yamlOf(r.text).blyg_stub_of, {
+    url: page.url, title: 'Article title', author: 'Ada & Bea', published: '2026-12-02'
+  });
+  page.article_meta = { author: '<script>{{bad}}</script>', published: 'yesterday' };
+  const safe = yamlOf(make(page, page.threads).text).blyg_stub_of;
+  assert.ok(!/[<>{}]/.test(safe.author));
+  assert.ok(!('published' in safe));
+});

@@ -718,13 +718,18 @@ export function blankPage({ url, title, site, kind, file_name }) {
 // POST /page: create the shell or refresh title/site/kind/file_name. Never
 // touches threads, page_chat, session_id, the reader's own title or their tags
 // — a re-visit must not disturb the conversation, or undo a rename.
-export function upsertPage({ url, title, site, kind, file_name, source_url, source_title }) {
+export function upsertPage({ url, title, site, kind, file_name, source_url, source_title, article_meta }) {
   // a record that is there but unreadable is somebody's conversation, not a
   // page to start afresh: refuse (the route says why) rather than save a
   // blank one over it
   if (!readPage(url)) refuseIfUnreadable(pageFile(url));
   const page = readPage(url) || blankPage({ url, title, site, kind, file_name });
   if (title) page.title = String(title).trim();
+  if (article_meta && typeof article_meta === 'object' && !Array.isArray(article_meta)) {
+    const cleaned = Object.fromEntries(['title', 'author', 'published'].flatMap(k =>
+      typeof article_meta[k] === 'string' && article_meta[k].trim() ? [[k, article_meta[k].trim().slice(0, k === 'published' ? 80 : 300)]] : []));
+    if (Object.keys(cleaned).length) page.article_meta = { ...page.article_meta, ...cleaned };
+  }
   if (site) page.site = String(site);
   if (!page.site) page.site = siteOf(url);
   // the same bytes opened from a second copy of the file: the same page, and

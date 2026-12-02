@@ -15046,3 +15046,11 @@ and the mock start action is reached. No live post is needed for this check.
 When updating an existing note from Discuss, preserve its string-list `tags`
 front matter alongside the existing generated-block metadata. Comment text does
 not determine these tags. Regression coverage exercises extraction and rendering.
+
+### Ordinary-page response attribution
+
+Discuss captures optional article title, author and publication date from page
+meta tags or Article/BlogPosting JSON-LD into `article_meta`. For pages marked
+as a response, these become `blyg_stub_of` title/author/published fields; the
+site renders them in its existing response card. Missing metadata is omitted;
+modified dates and fetch dates are never substituted for publication dates.
