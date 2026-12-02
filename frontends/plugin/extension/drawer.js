@@ -11681,10 +11681,10 @@ ${bubbleShellHtml()}`;
           if (P.outside === 'asking' || P.outside === 'replacing') {
             const lost = Number(P.lost) || 0;
             return `<h2>Your post was changed elsewhere</h2><p class="pubq">${esc(first)}</p>${err}
-              <p>${esc(OUTSIDE_SAY)}</p>
+              <p>${esc(OUTSIDE_SAY)}</p><p>Selected scope: ${P.scope === 'above' ? 'all threads through this one, plus the existing published threads' : 'this thread and the existing published threads'}. Saved tags are retained. You will review the rebuilt post before publishing.</p>
               ${lost ? `<p class="pubquiet">${lost === 1 ? 'One line' : esc(String(lost)) + ' lines'} of the post as it is now would not be kept.</p>` : ''}
               <div class="pubbtns"><button class="pbtn primary" type="button" data-act="pub-outside-keep">Keep the post as it is</button>`
-              + `<button class="pbtn" type="button" data-act="pub-outside-replace">Replace it with the selected comments</button>${closeBtn}</div>`;
+              + `<button class="pbtn" type="button" data-act="pub-outside-replace">Rebuild from selected comments</button>${closeBtn}</div>`;
           }
           const words = pubWordsFor(t);
           const uptoSay = words.line ? `<p class="pubupto">${esc(words.line)}</p>` : '';
@@ -11702,10 +11702,10 @@ ${bubbleShellHtml()}`;
             const v = (Number(P.earlier.version) || 1) + 1;
             const named = P.earlier.title ? `“${esc(P.earlier.title)}”` : 'your earlier post';
             const additions = pubAbove(P.thread, P.shown).length;
-            const bulk = additions ? `<p>Update the existing essay with this thread and ${additions} earlier unpublished threads, plus the latest edits and replies in its already-published threads. Uses your current thread order.</p><button class="pbtn primary" type="button" data-act="pub-scope" data-scope="above">Update essay with all threads through here</button>` : '';
+            const bulk = additions ? `<p>Update the existing essay with this thread and ${additions} earlier unpublished threads, plus the latest edits and replies in its already-published threads. Uses your current thread order.</p><button class="pbtn primary" type="button" data-act="pub-scope" data-scope="above">${look ? 'Preview' : 'Update'} entire essay through this thread</button>` : '';
             return `<h2>${esc(pubCap('Publish ' + words.head))}</h2><p class="pubq">${esc(first)}</p>${err}${lookSay}${queueSay}${joinHtml}${uptoSay}
-              <p>${look ? `${words.subject} goes after the earlier one, as version ${v} of ${named}. Nothing is published yet: first you will see it.` : `This publishes version ${v} of ${named} now, with ${words.subject.charAt(0).toLowerCase() + words.subject.slice(1)} after the earlier one.`}</p>
-              ${bulk}${pubPromptsHtml()}<div class="pubbtns"><button class="pbtn primary" type="button" data-act="pub-scope" data-scope="one">${look ? 'Prepare version ' + v : 'Publish version ' + v}</button>${closeBtn}</div>`;
+              <p>Updating ${named} to version ${v}. Choose how many new threads to include. ${look ? 'You will review the result before publishing.' : 'Your choice starts the update.'}</p>
+              ${bulk}<p>Or add only this thread; other unpublished threads stay private. Existing published threads are retained with their saved edits.</p>${pubPromptsHtml()}<div class="pubbtns"><button class="pbtn" type="button" data-act="pub-scope" data-scope="one">${look ? 'Preview adding' : 'Add'} only this thread</button>${closeBtn}</div>`;
           }
           const n = pubAbove(P.thread, P.shown).length;
           const aboveWords = n === 1 ? '1 thread above' : n + ' threads above';

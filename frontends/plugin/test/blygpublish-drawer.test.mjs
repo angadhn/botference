@@ -25,6 +25,12 @@ globalThis.BFPConfig = CFG;
 w.BFPConfig = CFG;
 const D = require(path.join(here, '..', 'extension', 'drawer.js'));
 
+// Exercise the real content-script transport, not just the drawer's mocked server.
+const contentSource = (await import('node:fs')).readFileSync(path.join(here, '..', 'extension', 'content.js'), 'utf8');
+const transportSource = contentSource.match(/onBlygPublish: async \(op, body\) => \{([\s\S]*?)\n      \},/)[1];
+const Transport = Object.getPrototypeOf(async function () {}).constructor;
+const transport = new Transport('bg', 'URL_NOW', 'op', 'body', transportSource);
+
 let pass = 0, fail = 0; const failures = [];
 const ok = (name, cond, detail) => { if (cond) pass++; else { fail++; failures.push(name + (detail ? '\n      ' + detail : '')); } };
 const eq = (name, got, want) => ok(name, JSON.stringify(got) === JSON.stringify(want), 'got  ' + JSON.stringify(got) + '\n      want ' + JSON.stringify(want));
@@ -75,7 +81,7 @@ function companion(first) {
 async function make({ trusted = true, owner = true, server = companion() } = {}) {
   const drawer = D.create({ ...(trusted ? { isTrusted: () => true } : {}), cssText: '.panel{}',
     onModels: async () => ({ ok: true, current: {}, options: {} }), onBlygCheck: async () => ({ ok: true, status: 'not-a-blyg' }),
-    onBlygPublish: server.onBlygPublish });
+    onBlygPublish: (op, body) => transport(msg => { const { t, url, op, ...body } = msg; return server.onBlygPublish(op, body); }, PAGE().url, op, body) });
   drawer.setConn(true);
   drawer.setAuthor('owner');
   drawer.setOwner(owner);
@@ -126,7 +132,7 @@ async function make({ trusted = true, owner = true, server = companion() } = {})
 {
   const x = await make({ trusted: false });
   x.click(x.q('.thr-pub')); await tick();
-  eq('an untrusted click on the paper-plane does nothing', [x.view(), x.dlg().hidden, x.server.calls], ['closed', true, [{ op: 'run' }]]);   // (opening asked what the run is; the click asked nothing)
+  eq('an untrusted click on the paper-plane does nothing', [x.view(), x.dlg().hidden, x.server.calls], ['closed', true, [{ op: 'run', body: {} }]]);   // (opening asked what the run is; the click asked nothing)
   const t = await make();
   t.click(t.q('.thr-pub')); await tick();
   eq('a trusted click opens the choice', t.view(), 'choosing');
@@ -143,7 +149,7 @@ async function make({ trusted = true, owner = true, server = companion() } = {})
   eq('choosing', [view(), dlg().hidden], ['choosing', false]);
   eq('both scopes are offered, the second with its count', qa('.pubdlg [data-act="pub-scope"]').map(b => [b.dataset.scope, b.textContent]), [['one', 'Prepare this message'], ['above', 'This thread and the 1 thread above']]);
   await settle(); click(q('[data-act="pub-scope"][data-scope="above"]')); await tick();
-  eq('start sends the thread, the scope and the setting the owner was shown, nothing else', server.calls.at(-1), { op: 'start', body: { thread_id: 't2', scope: 'above', confirm: 'always' } });
+  eq('start sends the thread, the scope and the setting the owner was shown, nothing else', server.calls.at(-1), { op: 'start', body: { thread_id: 't2', scope: 'above', confirm: 'always', prompts: '' } });
   eq('planning is shown as working', view(), 'working');
   ok('and says nothing is published', /Nothing is published/.test(dlg().textContent));
   server.run = server.make('planning', { steps: [{ step: 'prepare', ok: true, ms: 900 }], running: { step: 'plan', elapsed_ms: 4000 } });
@@ -221,7 +227,7 @@ async function make({ trusted = true, owner = true, server = companion() } = {})
   click(qa('.thr-pub')[0]); await tick();
   ok('choosing says it publishes now', /publishes it now: there is no further step/.test(dlg().textContent) && /Publish this message/.test(dlg().textContent));
   await settle(); click(q('[data-act="pub-scope"][data-scope="one"]')); await tick();
-  eq('start sent, and the dialog is out of the way', [server.calls.at(-1), dlg().hidden, view()], [{ op: 'start', body: { thread_id: 't1', scope: 'one', confirm: 'never' } }, true, 'working']);
+  eq('start sent, and the dialog is out of the way', [server.calls.at(-1), dlg().hidden, view()], [{ op: 'start', body: { thread_id: 't1', scope: 'one', confirm: 'never', prompts: '' } }, true, 'working']);
   eq('the thread carries ONE line of progress, in the owner\'s words', [qa('.publine').length, q('.publine').textContent], [1, 'Publishing as a blyg… checking that only this note changes']);
   server.run = server.make('planned', { confirm: 'never', thread_ids: ['t1'], steps: [{ step: 'plan', exit: 0, output: 'P' }] });
   drawer.blygPublishMoved(); await tick(5);
@@ -694,15 +700,15 @@ for (const [mode, view0, act] of [['planning', 'working', ''], ['planned', 'conf
   eq('two named options, "add" chosen', x.qa('.pubjoin [data-act="pub-join"]').map(b => [b.dataset.join, b.textContent, b.getAttribute('aria-checked')]),
     [['add', 'Add to your earlier post from this page', 'true'], ['new', 'Publish as a new post', 'false']]);
   eq('…in a radio group with a name', [x.q('.pubjoin').getAttribute('role'), x.q('.pubjoin').getAttribute('aria-label')], ['radiogroup', 'Where this post goes']);
-  eq('adding: one button, for the next version, and Close', x.qa('.pubdlg .pbtn').map(b => b.textContent), ['Prepare version 3', 'Close']);
-  ok('it names the post and says where the comment goes', /after the earlier one, as version 3 of “Already out”/.test(x.dlg().textContent));
+  eq('adding: one button, for the next version, and Close', x.qa('.pubdlg .pbtn').map(b => b.textContent), ['Preview entire essay through this thread', 'Preview adding only this thread', 'Close']);
+  ok('it names the post and says where the comment goes', /Updating “Already out” to version 3/.test(x.dlg().textContent));
   // "Publish as a new post": today's choice of scopes
   x.click(x.q('[data-join="new"]')); await tick();
   eq('new: the scopes as before', [x.drawer.pub.join, x.qa('.pubdlg [data-act="pub-scope"]').map(b => b.dataset.scope)], ['new', ['one', 'above']]);
   x.click(x.q('[data-join="add"]')); await tick();
-  eq('back to add', [x.drawer.pub.join, x.qa('.pubdlg [data-act="pub-scope"]').map(b => b.dataset.scope)], ['add', ['one']]);
+  eq('back to add', [x.drawer.pub.join, x.qa('.pubdlg [data-act="pub-scope"]').map(b => b.dataset.scope)], ['add', ['above', 'one']]);
   await settle(); x.click(x.q('[data-act="pub-scope"][data-scope="one"]')); await tick();
-  eq('the start carries join: add, and the post and version the dialog named', server.calls.filter(c => c.op === 'start').at(-1), { op: 'start', body: { thread_id: 't2', scope: 'one', confirm: 'always', join: 'add', post: '0123456789abcdefghjkmnpqrs', post_version: '2' } });
+  eq('the start carries join: add, and the post and version the dialog named', server.calls.filter(c => c.op === 'start').at(-1), { op: 'start', body: { thread_id: 't2', scope: 'one', confirm: 'always', join: 'add', post: '0123456789abcdefghjkmnpqrs', post_version: '2', prompts: '' } });
   // a new post chosen: join: new
   const s2 = companion(); s2.earlier = { title: 'Already out', version: 1 };
   const y = await make({ server: s2 });
@@ -725,7 +731,7 @@ for (const [mode, view0, act] of [['planning', 'working', ''], ['planned', 'conf
   const s4 = companion(); s4.earlier = { title: 'Already out', version: 1 };
   const p = await make({ server: s4 });
   p.click(p.q('.thr-pub[data-target="tp"]')); await tick(5);
-  eq('a published thread: no choice, not asked', [p.qa('.pubjoin').length, s4.calls.some(c => c.op === 'earlier')], [0, false]);
+  eq('a published thread: no join choice, prompts facts requested', [p.qa('.pubjoin').length, s4.calls.some(c => c.op === 'earlier')], [0, true]);
 }
 
 // ---- readiness: a change of the card is noticed WHEN it happens, so a click a second after it counts; a move just before the click does not
@@ -839,14 +845,14 @@ for (const [mode, view0, act] of [['planning', 'working', ''], ['planned', 'conf
   await settle(); x.click(x.q('[data-act="pub-scope"][data-scope="one"]')); await tick(10);
   eq('asked, in the choice view', [x.view(), x.drawer.pub.outside], ['choosing', 'asking']);
   ok('the sentence, and what would be lost (a count)', x.dlg().textContent.includes(SAY) && /2 lines of the post as it is now would not be kept/.test(x.dlg().textContent));
-  eq('two named answers and Close', x.qa('.pubdlg .pbtn').map(b => b.textContent), ['Keep the post as it is', 'Replace it with this thread\'s text', 'Close']);
+  eq('two named answers and Close', x.qa('.pubdlg .pbtn').map(b => b.textContent), ['Keep the post as it is', 'Rebuild from selected comments', 'Close']);
   x.click(x.q('[data-act="pub-outside-keep"]')); await tick();
   eq('Keep: closed, nothing more sent', [x.view(), x.drawer.pub.outside, server.calls.filter(c => c.op === 'start').length], ['closed', 'none', 1]);
   // again, and Replace: the start is sent again with outside: replace
   x.click(x.q('.thr-pub[data-target="tp"]')); await tick(5);
   await settle(); x.click(x.q('[data-act="pub-scope"][data-scope="one"]')); await tick(10);
   await settle(); x.click(x.q('[data-act="pub-outside-replace"]')); await tick(10);
-  eq('Replace: the same start with outside: replace', server.calls.filter(c => c.op === 'start').at(-1).body, { thread_id: 'tp', scope: 'one', confirm: 'never', outside: 'replace' });
+  eq('Replace: the same start with outside: replace', server.calls.filter(c => c.op === 'start').at(-1).body, { thread_id: 'tp', scope: 'one', confirm: 'never', outside: 'replace', prompts: '' });
   eq('…and the question is over', x.drawer.pub.outside, 'none');
 }
 
@@ -871,7 +877,7 @@ for (const [mode, view0, act] of [['planning', 'working', ''], ['planned', 'conf
   eq('…the heading and main button say up to this message', [x.q('.pubdlg h2').textContent, x.q('[data-act="pub-scope"][data-scope="one"]').textContent], ['Publish up to this message', 'Prepare up to this message']);
   ok('…and says the later ones stay private', /Your messages above it are included\. Later ones stay private\./.test(x.dlg().textContent) && x.q('.pubdlg h2').textContent === 'Publish up to this message');
   await settle(); x.click(x.q('[data-act="pub-scope"][data-scope="one"]')); await tick();
-  eq('the start carries extent: upto and the message', server.calls.filter(c => c.op === 'start').at(-1).body, { thread_id: 'tm', scope: 'one', confirm: 'always', extent: 'upto', upto: '2' });
+  eq('the start carries extent: upto and the message', server.calls.filter(c => c.op === 'start').at(-1).body, { thread_id: 'tm', scope: 'one', confirm: 'always', extent: 'upto', upto: '2', prompts: '' });
   // the header plane: the whole thread (nothing about an extent is sent), after closing
   x.drawer.pub.view === 'closed' || x.click(x.q('[data-act="pub-close"]'));
   const s2 = companion();
