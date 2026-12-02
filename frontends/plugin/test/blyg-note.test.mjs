@@ -961,3 +961,14 @@ test('a stand-alone post with a Hub picture: the line is in the note as typed, w
   assert.equal(bad.ok, false);
   assert.match(JSON.stringify(bad), /image caption may not hold/);
 });
+
+rb('owner note tags survive a later comment-based revision', async () => {
+  const { generatedOf } = await import('../blyg-run.mjs');
+  const tags = ['essays', 'spaceships', 'spaceship-engineering'];
+  const before = '---\ntags: ' + JSON.stringify(tags) + '\n---\nOld body';
+  const page = { url: 'https://example.com/article', title: 'Article' };
+  const r = N.renderShortNote({page, threads: [thread('t', 'Quote', 'Revised body')], home: HOME, now: NOW, slug: 's', keep: generatedOf(before)});
+  assert.equal(r.ok, true);
+  assert.deepEqual(yamlOf(r.text).tags, tags);
+  assert.match(r.text, /Revised body/);
+});

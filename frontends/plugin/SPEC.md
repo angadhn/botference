@@ -15040,3 +15040,9 @@ its empty, pointer-transparent box as an obstruction when it is above publishing
 buttons. Keep the visibility guard intact. Verified in a real Brave mock-backend
 fixture: before, isVisible=false with intersectionRatio=1; after, isVisible=true
 and the mock start action is reached. No live post is needed for this check.
+
+### 2026-12-02: preserve owner tags on comment revisions
+
+When updating an existing note from Discuss, preserve its string-list `tags`
+front matter alongside the existing generated-block metadata. Comment text does
+not determine these tags. Regression coverage exercises extraction and rendering.

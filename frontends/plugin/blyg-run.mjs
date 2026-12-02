@@ -566,7 +566,7 @@ const GENERATED_RB = [
   '  puts JSON.generate("yaml_error" => true)',
   '  exit 0',
   'end',
-  'puts JSON.generate(d.is_a?(Hash) ? { "present" => d.key?("blyg_generated"), "list" => d["blyg_generated"] } : { "present" => false })',
+  'puts JSON.generate(d.is_a?(Hash) ? { "present" => d.key?("blyg_generated"), "list" => d["blyg_generated"], "tags" => d["tags"] } : { "present" => false })',
 ].join('\n');
 export function generatedOf(noteText, { ruby = 'ruby', cwd = undefined, env = undefined } = {}) {
   const m = /^---\n([\s\S]*?)\n---\n/.exec(String(noteText || ''));
@@ -579,7 +579,7 @@ export function generatedOf(noteText, { ruby = 'ruby', cwd = undefined, env = un
   let r;
   try { r = JSON.parse(out); } catch { return { refusal: RUBY_NEEDED_SAY }; }
   if (r && r.yaml_error) return { unreadable: 'its front matter could not be read as YAML' };
-  return { generated: r && r.present ? r.list : [] };
+  return { generated: r && r.present ? r.list : [], ...(Array.isArray(r && r.tags) && r.tags.every(t => typeof t === 'string') ? { tags: r.tags } : {}) };
 }
 // Two texts of a note that differ in nothing but the prompts choice (`blyg_prompts`; absent is the default, locked): a new version of only
 // that choice. The same choice written out where it was absent is no change at all.

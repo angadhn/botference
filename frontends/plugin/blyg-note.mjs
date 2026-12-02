@@ -1113,6 +1113,12 @@ export function renderShortNote({ page, threads, home, now, slug, id = '', earli
     slug, id: isBlygId(id) ? id : newBlygId(), keyLines: blygKeyLines({ sources, stubOf, generated, prompts,
       silentLinks: [...new Set(bareLinks)].filter(u => !deliberate.includes(normalizeLinkAddress(u))) }),
   });
+  // Tags belong to the owner's note, not the browser comment. Preserve them on an edit.
+  if (keep && Array.isArray(keep.tags) && keep.tags.every(t => typeof t === 'string')) {
+    const at = front.findIndex(l => /^tags:/.test(l));
+    const line = 'tags: ' + JSON.stringify(keep.tags);
+    if (at >= 0) front[at] = line; else front.push(line);
+  }
   if (ownTitle) {
     // the title the owner typed is the note's `title:` whatever the template says (a template's own `title:` line is replaced, never doubled)
     const line = `title: ${yamlString(oneLine(title).replace(/[<>{}]/g, ''))}`;
