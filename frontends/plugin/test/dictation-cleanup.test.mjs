@@ -18,7 +18,7 @@ test('Haiku failure falls back to Codex and subsequent requests skip unavailable
 
 test('phone email and messaging apps select the correct format',async()=>{
  for(const app of ['Mail','Gmail','Outlook','Spark','Proton Mail','Yahoo Mail','Fastmail','com.apple.mobilemail'])assert.equal(cleanupFormat({origin_app:app}),'email',app);
- for(const app of ['Messages','WhatsApp','WhatsApp Business','Signal','Telegram','Messenger','Slack','Teams','Discord'])assert.equal(cleanupFormat({origin_app:app}),'message',app);
+ for(const app of ['Messages','WhatsApp','WhatsApp Business','WA Business','net.whatsapp.WhatsAppSMB','Signal','Telegram','Messenger','Slack','Teams','Discord'])assert.equal(cleanupFormat({origin_app:app}),'message',app);
  let seen;const r=await formatDictation({origin_app:'WhatsApp'},longMessage,{run:async(text,opts)=>{seen=opts.format;return {text:'1. Meet at 5.\n2. Bring the report.',model:'codex-luna'};}});
  assert.equal(seen,'message');assert.equal(r.body.format,'message');assert.equal(r.body.cleanup,'codex-luna');assert.match(r.body.text,/2\. Bring/);
  assert.match(MESSAGE_PROMPT,/every distinct point/);assert.match(MESSAGE_PROMPT,/numbered list/);
@@ -36,4 +36,13 @@ test('short messages keep every character and never call a formatter',async()=>{
 });
 test('short emails still receive paragraph formatting',async()=>{
  let calls=0;await formatDictation({origin_app:'Gmail'},original,{run:async()=>{calls++;return 'Hello Alex,\n\nThanks,\nSam';}});assert.equal(calls,1);
+});
+
+test('WA Business long dictation is shortened; short dictation remains intact', async()=>{
+ let calls=0;
+ const run=async(text,opts)=>{calls++;assert.equal(opts.format,'message');return {text:'1. Meet at 5.\n2. Bring the report.',model:'codex-luna'};};
+ const r=await formatDictation({origin_app:' WA Business '},longMessage,{run});
+ assert.equal(calls,1);assert.equal(r.body.cleanup,'codex-luna');assert.equal(r.body.format,'message');
+ const short=await formatDictation({origin_app:'WA Business'},original,{run});
+ assert.equal(calls,1);assert.equal(short.body.text,original.body.text);assert.equal(short.body.cleanup,'not_needed');
 });
