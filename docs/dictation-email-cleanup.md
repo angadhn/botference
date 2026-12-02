@@ -19,3 +19,21 @@ Fn Dictate HTTPS continues to send the app name captured before recording. Recog
 Claude's installed shortcut sends neither app context nor a format, so it remains plain. The existing credential and Back Tap mapping need no change. Formatter failures return the original transcript. Five routing/failure tests passed, and a synthetic three-point message passed a live Luna check without recording audio.
 
 Message cleanup is conditional: transcripts of at most 40 whitespace-separated words and at most 240 Unicode code points return unchanged, with `cleanup: "not_needed"`. Exceeding either limit triggers terse formatting. Email formatting is unchanged. The message prompt explicitly preserves humor, sarcasm, emojis, slang, exaggeration, setup/punchline and casual tone; it must leave a passage intact when shortening would spoil its meaning or joke. This is a prompt constraint, not a guarantee of perfect humor recognition.
+
+## Cleanup attribution
+
+Recognized email and messaging requests append a final `Cleanup: …` line to the returned
+clipboard text. The server uses the successful runner's identity: `Claude Haiku` or
+`Codex GPT-6-Luna`. Prompts tell models not to invent or append attribution themselves.
+Short messages say `not needed (short message)`; failures say `unavailable (original transcript)`.
+Plain transcription without a recognized app context remains unchanged. JSON also includes
+`cleanup_label`, while `cleanup` retains its machine-readable outcome.
+
+Haiku is attempted first. Any failure (including quota/authentication errors, timeout or
+busy runner) starts the existing one-hour process-local cooldown; Luna handles requests
+in that period. After the cooldown Claude is tried again. Cancellation does not continue
+into Luna. The model labels identify the configured CLI model aliases, not a self-reported
+model version. Restarting Council resets the cooldown.
+
+WhatsApp Business can report `\u200eWA Business` on iOS. App-name matching strips invisible
+Unicode formatting marks and normalizes spacing; the owner confirmed this fix on device.
