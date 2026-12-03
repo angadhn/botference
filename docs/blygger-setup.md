@@ -16,7 +16,7 @@ reading and writing. A computer at home does the publishing.
 | Your site | A static host (Jekyll on Netlify in the example) | Publishes your posts and the Blygger files (`blyg.json`, items, feed) |
 | The companion | Your own computer (`botference discuss`) | Files replies, runs agents, runs your site's publish commands, queues the work |
 | Discuss | A browser extension on a laptop | Highlights and comments on any page; publishes a thread as a blyg post |
-| The Hub | The companion (`/hub`), or hosted on your site | A private feed of the blygs you follow |
+| The Hub | Hosted on your site (the companion serves no reading page) | A private feed of the blygs you follow |
 | The hub link | Between a hosted Hub and the companion | Carries replies from the Hub to your computer |
 
 Publishing always runs your site's own commands on your own computer. The

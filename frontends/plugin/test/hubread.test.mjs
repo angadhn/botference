@@ -17,7 +17,6 @@ const blyg = await import('../blyg.mjs');
 const F = await import('../following.mjs');
 const { holdPost, hubInfoOf } = await import('../hubread.mjs');
 const { articleView } = await import('../views.mjs');
-const { followingPage } = await import('../following-view.mjs');
 const { sanitizeArticle } = await import('../sanitize.mjs');
 const { makeWeb, makeDoc, idOf } = await import('./following-fake.mjs');
 const CFG = (await import('node:module')).createRequire(import.meta.url)('../extension/config.js');
@@ -76,12 +75,6 @@ test('hostile content_html is neutralised in the article view (and in the Feed):
   const imgs = art.match(/<img [^>]*>/g) || [];
   assert.equal(imgs.length, 1, 'only the https image is kept');
   assert.match(imgs[0], /^<img src="https:\/\/img\.example\.test\/a\.png" alt="ok" loading="lazy" decoding="async" referrerpolicy="no-referrer">$/);
-  // the same body in the Feed
-  r.f.refresh();
-  const feed = followingPage({ data: r.f.view(), settings: SETTINGS(), nonce: 'N' });
-  const entry = feed.split('<div class="hub-entry-body"')[1] || '';
-  assert.match(entry, /Honest words before/);
-  for (const bad of [/<script(?! nonce)/i, /\son\w+\s*=/i, /\sstyle\s*=/i, /javascript:/i, /<iframe/i, /<form/i, /srcset/i]) assert.ok(!bad.test(entry.split('</article>')[0]), `the Feed body has no ${bad}`);
   r.done();
 });
 
@@ -335,11 +328,6 @@ test('the Feed shows each post in place: full when short, clipped at a block bou
   assert.match(by[thr].body_head, /^<p>[^<]*<\/p><blockquote>/, 'the clip falls at a block boundary: here after the quote, never inside it');
   assert.ok(by[thr].body_head.includes('</blockquote>') && by[thr].body_rest.startsWith('<p>'));
   assert.equal(by[huge].body_state, 'truncated');
-  const html = followingPage({ data: v, settings: SETTINGS({ following_feed_clip_words: 50 }), nonce: 'N' });
-  assert.match(html, /<div class="rest" hidden>/);
-  assert.match(html, /data-act="more">more</);
-  assert.match(html, /data-act="read" data-key="[0-9a-f]{24}">Read here for the rest</);
-  assert.match(html, /class="hub-quote"/);
   assert.equal(CFG.followingSettingsOf({ following_feed_clip_words: 10 }).refused[0], 'following_feed_clip_words');
   assert.equal(CFG.followingSettingsOf({}).settings.following_feed_clip_words, 300);
   r.done();
@@ -381,12 +369,7 @@ test('dates: "Nov 22, 2026" or "22 Nov 2026" by the viewer\'s locale, with the t
   const r = rig();
   const key = await seeded(r, idOf(1), { created: '2026-11-05T10:00:00Z', updated: '2026-11-05T10:00:00Z' });
   const view = r.f.view();
-  const gb = followingPage({ data: view, settings: SETTINGS(), nonce: 'N', locale: 'en-GB' });
-  const us = followingPage({ data: view, settings: SETTINGS(), nonce: 'N', locale: 'en-US' });
-  assert.match(gb, /5 Nov 2026/);
-  assert.match(us, /Nov 5, 2026/);
   assert.equal(r.f.itemByKey(key).updated, '2026-11-05T10:00:00Z', 'the stored value is not changed');
-  assert.match(gb, /Last refresh 10 Nov 2026, \d\d:\d\d/);
   r.done();
 });
 
@@ -405,49 +388,12 @@ test('"in response to" shows the target\'s title when it is a followed post held
   r.done();
 });
 
-test('the Feed entry reads like the reference: meta line, version lines, title link, body in place, address, actions, search', async () => {
-  const r = rig();
-  const site = r.web.add(A, { title: 'Alpha Notes' });
-  const id = idOf(1);
-  const log = [1, 2, 3, 4, 5].map(n => ({ version: n, at: `2026-11-0${n}T10:00:00Z`, note: n === 3 ? `<script>x</script>${String.fromCharCode(0x202e)}hostile` : n === 2 ? null : `note ${n}`, pinned: n === 1 }));
-  site.put(doc(id, { kind: 'thread', title: 'A <b>title</b>', version: 5, updated: '2026-11-05T10:00:00Z', changelog: log, transclusions: [], body: 'Body words here.' }));
-  r.f.confirmImport([{ origin: A }]);
-  await r.f.refresh();
-  const mine = [A];
-  const data = r.f.view({ mine });
-  const html = followingPage({ data, settings: SETTINGS({ my_origins: mine }), nonce: 'N', locale: 'en-US' });
-  const body = html.replace(/<script nonce="N">[\s\S]*?<\/script>/, '[ours]');
-  assert.match(body, /<span class="dot" title="unread">/);
-  assert.match(body, /<span class="kind">thread<\/span><strong>you<\/strong>/, 'a blyg of my_origins is "you"');
-  assert.match(body, /Nov 5, 2026<\/span><span>&lt; 1 min<\/span>/);
-  assert.match(body, /V5 Nov 5, 2026: note 5/);
-  assert.match(body, /V4 Nov 4, 2026: note 4/);
-  assert.match(body, /V3 Nov 3, 2026: &lt;script&gt;x&lt;\/script&gt;hostile/, 'a hostile note is escaped');
-  const [recent, earlier] = body.split('and 2 earlier, in history');
-  assert.ok(earlier, 'the older versions are behind "and 2 earlier, in history"');
-  assert.ok(!/<div>V2 /.test(recent) && /<div>V2 Nov 2, 2026: <span class="mut">no note<\/span><\/div>/.test(earlier), 'only the three most recent versions are lines; an empty note says so');
-  assert.match(earlier, /<div>V1 Nov 1, 2026: note 1 <button type="button" class="badge" data-act="open-pin"[^>]*>pinned<\/button><\/div>/);
-  assert.match(body, /<div class="title hub-entry-title"><a href="#e-[0-9a-f]{24}" data-act="read"/);
-  assert.match(body, /<div class="hub-entry-body" data-blyg-page="https:\/\/alpha\.web\.test\/notes\/t\/[^"]+" data-blyg-origin="https:\/\/alpha\.web\.test\/notes\/" data-blyg-id="[^"]+" data-blyg-version="5">/);
-  assert.match(body, /<span class="addr" title="https:\/\/alpha\.web\.test\/notes\/t\/[^"]+">alpha\.web\.test\/notes\/t\/[^<]+<\/span>/);
-  assert.match(body, /class="acts right hub-entry-actions"><button type="button" data-act="respond"[^>]*>Respond<\/button><button type="button" data-act="read"[^>]*>Read here<\/button><button type="button" data-act="open"[^>]*>Open original<\/button><\/div>/);
-  assert.ok(!/Mark seen|data-act="see"/.test(body), 'there is no "seen" any more');
-  assert.match(body, /<div class="meta mut hub-entry-meta"><input type="checkbox" class="tick" data-key="[0-9a-f]{24}" aria-label="Read: move to Archive"/, 'the tick is the first thing on the header line');
-  assert.match(body, /<input type="search" id="hub-search" placeholder="search every word"/);
-  assert.ok(!/[\u202a-\u202e]/.test(html));
-  // the search is plain substring, case-insensitive, over the loaded page, in the page's script (no new fetch)
-  const script = /<script nonce="N">([\s\S]*?)<\/script>/.exec(html)[1];
-  assert.match(script, /toLowerCase\(\)\.indexOf\(q\)<0/);
-  assert.ok(!/fetch\([^)]*search/.test(script));
-  r.done();
-});
-
-test('no token or secret reaches the article view or the Feed', async () => {
+test('no token or secret reaches the article view', async () => {
   const TOKEN = 'tok_INVENTED_read_here_0123456789';
   const r = rig({ settings: { inbox_api_url: 'https://inbox.web.test/api', inbox_token_file: '/nonexistent/token' } });
   const key = await seeded(r, idOf(1));
   const held = holdPost({ store, applyAnswer: blyg.applyAnswer, post: await r.f.fetchPost(key) });
-  const all = view(held) + followingPage({ data: r.f.view(), settings: SETTINGS(), nonce: 'N' }) + JSON.stringify(store.readPage(held.page.url)) + fs.readFileSync(r.file, 'utf8');
+  const all = view(held) + JSON.stringify(store.readPage(held.page.url)) + fs.readFileSync(r.file, 'utf8');
   assert.ok(!all.includes(TOKEN));
   assert.ok(!/authorization|bearer/i.test(view(held)));
   r.done();

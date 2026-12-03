@@ -2,9 +2,9 @@
 //
 //   node frontends/plugin/test/readerurl.test.mjs
 //
-// `reader_url`: empty = the companion's own Hub; set = a reader the person already has. The icon's target is one of READER_MODES, what a
-// click does is one of READER_ACTIONS (the chooser appears only when nothing is set, nothing was chosen and the Hub follows nothing), and
-// what was chosen is a named onboarding state that is remembered. happy-dom stands in for the browser; storage is a stub area.
+// `reader_url`: empty = none (the companion serves no reading page); set = the person's own Hub or feed reader. The icon's target is one
+// of READER_MODES, what a click does is one of READER_ACTIONS (the chooser appears whenever no address is set), and what was chosen is a
+// named onboarding state that is remembered (an older stored 'hub' reads as 'unasked'). happy-dom stands in for the browser; storage is a stub area.
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
@@ -32,7 +32,7 @@ const BASE = 'http://127.0.0.1:4189';
 const STUDIO = 'https://their.site/blyg/studio/reading';
 
 // ---- validation ---------------------------------------------------------------
-eq('reader_url: empty is allowed (the Hub)', C.readerUrlOf(''), { value: '', refused: false });
+eq('reader_url: empty is allowed (none)', C.readerUrlOf(''), { value: '', refused: false });
 eq('reader_url: absent is empty', C.readerUrlOf(undefined), { value: '', refused: false });
 eq('reader_url: an https address', C.readerUrlOf(STUDIO), { value: STUDIO, refused: false });
 eq('reader_url: spaces around it are not part of it', C.readerUrlOf('  ' + STUDIO + '  ').value, STUDIO);
@@ -42,36 +42,38 @@ for (const bad of ['http://their.site/reading', 'ftp://their.site/x', 'javascrip
 }
 
 // ---- the icon's target, for each value ---------------------------------------------
-eq('the modes, named', C.READER_MODES, ['companion-hub', 'external']);
-eq('empty: the companion\'s own Hub', C.readerTarget({ base: BASE, reader_url: '' }), { mode: 'companion-hub', url: BASE + '/hub' });
-eq('empty, on a remote companion: its Hub', C.readerTarget({ base: 'https://hub.example.com/plugin' }), { mode: 'companion-hub', url: 'https://hub.example.com/plugin/hub' });
+eq('the modes, named', C.READER_MODES, ['unset', 'external']);
+eq('empty: no target', C.readerTarget({ base: BASE, reader_url: '' }), { mode: 'unset', url: '' });
+eq('absent: no target', C.readerTarget({ base: BASE }), { mode: 'unset', url: '' });
 eq('set: that reader', C.readerTarget({ base: BASE, reader_url: STUDIO }), { mode: 'external', url: STUDIO });
-eq('a stored value that is not valid is the Hub (never opened)', C.readerTarget({ base: BASE, reader_url: 'javascript:alert(1)' }).mode, 'companion-hub');
+eq('a stored value that is not valid is no target (never opened)', C.readerTarget({ base: BASE, reader_url: 'javascript:alert(1)' }), { mode: 'unset', url: '' });
 
-// ---- what a click does; the chooser only in the stated condition -----------------------
-eq('the actions, named', C.READER_ACTIONS, ['choose', 'open-hub', 'open-external']);
+// ---- what a click does: ask when no address is set ------------------------------------------
+eq('the actions, named', C.READER_ACTIONS, ['choose', 'open-external']);
 const cfg = o => ({ base: BASE, reader_url: '', reader_onboarding: 'unasked', ...o });
-eq('nothing set, nothing chosen, nothing followed: CHOOSE', C.readerAction(cfg({}), 0), 'choose');
-eq('…but one blyg followed: the Hub', C.readerAction(cfg({}), 1), 'open-hub');
-eq('…or the Hub could not be asked: the Hub (never a question on a guess)', C.readerAction(cfg({}), null), 'open-hub');
-eq('the Hub was chosen before: the Hub, even if it follows nothing yet', C.readerAction(cfg({ reader_onboarding: 'hub' }), 0), 'open-hub');
-eq('a reader is set: it opens, whatever the Hub follows', C.readerAction(cfg({ reader_url: STUDIO, reader_onboarding: 'external' }), 0), 'open-external');
-eq('…and with no choice remembered either', C.readerAction(cfg({ reader_url: STUDIO }), 0), 'open-external');
-eq('…and with the Hub unreachable', C.readerAction(cfg({ reader_url: STUDIO }), null), 'open-external');
-eq('external chosen but the address was cleared: the Hub', C.readerAction(cfg({ reader_onboarding: 'external' }), 5), 'open-hub');
+eq('nothing set: CHOOSE', C.readerAction(cfg({})), 'choose');
+eq('a reader is set: it opens', C.readerAction(cfg({ reader_url: STUDIO, reader_onboarding: 'external' })), 'open-external');
+eq('…and with no choice remembered either', C.readerAction(cfg({ reader_url: STUDIO })), 'open-external');
+eq('external chosen but the address was cleared: ask again', C.readerAction(cfg({ reader_onboarding: 'external' })), 'choose');
+eq('an old stored "hub" choice with nothing set: ask', C.readerAction(cfg({ reader_onboarding: 'hub' })), 'choose');
+ok('the extension names no local /hub page', !/'\/hub'/.test(ext('config.js')) && !/'\/hub'/.test(ext('background.js')));
 
 // ---- the onboarding state: named, one function, and it persists -----------------------------
-eq('the states, named', C.ONBOARDING, ['unasked', 'hub', 'external']);
-eq('choose the Hub', C.onboardingMove('unasked', 'choose-hub'), 'hub');
+eq('the states, named', C.ONBOARDING, ['unasked', 'external']);
+eq('the moves, named', Object.keys(C.ONBOARDING_MOVES), ['choose-external', 'forget']);
 eq('choose an external reader', C.onboardingMove('unasked', 'choose-external'), 'external');
-eq('changeable later: Hub to external and back', [C.onboardingMove('hub', 'choose-external'), C.onboardingMove('external', 'choose-hub')], ['external', 'hub']);
+eq('changeable later: an address replaced', C.onboardingMove('external', 'choose-external'), 'external');
 eq('forget', C.onboardingMove('external', 'forget'), 'unasked');
+ok('the removed move is refused', throws(() => C.onboardingMove('unasked', 'choose-hub')));
 ok('a move that does not exist is refused', throws(() => C.onboardingMove('unasked', 'wander')));
-ok('a state that does not exist is refused', throws(() => C.onboardingMove('maybe', 'choose-hub')));
+ok('a state that does not exist is refused', throws(() => C.onboardingMove('maybe', 'choose-external')));
+ok('the removed state is refused as a state', throws(() => C.onboardingMove('hub', 'forget')));
 eq('a stored word that is not a state reads as unasked', C.onboardingOf('maybe'), 'unasked');
+eq('a stored "hub" (the removed state) reads as unasked', C.onboardingOf('hub'), 'unasked');
 eq('what the options page saves: an address', C.readerChoiceFrom(STUDIO, 'unasked'), { ok: true, reader_url: STUDIO, reader_onboarding: 'external' });
-eq('…an empty box is the Hub', C.readerChoiceFrom('', 'external'), { ok: true, reader_url: '', reader_onboarding: 'hub' });
-eq('…an address that cannot be opened is refused and changes nothing', C.readerChoiceFrom('http://their.site/x', 'hub').ok, false);
+eq('…an empty box clears the reader', C.readerChoiceFrom('', 'external'), { ok: true, reader_url: '', reader_onboarding: 'unasked' });
+eq('…an empty box on a stored "hub" is accepted', C.readerChoiceFrom('', 'hub'), { ok: true, reader_url: '', reader_onboarding: 'unasked' });
+eq('…an address that cannot be opened is refused and changes nothing', C.readerChoiceFrom('http://their.site/x', 'external').ok, false);
 {
   const mk = () => { const store = {}; return { store, get: (keys, cb) => { const out = {}; for (const k of keys) if (k in store) out[k] = store[k]; cb(out); }, set: (obj, cb) => { Object.assign(store, JSON.parse(JSON.stringify(obj))); cb && cb(); } }; };
   const area = mk();
@@ -80,8 +82,10 @@ eq('…an address that cannot be opened is refused and changes nothing', C.reade
   await C.writeConfig({ ...first, reader_url: STUDIO, reader_onboarding: C.onboardingMove('unasked', 'choose-external') }, area);
   const back = await C.readConfig(area);
   eq('the choice persists: the address and the state', [back.reader_url, back.reader_onboarding], [STUDIO, 'external']);
-  await C.writeConfig({ ...back, reader_url: '', reader_onboarding: 'hub' }, area);
-  eq('…and so does switching back', [(await C.readConfig(area)).reader_url, (await C.readConfig(area)).reader_onboarding], ['', 'hub']);
+  await C.writeConfig({ ...back, reader_url: '', reader_onboarding: C.onboardingMove('external', 'forget') }, area);
+  eq('…and so does clearing it', [(await C.readConfig(area)).reader_url, (await C.readConfig(area)).reader_onboarding], ['', 'unasked']);
+  area.store[C.KEYS.onboarding] = 'hub';
+  eq('an old stored "hub" reads as unasked', (await C.readConfig(area)).reader_onboarding, 'unasked');
   // a hand-edited store never makes the icon open something that is not valid
   area.store[C.KEYS.readerUrl] = 'javascript:alert(1)';
   area.store[C.KEYS.onboarding] = 'maybe';
@@ -104,10 +108,7 @@ eq('…an address that cannot be opened is refused and changes nothing', C.reade
   const pick = () => drawer.shadow.querySelector('.popover.readerpick');
   ok('the chooser is not there until asked for', pick().hidden && !drawer.readerChooserOpen());
   drawer.openReaderChooser();
-  ok('asked: it is open, and says both things', !pick().hidden && drawer.readerChooserOpen() && /Use the built-in Hub/.test(pick().textContent) && /I already read blygs somewhere/.test(pick().textContent) && !!pick().querySelector('input.reader-input'));
-  pick().querySelector('[data-act="reader-hub"]').click(); await tick(5);
-  eq('"Use the built-in Hub" goes through the callback and closes the chooser', [asked.at(-1).choice, drawer.readerChooserOpen()], ['hub', false]);
-  drawer.openReaderChooser();
+  ok('asked: it is open, asks for the address, and offers no built-in Hub', !pick().hidden && drawer.readerChooserOpen() && /address of your Hub or feed reader/.test(pick().textContent) && !/built-in Hub/.test(pick().textContent) && !pick().querySelector('[data-act="reader-hub"]') && !!pick().querySelector('input.reader-input'));
   pick().querySelector('.reader-input').value = 'http://their.site/x';
   pick().querySelector('[data-act="reader-ext"]').click(); await tick(5);
   ok('an address that is refused stays open, with the reason', drawer.readerChooserOpen() && /not an address I can open/.test(pick().textContent));
@@ -131,7 +132,7 @@ eq('…an address that cannot be opened is refused and changes nothing', C.reade
   const click = sel => root.querySelector(sel).dispatchEvent(new w.Event('click', { bubbles: true, composed: true }));
   eq('the events a script dispatches are not trusted (the browser says so)', new w.Event('click').isTrusted === true, false);
   root.querySelector('.reader-input').value = STUDIO;
-  click('[data-act="reader-ext"]'); click('[data-act="reader-hub"]'); click('[data-act="following"]'); await tick(5);
+  click('[data-act="reader-ext"]'); click('[data-act="following"]'); await tick(5);
   eq('a made-up click on the chooser\'s buttons or the feed icon does nothing', [asked.length, opened.length, drawer.readerChooserOpen()], [0, 0, true]);
   const offers = C.createOffers(() => 1000);
   ok('background: no offer, refused', !offers.valid(7) && offers.spend(7) === false);
@@ -149,9 +150,10 @@ eq('…an address that cannot be opened is refused and changes nothing', C.reade
 // ---- the wiring ---------------------------------------------------------------------------------------------------
 {
   const bg = ext('background.js'), content = ext('content.js'), options = ext('options.js'), html = ext('options.html');
-  ok('background: the feed icon is decided by readerAction', /case 'open-reader':[\s\S]*CFG\.readerAction\(CONF, followed\)/.test(bg));
+  ok('background: the feed icon is decided by readerAction', /case 'open-reader':[\s\S]*CFG\.readerAction\(CONF\)/.test(bg));
   ok('background: the chooser is offered only when the action says choose', /if \(action === 'choose'\) \{ readerOffers\.offer\(tabId\); return \{ ok: true, action, chooser: true \}; \}/.test(bg));
-  ok('background: an external reader opens at readerTarget', /action === 'open-external' \? CFG\.readerTarget\(CONF\)\.url/.test(bg));
+  ok('background: the reader opens at readerTarget', /const url = CFG\.readerTarget\(CONF\)\.url;\s*\n\s*const tab = await chrome\.tabs\.create/.test(bg));
+  ok('background: there is no "hub" choice any more', !/msg\.choice === 'hub'/.test(bg) && !/choose-hub/.test(bg));
   ok('background: the answer is validated and remembered through the named moves', /case 'reader-choice':[\s\S]*CFG\.readerUrlOf\(msg\.url\)[\s\S]*CFG\.onboardingMove\(CONF\.reader_onboarding, 'choose-external'\)[\s\S]*CFG\.writeConfig/.test(bg));
   ok('content: the icon asks the background, and shows the chooser only when told to', /onOpenFollowing: async \(\) => \{ const r = await bg\(\{ t: 'open-reader' \}\); if \(r && r\.chooser\) drawer\.openReaderChooser\(\); \}/.test(content));
   ok('options: every save keeps the reader (writeConfig rewrites the whole block)', /reader_url: readerNow\.url,\s*\n\s*reader_onboarding: readerNow\.onboarding/.test(options));

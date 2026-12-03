@@ -171,25 +171,22 @@
   </div>
 
   <h2 class="sub">Hub</h2>
-  <p class="lede tight">One console for what you read and what answers you: a feed of the blygs you follow,
-    the responses to your own posts from your own inbox, and what should not interrupt reading. It lives on
-    the companion, on your own computer; nothing about your reading is sent to any blyg. The list of blygs
-    you follow, the refresh interval, limits and your inbox are set on that page.
-    <a id="following-link" href="http://127.0.0.1:4189/hub" target="_blank" rel="noopener">Open the Hub</a></p>
+  <p class="lede tight">Where the drawer's feed icon goes: the address of your own Hub or feed reader.
+    The companion serves no reading page of its own.
+    <a id="following-link" href="#" target="_blank" rel="noopener" hidden>Open your reader</a></p>
   <div class="card">
     <div class="field">
       <label for="reader-url">Your own reader (optional)</label>
       <input id="reader-url" type="url" placeholder="https://your.site/blyg/studio/reading" autocomplete="off" spellcheck="false">
       <p class="hint">If you already read blygs somewhere (a Blygger Studio's reading page, say), put its address here and the
-        feed icon will open it instead of the Hub. Leave it empty for the built-in Hub. Saved with the button above.
-        Discuss still recognises Blygger posts on the pages you open from your reader; read-here, respond-from-the-feed and
-        mentions belong to the Hub.</p>
+        feed icon will open it. Leave it empty and the icon asks for the address the first time. Saved with the button above.
+        Discuss still recognises Blygger posts on the pages you open from your reader.</p>
     </div>
     <div class="field">
       <label for="hosted-hubs">Your hosted Hub (optional)</label>
       <textarea id="hosted-hubs" rows="2" placeholder="https://hub.example.com/blyg/hub" autocomplete="off" spellcheck="false"></textarea>
       <p class="hint">If you also read your Hub at its own address on the web, put that page's exact address here (https, one per line,
-        at most five). A passage you highlight in a post there then belongs to that post, as on the companion's own Hub. Only
+        at most five). A passage you highlight in a post there then belongs to that post, as in any post. Only
         these exact pages are believed; any other page on the same site is not. Saved with the button above.</p>
     </div>
   </div>

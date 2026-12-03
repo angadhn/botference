@@ -20,9 +20,7 @@ import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
 import { sanitizeArticle, sanitizeStable } from '../sanitize.mjs';
-import { followingPage } from '../following-view.mjs';
 import { articleView } from '../views.mjs';
-import { followingSettingsOf } from '../following.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const CORPUS = JSON.parse(fs.readFileSync(path.join(HERE, 'fixtures', 'following', 'sanitize-corpus.json'), 'utf8'));
@@ -204,42 +202,10 @@ async function browserEval(pageHtml, expression, wait = 1500) {
 
 const browserCheck = cases => browserEval(`<!doctype html><meta charset="utf-8"><script id="d" type="application/json">${JSON.stringify(cases).replace(/</g, '\\u003c')}</script>`, PAGE_CHECK);
 
-// the whole Hub page: every hostile post in its own card, parsed by the browser WITH the page's script run (which moves each text out of
-// its inert <template>): the posts stay in their cards, the cards in the list, the list and the settings form in the page's own column
-const FEED_CHECK = `(function(){
-  var bad = [], list = document.getElementById('hub-posts'), main = document.querySelector('main.hub-main');
-  var entries = list ? list.children.length : -1;
-  document.querySelectorAll('.hub-entry').forEach(function (e, n) {
-    if (e.parentElement !== list) bad.push('card ' + n + ' moved');
-    if (e.querySelectorAll('.hub-entry-body').length !== 1) bad.push('card ' + n + ' body count ' + e.querySelectorAll('.hub-entry-body').length);
-    var body = e.querySelector('.hub-entry-body');
-    if (body && body.parentElement !== e) bad.push('card ' + n + ' body moved');
-    if (/END/.test(body ? body.textContent : '') !== window.__HAS[n]) bad.push('card ' + n + ' text lost or invented');
-    e.querySelectorAll('button[data-act], a').forEach(function (b) { if (body && body.contains(b) && b.dataset && b.dataset.act && !b.matches('[data-act=more]') && !b.matches('[data-act=read]')) bad.push('card ' + n + ' action inside text'); });
-  });
-  ['settings-form', 'follow-form', 'import-form', 'hub-search'].forEach(function (id) { var el = document.getElementById(id); if (!el || !main.contains(el) || el.closest('.hub-entry')) bad.push(id + ' displaced'); });
-  if (document.querySelectorAll('main').length !== 1) bad.push('main count ' + document.querySelectorAll('main').length);
-  if (document.querySelectorAll('script:not([src]):not([type])').length !== 1) bad.push('script count');
-  return { entries: entries, expected: window.__EXPECTED, bad: bad.length, sample: bad.slice(0, 8) };
-})()`;
-const rec = (n, id) => ({ key: 'k' + n, origin: 'https://alpha.example.test/notes/', id, kind: 'thread', version: 1, created: '2026-11-01T00:00:00Z', updated: '2026-11-0' + (1 + n % 8) + 'T00:00:00Z',
-  title: 'Post ' + n, excerpt: 'x', author: 'a', read: 'new', identity: 'unverified', page: 'https://alpha.example.test/notes/t/' + id + '/', blyg_title: 'B', blyg_label: 'B',
-  body_state: 'whole', body_rest: '', reading: '1 min', history: [], pinned_list: [], threads: [] });
-for (const [label, mode] of [['the Feed', 'feed'], ['a post read here', 'article']]) {
-  test(`a real browser parses ${label} with every hostile post in place: cards, list, column and forms where they belong`, { skip: BROWSER ? false : 'no Chrome or Brave found (set BFP_TEST_BROWSER to run the browser-parser corpus check)', timeout: 120000 }, async () => {
+{
+  test('a real browser parses a post read here with every hostile post in place: the text in the article, the controls outside it', { skip: BROWSER ? false : 'no Chrome or Brave found (set BFP_TEST_BROWSER to run the browser-parser corpus check)', timeout: 120000 }, async () => {
     const posts = INPUTS.slice(0, 400);
-    let html, expression;
-    if (mode === 'feed') {
-      const entries = posts.map((src, n) => ({ head: { ...rec(n, String(n).padStart(26, '0')), body_head: sanitizeStable(src + 'END', { landmarks: false }).html }, members: [] }));
-      const data = { view: 'feed', filter: 'all', counts: { all: entries.length, new: entries.length, threads: 0, fragments: 0, responses: 0 }, tabs: { feed: entries.length, mentions: 0, mentions_unseen: 0, background: 0 },
-        run: { state: 'idle' }, schedule: { mode: 'off' }, last_run: null, entries, blygs: [], background: [], mentions: [], inbox: { state: 'off', never_verified: [] }, entry_total: entries.length, limit: 1000 };
-      html = followingPage({ data, settings: followingSettingsOf({}).settings, nonce: 'N' }).replace(/<script src="\/assets\/anchor\.js"[^>]*><\/script>/, '');
-      expression = `window.__EXPECTED = ${entries.length}; window.__HAS = ${JSON.stringify(entries.map(e => e.head.body_head.includes('END')))}; ${FEED_CHECK}`;
-      const r = await browserEval(html, expression, 2500);
-      assert.equal(r.entries, r.expected, 'every post has its card in the list');
-      assert.equal(r.bad, 0, JSON.stringify(r.sample, null, 1));
-      console.log(`  browser Feed: ${r.entries} cards, ${r.bad} breakouts`);
-    } else {
+    {
       let bad = 0; const sample = [];
       // the post's own page: the text is in the article, the reader's controls are outside it and not inside a link. One browser, one
       // iframe per post (its scripts run, which puts the post's text in place).

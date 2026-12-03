@@ -55,10 +55,10 @@ await test('the reviewer\'s probe: a page whose address breaks out of the reload
   }
 });
 
-await test('every HTML route of the local companion carries the CSP: /p/, /pages (filtered), /a/, /quiz, /, /project-network/view, /test-page, /blyg-home/page, /hub', async () => {
+await test('every HTML route of the local companion carries the CSP: /p/, /pages (filtered), /a/, /quiz, /, /project-network/view, /test-page, /blyg-home/page', async () => {
   await POST(B, '/page', { url: 'https://n.example.test/a', title: 'A page' });
   const routes = [`/p/${keyOf('https://n.example.test/a')}`, '/pages', '/pages?tag=x&kind=pdf', `/a/${keyOf('https://n.example.test/a')}`, '/quiz', '/',
-    '/project-network/view', '/test-page', '/blyg-home/page', '/hub', '/following'];
+    '/project-network/view', '/test-page', '/blyg-home/page'];
   for (const p of routes) {
     const r = await request(B, 'GET', p, undefined, HTML);
     if (r.status === 404) continue;
@@ -71,7 +71,7 @@ await test('every HTML route of the local companion carries the CSP: /p/, /pages
   for (const must of ['/pages', '/a/', '/quiz', '/project-network/view', '/test-page', '/blyg-home/page'].map(x => x)) {
     assert.ok([...checked].some(c => c === must || (must === '/a/' && c.startsWith('/a/'))), `${must} was actually checked (${[...checked].join(' ')})`);
   }
-  assert.ok([...checked].some(c => c.startsWith('/p/')) && ([...checked].includes('/hub') || [...checked].includes('/following')), [...checked].join(' '));
+  assert.ok([...checked].some(c => c.startsWith('/p/')), [...checked].join(' '));
 });
 
 // ---- hosted: a guest makes the page, the owner looks at it -------------------------------------------------

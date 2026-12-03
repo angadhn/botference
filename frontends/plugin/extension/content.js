@@ -679,20 +679,16 @@
   // not go through and that it can be tried again (and a timeout counts as the
   // companion not answering, toward the connection's verdict); the next answer
   // that does arrive takes the line down.
-  // THE COMPANION'S OWN HUB (hubbind.js). Asked once: which addresses are the companion's. On its Hub pages, and only there, a selection
-  // inside a followed post's text belongs to that post's page record; the page marks itself for the Hub's own script so the two
-  // do not both offer a comment.
-  // The owner's hosted Hub pages (config.js hosted_hubs, set only in the options) are honoured the same way; their path is the owner's
-  // choice, so the worker is asked on every page (it answers from memory) whenever the page's own path could not tell.
+  // THE OWNER'S HOSTED HUB (hubbind.js). On the hosted Hub pages (config.js hosted_hubs, set only in the options), and only there, a
+  // selection inside a followed post's text belongs to that post's page record; the page marks itself for the Hub's own script so the
+  // two do not both offer a comment. Their path is the owner's choice, so the worker is asked on every https page (it answers from memory).
   const HubBind = (typeof BFPHubBind !== 'undefined') ? BFPHubBind : null;
   const FeedBind = (typeof BFPFeedBind !== 'undefined') ? BFPFeedBind : null;
-  let COMPANION_BASES = [];
   let HOSTED_HUBS = [];
-  if (HubBind && (/^\/(?:hub|following)\/?$/.test(location.pathname) || location.protocol === 'https:')) {
-    bg({ t: 'companion-bases' }).then(r => {
-      COMPANION_BASES = (r && r.bases) || [];
+  if (HubBind && location.protocol === 'https:') {
+    bg({ t: 'hosted-hubs' }).then(r => {
       HOSTED_HUBS = (r && r.hubs) || [];
-      if (HubBind.isHubPage(location.href, COMPANION_BASES, HOSTED_HUBS)) document.documentElement.setAttribute('data-bfp-extension', '1');
+      if (HubBind.isHubPage(location.href, HOSTED_HUBS)) document.documentElement.setAttribute('data-bfp-extension', '1');
     }).catch(() => { /* not asked: not honoured */ });
   }
   const api = (method, path, body) => bg({ t: 'api', method, path, body }).then(r => {
@@ -3941,7 +3937,7 @@
     const sel = window.getSelection();
     if (!sel || sel.isCollapsed) return;
     // On the companion's Hub page a selection inside one post's text is that post's; one that spans two posts is refused
-    const hubSel = HubBind ? HubBind.selectionBinding(sel.getRangeAt(0), HREF, COMPANION_BASES, HOSTED_HUBS) : { verdict: 'none', binding: null };
+    const hubSel = HubBind ? HubBind.selectionBinding(sel.getRangeAt(0), HREF, HOSTED_HUBS) : { verdict: 'none', binding: null };
     if (hubSel.verdict === 'cross') {
       sel.removeAllRanges(); drawer.hideSel();
       const note = document.getElementById('msg');

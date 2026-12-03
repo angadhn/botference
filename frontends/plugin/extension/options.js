@@ -195,7 +195,7 @@
     if (hb) hb.value = hubsNow.join('\n');
     const target = CFG.readerTarget(cfg);
     const fl = el('following-link');
-    if (fl) { fl.href = target.url; fl.textContent = target.mode === 'external' ? 'Open your reader' : 'Open the Hub'; }
+    if (fl) { fl.hidden = target.mode !== 'external'; fl.href = target.url || '#'; }
   }
 
   // Asked here on every visit, and the answer written down for the service

@@ -669,10 +669,12 @@ Studio should try these, in this order:
 
 ## The Hub: a private reading feed
 
-The Hub is one console for what you read and what answers you. It is kept by
-the companion on your own computer. Open `http://127.0.0.1:4189/hub` (the
-drawer's feed icon, or the link on the extension's options page; `/following`
-opens the same page). It has four views, side by side:
+The Hub is one console for what you read and what answers you. The companion
+no longer serves a reading page of its own (`/hub` and `/following` are gone):
+read in your hosted Hub, or any feed reader, and point the drawer's feed icon at
+it (see "Using your own reader"). The companion keeps the engine that follows
+blygs and holds posts (its `/following/...` routes stay, behind the owner's
+sign-in), and the Hub views below are described as the hosted Hub shows them:
 
 - **Feed**: the posts of the blygs you follow that you have not read. The count on its tab is the number unread.
 - **Mentions**: responses to your own posts, from your own site's inbox.
@@ -927,8 +929,8 @@ and its identity (origin, id, version) is the item document's. A selection that 
 message. Highlights already on a post are drawn in its entry. This needs no extension, so it works on a phone. With the Discuss
 extension on a desktop browser, the Hub page marks each post's text `data-blyg-page`, `data-blyg-origin`, `data-blyg-id` and
 `data-blyg-version`, and the extension (not the Feed's own button, which then stands down) files a selection inside it under
-that post's page, not under the Hub's address. The extension reads those attributes only on the companion's own Hub pages
-(its configured address, path `/hub` or `/following`); on any other website they are ignored, so a page cannot claim to be
+that post's page, not under the Hub's address. The extension reads those attributes only on the Hub pages you list on its options page ("Your hosted Hub");
+on any other website they are ignored, so a page cannot claim to be
 someone else's post.
 
 **Images.** Images in a post are loaded from their own hosts when they are shown: over https only, lazily, and with no Referer. That
@@ -964,23 +966,23 @@ password of a shared companion can open any annotated page, these too.
 
 ## Using your own reader
 
-The drawer's feed icon opens the Hub by default. If you already read blygs somewhere else (a Blygger Studio's reading page, say), you can
-make the icon, and the options page's link, open that instead. For a person, or for their coding agent:
+The drawer's feed icon opens the address of your own Hub or feed reader (your hosted Hub, a Blygger Studio's reading page, say); the
+companion serves no reading page of its own. For a person, or for their coding agent:
 
 - **Where the setting lives.** The extension's options page, the field "Your own reader", saved with the Save button. In storage it is
-  `chrome.storage.local` key `bfp:reader-url`, and the choice that was made is `bfp:reader-onboarding` (one of `unasked`, `hub`,
-  `external`). Both are read and validated by `readerUrlOf`, `readerTarget` and `readerAction` in `frontends/plugin/extension/config.js`.
-- **The two values.** Empty (the default): the companion's own Hub, `/hub` on the configured companion address. An address: that reader.
+  `chrome.storage.local` key `bfp:reader-url`, and the choice that was made is `bfp:reader-onboarding` (one of `unasked`, `external`;
+  an older stored `hub` reads as `unasked`). Both are read and validated by `readerUrlOf`, `readerTarget` and `readerAction` in `frontends/plugin/extension/config.js`.
+- **The two values.** Empty (the default): none; the icon asks for an address. An address: that reader.
   It must be an absolute `https` address (an `http` one only for this computer: `localhost`, `127.0.0.1`, `[::1]`); anything else is
   refused and nothing is saved.
 - **Example, a Blygger Studio reading page.** Set "Your own reader" to `https://their.site/blyg/studio/reading`. The feed icon then opens
   that address in a new tab.
-- **First use.** With no reader set and nothing chosen, if the Hub follows no blyg yet, clicking the feed icon asks instead of opening an
-  empty page: "Use the built-in Hub", or "I already read blygs somewhere" with a box for its address. The choice is remembered, and both
-  can be changed later on the options page.
+- **First use.** With no reader set, clicking the feed icon asks for the address of your Hub or feed reader and opens it. The address is
+  remembered and can be changed later on the options page. A web page cannot make this choice for you: it is accepted only for the
+  question the extension itself asked, or on the options page.
 - **What still works.** When an external reader is used, Discuss still recognises Blygger posts on the pages you open from it (the usual
-  detection, see "Recognising a post"), so highlights, comments and exports work there. The Hub-only features do not apply: Read here,
-  respond from the Feed, Mentions and the Feed itself.
+  detection, see "Recognising a post"), so highlights, comments and exports work there. The companion's own reading features (Read here
+  in the companion, a feed page) do not apply.
 
 ## Theming the Hub
 
@@ -988,8 +990,8 @@ Set `hub_theme_dir` (in the Hub's Following section, or `config.json`) to the ab
 holds `hub.css` and, if you like, font files (`.woff2`, `.woff`, `.ttf`, `.otf`). The folder may not be inside the
 companion's data folders. The companion serves only files directly in it, by name, with those extensions, as
 `/hub/theme/<name>` behind the same sign-in as the Hub: no listing, no sub-folders, no `..`, a symlink only if it stays
-inside the folder, at most 256 KB for a stylesheet and 2 MB for a font. The Hub, and the Hub's page for a post you read
-here, link `/hub/theme/hub.css` after the built-in stylesheet. The theme's state is shown in Settings: *none*, *ok*, or
+inside the folder, at most 256 KB for a stylesheet and 2 MB for a font. The page for a post you read
+here links `/hub/theme/hub.css` after the built-in stylesheet. The theme's state is shown in Settings: *none*, *ok*, or
 *unreadable* (the built-in look is then used, untouched).
 
 The pages' Content-Security-Policy stays `default-src 'none'` with a nonce for the page's own script and style and https

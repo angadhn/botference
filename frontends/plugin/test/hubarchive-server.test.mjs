@@ -59,21 +59,6 @@ await test('the owner follows, refreshes, ticks one post: it leaves the Feed and
   assert.equal((await POST(B, '/following/read', { key, move: 'tick' })).status, 400, 'ticking twice is refused');
 });
 
-await test('the pages: /hub shows the tick boxes, /hub?view=archive the Archive lines with no text of the post, and ?q= searches all of them', async () => {
-  const feed = (await GET(B, '/hub', { accept: 'text/html' })).body;
-  assert.equal((feed.match(/class="tick"/g) || []).length, N - 1);
-  assert.match(feed, /aria-label="Read: move to Archive"/);
-  const arc = (await GET(B, '/hub?view=archive', { accept: 'text/html' })).body;
-  assert.match(arc, /hub-archive-line/);
-  assert.match(arc, /Post 3/);
-  assert.ok(!/Distinctive words/.test(arc), 'no body text on the Archive');
-  assert.match(arc, /Archive \(<span data-n="archive">1<\/span>\)/);
-  const none = (await GET(B, '/hub?view=archive&q=nothing', { accept: 'text/html' })).body;
-  assert.match(none, /Nothing in the Archive matches that/);
-  const hit = (await GET(B, '/hub?view=archive&q=post%203', { accept: 'text/html' })).body;
-  assert.match(hit, /hub-archive-line/);
-});
-
 await test('untick through the route fetches the post again (one request); tick-all-shown archives exactly the keys sent', async () => {
   const key = (await dataOf('?view=archive')).archive[0].key;
   const before = web.itemRequests().length;
@@ -166,8 +151,8 @@ await test('hosted: the owner can tick and untick; a guest, a wrong password and
       const r = await request(hosted.base, 'POST', '/following/read', body, hdr);
       assert.equal(r.status, status, `${who} ${JSON.stringify(body)}`);
     }
-    const g = await request(hosted.base, 'GET', '/hub?view=archive', undefined, { ...hdr, accept: 'text/html' });
-    assert.ok([401, 403].includes(g.status), `${who} cannot read the Archive page`);
+    const g = await request(hosted.base, 'GET', '/following/data?view=archive', undefined, hdr);
+    assert.ok([401, 403].includes(g.status), `${who} cannot read the Archive data`);
   }
   const still = (await request(hosted.base, 'GET', '/following/data', undefined, OWNER)).json;
   assert.equal(still.tabs.archive, 0, 'nothing was archived by them');

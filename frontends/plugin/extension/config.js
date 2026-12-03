@@ -760,27 +760,24 @@
   }
 
   // ── which reader the feed icon opens ───────────────────────────────────────
-  // `reader_url` (bfp:reader-url): empty, or an absolute https address (http only for this machine: localhost, 127.0.0.1, [::1]). Empty,
-  // the default, means the companion's own Hub (/hub on the configured companion address); set, it is a reader the person already has
-  // (a Blygger Studio's reading page, say) and the feed icon and the options link open THAT in a new tab.
-  //   READER_MODES  companion-hub — the Hub on the companion
-  //                 external      — the address in reader_url
-  // …decided in one function, readerTarget. Which of them was CHOSEN is remembered as a named onboarding state:
-  //   ONBOARDING    unasked  — nothing chosen yet (the default)
-  //                 hub      — "use the built-in Hub" was chosen
+  // `reader_url` (bfp:reader-url): empty, or an absolute https address (http only for this machine: localhost, 127.0.0.1, [::1]). It is
+  // the person's own Hub or feed reader (a hosted Hub, a Blygger Studio's reading page, say) and the feed icon and the options link
+  // open THAT in a new tab. The companion serves no reading page of its own.
+  //   READER_MODES  unset    — no address saved
+  //                 external — the address in reader_url
+  // …decided in one function, readerTarget. Which choice was MADE is remembered as a named onboarding state:
+  //   ONBOARDING    unasked  — nothing chosen yet (the default; an older stored 'hub' reads as this)
   //                 external — "I already read blygs somewhere" was chosen (and an address saved)
   // …moved only by onboardingMove. What the icon does on a click is one of READER_ACTIONS, worked out by readerAction:
-  //   choose        — nothing is set, nothing chosen, and the Hub follows no blyg yet: ask which reader, rather than open an empty page
-  //   open-hub      — open the companion's Hub
+  //   choose        — no address is set: ask for the address of the person's Hub or feed reader
   //   open-external — open reader_url
-  const READER_MODES = Object.freeze(['companion-hub', 'external']);
-  const ONBOARDING = Object.freeze(['unasked', 'hub', 'external']);
+  const READER_MODES = Object.freeze(['unset', 'external']);
+  const ONBOARDING = Object.freeze(['unasked', 'external']);
   const ONBOARDING_MOVES = Object.freeze({
-    'choose-hub': Object.freeze({ unasked: 'hub', hub: 'hub', external: 'hub' }),
-    'choose-external': Object.freeze({ unasked: 'external', hub: 'external', external: 'external' }),
-    forget: Object.freeze({ unasked: 'unasked', hub: 'unasked', external: 'unasked' }),
+    'choose-external': Object.freeze({ unasked: 'external', external: 'external' }),
+    forget: Object.freeze({ unasked: 'unasked', external: 'unasked' }),
   });
-  const READER_ACTIONS = Object.freeze(['choose', 'open-hub', 'open-external']);
+  const READER_ACTIONS = Object.freeze(['choose', 'open-external']);
   // → { value, refused }: value '' for empty or refused
   function readerUrlOf(raw) {
     const s = clean(raw);
@@ -799,10 +796,10 @@
     if (ONBOARDING.indexOf(state) === -1 || !Object.prototype.hasOwnProperty.call(table, state)) throw new Error('reader onboarding: cannot ' + move + ' while ' + state);
     return table[state];
   }
-  // → { mode, url }: where the feed icon (and the options page's link) goes
+  // → { mode, url }: where the feed icon (and the options page's link) goes; url '' when mode is unset
   function readerTarget(cfg) {
     const ext = readerUrlOf(cfg && cfg.reader_url).value;
-    return ext ? { mode: 'external', url: ext } : { mode: 'companion-hub', url: httpUrl((cfg && cfg.base) || DEFAULT_BASE, '/hub') };
+    return ext ? { mode: 'external', url: ext } : { mode: 'unset', url: '' };
   }
   // WHO MAY CHANGE THE READER. A web page can reach the drawer's controls (its shadow root is open) and a content script cannot tell a
   // click from a page's pretend one by the message alone, so a reader choice is accepted only for a chooser the background itself offered
@@ -819,22 +816,18 @@
     };
   }
   // What the options page saves for what was typed in the reader box: an address is the external reader (and was chosen), an empty box
-  // is the companion's Hub (and was chosen); anything else is refused and nothing changes. → { ok, reader_url, reader_onboarding, error }
+  // clears the reader (forgotten); anything else is refused and nothing changes. → { ok, reader_url, reader_onboarding, error }
   function readerChoiceFrom(raw, onboarding) {
     const v = readerUrlOf(raw);
-    if (v.refused) return { ok: false, error: 'That is not an address I can open: use https (http only for this computer), or leave it empty for the built-in Hub.' };
-    return { ok: true, reader_url: v.value, reader_onboarding: onboardingMove(onboardingOf(onboarding), v.value ? 'choose-external' : 'choose-hub') };
+    if (v.refused) return { ok: false, error: 'That is not an address I can open: use https (http only for this computer), or leave it empty for none.' };
+    return { ok: true, reader_url: v.value, reader_onboarding: onboardingMove(onboardingOf(onboarding), v.value ? 'choose-external' : 'forget') };
   }
-  // `followed`: how many blygs the companion's Hub follows (null when it could not be asked)
-  function readerAction(cfg, followed) {
-    if (readerTarget(cfg).mode === 'external') return 'open-external';
-    if (onboardingOf(cfg && cfg.reader_onboarding) === 'unasked' && followed === 0) return 'choose';
-    return 'open-hub';
+  function readerAction(cfg) {
+    return readerTarget(cfg).mode === 'external' ? 'open-external' : 'choose';
   }
 
   // ── the owner's HOSTED Hub pages ─────────────────────────────────────────────
-  // hubbind.js honours a followed post's `data-blyg-*` binding on the companion's own Hub pages (its origin, /hub or /following). The
-  // owner may also read a hosted Hub at another origin and path that serves the same engine markup. `hosted_hubs`
+  // hubbind.js honours a followed post's `data-blyg-*` binding only on the owner's hosted Hub pages (they serve the engine markup). `hosted_hubs`
   // (bfp:hosted-hubs) is a short list of EXACT Hub page addresses honoured in addition: https only, no credentials, no query or
   // fragment, an origin and a path (a trailing slash is not part of it). It is set only on this options page (extension storage,
   // which no web page can write), like the companion's address, because the extension is the one that decides what a page's

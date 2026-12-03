@@ -15,7 +15,6 @@ import { createRequire } from 'node:module';
 import * as F from '../following.mjs';
 import * as I from '../following-inbox.mjs';
 import { guardedGet } from '../netguard.mjs';
-import { followingPage } from '../following-view.mjs';
 import { makeWeb, makeDoc, idOf } from './following-fake.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -245,36 +244,6 @@ test('Mentions: seen state survives a refresh; Open marks a mention seen and ans
   r.done();
 });
 
-test('the Mentions page: grouped by your post, passage, details as escaped JSON, never-verified line, hostile fields escaped', async () => {
-  const r = rig();
-  await r.f.refresh();
-  const data = r.f.view({ view: 'mentions' });
-  const settings = r.cfg();
-  const html = followingPage({ data, settings, nonce: 'N0NCE' });
-  const body = html.replace(/<script nonce="N0NCE">[\s\S]*?<\/script>/, '[our script]');
-  assert.match(body, /<h2>On gardens<\/h2>/);
-  assert.match(body, /an invented passage about gardens/);
-  assert.match(body, /2 accepted, never verified/);
-  assert.match(body, /1 blocked/);
-  assert.match(body, /Plain mentions/);
-  assert.match(body, /class unknown/);
-  assert.match(body, /<details><summary[^>]*>details<\/summary><pre>/);
-  assert.ok(!/<script>alert|<img\b|<svg\b/i.test(body));
-  assert.ok(body.includes('&lt;script&gt;alert(1)&lt;/script&gt;') || body.includes('&lt;img'), 'hostile text is there as text');
-  assert.ok(!/[\u202a-\u202e\u2066-\u2069]/.test(html));
-  assert.ok(!/<[^>]*\son(error|load)\s*=/i.test(body));
-  for (const m of body.matchAll(/\s(?:href|src|action)="([^"]*)"/g)) assert.match(m[1], /^(\/(hub|pages)|#e-)/, m[1]);
-  { const sc = scriptsOf(html); assert.deepEqual([sc.inline, sc.nonced === sc.all], [1, true]); assert.ok(sc.sources.every(u => u === '/assets/anchor.js')); }
-  assert.ok(!html.includes(TOKEN));
-  // the Background page names the reasons
-  const bg = followingPage({ data: r.f.view({ view: 'background' }), settings, nonce: 'N0NCE' });
-  assert.match(bg, /linked from/);
-  assert.match(bg, /reposted by/);
-  r.done();
-});
-
-// ---- round 2 ----------------------------------------------------------------------------------
-
 test('the token file: visible ASCII only, no quote or backslash, 8 to 512 characters; too long is refused, not cut', () => {
   const r = rig();
   const put = text => fs.writeFileSync(r.tokenFile, text);
@@ -305,8 +274,7 @@ test('the token is scrubbed from the whole document before anything is read out 
   const r = rig({ answer: { status: 200, body: doc } });
   await r.f.refresh();
   assert.equal(r.f.inboxState(), 'ok');
-  const out = JSON.stringify([r.f.view({ view: 'mentions' }), r.f.view({ view: 'background' }), r.f.view()]) + fs.readFileSync(r.file, 'utf8')
-    + followingPage({ data: r.f.view({ view: 'mentions' }), settings: r.cfg(), nonce: 'N' });
+  const out = JSON.stringify([r.f.view({ view: 'mentions' }), r.f.view({ view: 'background' }), r.f.view()]) + fs.readFileSync(r.file, 'utf8');
   for (const piece of [TOKEN, TOKEN.slice(0, 8), TOKEN.slice(-8)]) assert.ok(!out.includes(piece), `no piece of the token (${piece})`);
   assert.ok(out.includes('[redacted]'));
   assert.deepEqual(I.scrubDeep({ a: [TOKEN, { [TOKEN]: 1 }] }, TOKEN), { a: ['[redacted]', { '[redacted]': 1 }] });
@@ -360,9 +328,6 @@ test('configured but fetching is off: the inbox says it is paused, not that none
   const r = rig({ mayFetch: () => on });
   const v = r.f.view({ view: 'mentions' });
   assert.equal(v.inbox.state, 'paused');
-  const html = followingPage({ data: v, settings: r.cfg(), nonce: 'N' });
-  assert.match(html, /paused: Blygger checks are off/);
-  assert.ok(!/no inbox is set/.test(html));
   await r.f.refresh();
   assert.equal(r.seen.length, 0, 'nothing was asked');
   on = true;
@@ -425,8 +390,6 @@ test('a token file that other users can read is warned about (never refused); on
   assert.equal(r.f.inboxState(), 'ok', 'and the inbox is asked all the same');
   const v = r.f.view({ view: 'mentions' });
   assert.match(v.inbox.token_warning, /chmod 600/);
-  const html = followingPage({ data: v, settings: r.cfg(), nonce: 'N' });
-  assert.match(html, /can be read by other users/);
   fs.chmodSync(r.tokenFile, 0o600);
   assert.equal(I.tokenFileWarning(r.tokenFile), '');
   assert.equal(r.f.view({ view: 'mentions' }).inbox.token_warning, '');

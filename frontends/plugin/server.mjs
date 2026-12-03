@@ -92,7 +92,6 @@ import * as followingMod from './following.mjs';
 import * as inboxMod from './following-inbox.mjs';
 import { holdPost, hubInfoOf, mayRead } from './hubread.mjs';
 import * as hubTheme from './hubtheme.mjs';
-import { followingPage } from './following-view.mjs';
 // a figure-editor batch already routed: its answer, so a retry writes nothing
 const fteRouted = new Map();
 import * as turnwatch from './turnwatch.mjs';
@@ -3764,17 +3763,9 @@ const FOLLOWING_SETTING_KEYS = [...Object.keys(followingMod.FOLLOWING_NUMBERS), 
 // the theme folder may not be inside the companion's own data folders
 const THEME_FORBIDDEN = [store.BASE_DIR, store.DIR];
 const themeNow = () => hubTheme.themeState(followingMod.followingSettingsOf(store.readConfig()).settings.hub_theme_dir, THEME_FORBIDDEN);
-// The Content-Security-Policy of a Hub page: nothing remote but https images; with a working theme, the companion's own
-// stylesheet and fonts too (exactly style-src 'self' and font-src 'self'), and still no remote style, font or script.
-const hubCsp = (nonce, theme, extra = []) => [
-  "default-src 'none'", `script-src 'nonce-${nonce}'`, `style-src 'nonce-${nonce}'${theme.state === 'ok' ? " 'self'" : ''}`,
-  ...(theme.state === 'ok' ? ["font-src 'self'"] : []), ...extra,
-].join('; ');
 const followingNeedsChecks = () => {
   if (!blygChecksOn()) throw new Error('Blygger checks are off on this companion (blyg_checks), so Following asks no site anything');
 };
-// A Following page is the owner's alone and is never framed or given anything but its own one script and style.
-const followingHeaders = (type, extra = {}) => ({ 'content-type': type, 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', ...extra });
 // "Read here": the post's own item document, sanitised, becomes the snapshot of the post's page record (hubread.mjs).
 async function readHere(data) {
   const key = String(data.key || '');
@@ -3799,7 +3790,6 @@ function handleFollowing(route, req, res) {
   if (!fromAllowed.includes(site)) { req.resume(); return fail(res, 403, 'refused: Following answers only this site\'s own pages'); }
   const q = new URLSearchParams(req.url.split('?')[1] || '');
   const settings = () => followingMod.followingSettingsOf(store.readConfig());
-  const locale = followingMod.localeOf(req.headers['accept-language']);
   // each entry carries the highlights already made on its page record, so the Feed can draw them
   const withThreads = v => {
     for (const e of v.entries || []) {
@@ -3814,19 +3804,7 @@ function handleFollowing(route, req, res) {
   const say = fn => async data => {
     try { return ok(res, await fn(data)); } catch (e) { return fail(res, 400, String((e && e.message) || 'failed').slice(0, 300)); }
   };
-  switch (route.path) {
-    case '/hub':
-    case '/following': {
-      const s = settings();
-      const nonce = crypto.randomBytes(16).toString('base64');
-      return res.writeHead(200, followingHeaders('text/html; charset=utf-8', {
-        'content-security-policy': hubCsp(nonce, themeNow(), ["img-src https:", "connect-src 'self'", "frame-ancestors 'none'", "base-uri 'none'", "form-action 'none'"]),
-        'x-frame-options': 'DENY', 'referrer-policy': 'no-referrer',
-      })).end(followingPage({ data: viewOf(), settings: s.settings, refused: s.refused, notice: q.get('notice') || '', nonce, locale, theme: themeNow() }));
-    }
-    case '/following/data': return ok(res, { ...viewOf(), settings: settings().settings });
-    default: break;
-  }
+  if (route.path === '/following/data') return ok(res, { ...viewOf(), settings: settings().settings });
   if (route.path === '/following/read-here') {
     return readBody(req, res, async data => {
       try {
@@ -3835,7 +3813,6 @@ function handleFollowing(route, req, res) {
         return ok(res, out);
       } catch (e) {
         const msg = String((e && e.message) || 'failed').slice(0, 300);
-        if (data._form) return res.writeHead(303, { location: `/hub?notice=${encodeURIComponent(msg)}`, 'cache-control': 'no-store' }).end();
         return fail(res, 400, msg);
       }
     });

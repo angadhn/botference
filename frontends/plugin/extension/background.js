@@ -1282,32 +1282,26 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       // carries the auto-open handshake with a content script. This just opens
       // a tab, and it will only ever open one at this companion, because a
       // content script asking the worker to open arbitrary urls is a hole.
-      // The companion addresses this extension is configured with, so a Hub page can be told from any other website (hubbind.js)
-      // …and the owner's hosted Hub pages, exact addresses set only on the options page (config.js hosted_hubs)
-      case 'companion-bases': { await configReady; return { ok: true, bases: [CONF.base], hubs: CFG.hostedHubsOf(CONF.hosted_hubs || []).value }; }
-      // The feed icon: where it goes is CFG.readerAction's to say (config.js): an external reader if one is set, the companion's Hub,
-      // or (nothing set, nothing chosen, nothing followed) a question the drawer asks first
+      // The owner's hosted Hub pages (hubbind.js), exact addresses set only on the options page (config.js hosted_hubs)
+      case 'hosted-hubs': { await configReady; return { ok: true, hubs: CFG.hostedHubsOf(CONF.hosted_hubs || []).value }; }
+      // The feed icon: where it goes is CFG.readerAction's to say (config.js): the saved reader address, or (none saved)
+      // a question the drawer asks first
       case 'open-reader': {
         await configReady;
-        let followed = null;
-        if (CFG.readerTarget(CONF).mode !== 'external') {
-          try { const h = await api('GET', '/health'); if (h.ok && h.data && Number.isInteger(h.data.hub_follows)) followed = h.data.hub_follows; } catch { /* not asked: open the Hub */ }
-        }
-        const action = CFG.readerAction(CONF, followed);
+        const action = CFG.readerAction(CONF);
         // the offer: the one thing that makes a reader choice acceptable from a tab (config.js createOffers)
         if (action === 'choose') { readerOffers.offer(tabId); return { ok: true, action, chooser: true }; }
-        const url = action === 'open-external' ? CFG.readerTarget(CONF).url : CFG.httpUrl(CONF.base, '/hub');
+        const url = CFG.readerTarget(CONF).url;
         const tab = await chrome.tabs.create({ url, active: true });
         return { ok: true, action, tabId: tab && tab.id };
       }
-      // The answer to that question. 'hub' uses the built-in Hub; 'external' saves an address, after validating it.
+      // The answer to that question: 'external' saves an address, after validating it.
       case 'reader-choice': {
         await configReady;
         // only for a chooser this worker offered to THIS tab, once: a page that clicks the drawer's buttons on its own has no offer
         if (!readerOffers.valid(tabId)) return { ok: false, error: 'No chooser is open. Use the feed icon, or the options page.' };
         let next;
-        if (msg.choice === 'hub') next = { reader_url: '', reader_onboarding: CFG.onboardingMove(CONF.reader_onboarding, 'choose-hub') };
-        else if (msg.choice === 'external') {
+        if (msg.choice === 'external') {
           const v = CFG.readerUrlOf(msg.url);
           if (!v.value) return { ok: false, error: 'That is not an address I can open: use https (http only for this computer).' };
           next = { reader_url: v.value, reader_onboarding: CFG.onboardingMove(CONF.reader_onboarding, 'choose-external') };

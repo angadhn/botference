@@ -118,8 +118,8 @@ exports quotes by reference.
 From a Discuss thread, one press publishes your words and the highlighted
 passage to your own site as a blyg post. A publish queue sends the posts one
 at a time. An agent can write a passage of your comment (`/tk`), and the
-passage stays in a box marked as an AI's text. The Hub (`/hub` on the
-companion) is a private feed of the blygs you follow. For drafts that you
+passage stays in a box marked as an AI's text. The Hub is a private feed of the blygs you follow, hosted on your own site;
+the drawer's feed icon opens it. For drafts that you
 write in Obsidian, `botference fill-gap` gives a blog's own scripts the same
 agent passages. `botference hub-link pair` links a Hub hosted on your blog to
 the companion, so a reply you write there on your phone is filed, filled and
@@ -695,7 +695,8 @@ thing you never have to run.
   at a time. Agent conversations and already-published threads are not swept
   into the bulk selection.
 
-- **Hub** (`/hub` on the companion): one console for your blygs. A feed of the
+- **Hub** (hosted on your site; the companion serves no reading page of its own):
+  one console for your blygs. A feed of the
   blygs you follow (import a blogroll), the responses to your own posts from your
   own inbox, and a Background for what should not interrupt reading. Read-only:
   nothing about your reading is sent to any blyg. See [docs/blygger.md](docs/blygger.md).

@@ -2453,8 +2453,6 @@ export function createFollowing({ file, store = fileStore(file), get = netGet, n
 // applied to each entry (a reader's list is the owner's, not a guest's), and the auth
 // test walks this table.
 export const ROUTES = Object.freeze([
-  { method: 'GET', path: '/hub', what: 'the page (the Hub: Feed, Mentions, Background, Archive, and the list of blygs followed)' },
-  { method: 'GET', path: '/following', what: 'the same page, under its older address' },
   { method: 'GET', path: '/following/data', what: 'the console as JSON' },
   { method: 'POST', path: '/following/open', what: 'open a post or mention (marks it, answers with the original address)' },
   { method: 'POST', path: '/following/read-here', what: 'keep the post\'s text as an annotatable page and open it (or load its newer version)' },

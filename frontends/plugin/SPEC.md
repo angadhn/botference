@@ -13360,7 +13360,6 @@ it; `server.mjs viewHead` applies it to the views.
 |---|---|
 | `/p/<key>`, `/pages`, `/quiz` (memorizer) | `default-src 'none'; script-src 'nonce-…'; style-src 'nonce-…'; img-src 'self' https: data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'` when the page has a form (else `'none'`) |
 | `/a/<key>` (article) | its own nonce policy (unchanged: `img-src https:`, nonced scripts and styles) |
-| `/hub`, `/following` (the Hub) | `hubCsp` (nonce; theme stylesheet) |
 | `/signout` | `default-src 'none'; script-src 'none'; style-src 'nonce-…'; img-src 'self'; connect-src 'none'; … form-action 'self'` |
 | sign-in gate, notice pages (hosted.mjs) | `default-src 'none'; script-src 'none'; style-src 'nonce-…'; img-src 'self'; … form-action 'self'` (gate) / `'none'` (notice) |
 | `/blyg-home/page` | `default-src 'none'; style-src 'nonce-…'; script-src 'none'; connect-src 'none'; form-action 'none'` (read only) |
@@ -13781,16 +13780,16 @@ Tests: `blyg-run` (add: version 2, same file, order, changelog, cancel, the plan
 
 ## Amendment (2026-11-24): batch 3 — a feed's posts, a hosted Hub, a lone link, an outside edit, publish up to here
 
-### The owner's hosted Hub is honoured like the companion's own (`hubbind.js`, `config.js hosted_hubs`)
+### The owner's hosted Hub is honoured (`hubbind.js`, `config.js hosted_hubs`)
 - `hosted_hubs` (`bfp:hosted-hubs`): at most `HOSTED_HUBS_MAX` (5) exact Hub page addresses, https only, no credentials, query or
   fragment, an origin and a non-empty path (a trailing slash is not part of it), read by `hostedHubsOf` (→ `{value, refused}`).
 - Set only on the extension's options page ("Your hosted Hub"), beside the companion's address, because the TRUST decision is the
   extension's: a page's markup is believed only where the extension's own storage (which no web page and no companion route can
   write) says so. The companion's CLI-only settings were not used: they configure what the companion does, and the companion never
   reads the page the binding comes from.
-- `isHubPage(url, bases, hostedHubs)`: the companion's own Hub (unchanged) OR an https page whose origin and path equal a listed one.
-  A different path on a listed origin, another origin, http, or another port is not honoured. The worker answers
-  `companion-bases` with `{bases, hubs}`; the content script asks on every https page (it answers from memory).
+- `isHubPage(url, hostedHubs)`: an https page whose origin and path equal a listed one. A different path on a listed origin, another
+  origin, http, or another port is not honoured. (Later: the companion's own `/hub` page is removed, so it is no longer a Hub page.) The
+  worker answers `hosted-hubs` with `{hubs}`; the content script asks on every https page (it answers from memory).
 - The hosted page (the blog's `netlify/blyg-hub/page.mjs`) keeps the engine's `data-blyg-page/origin/id/version` on each
   `.hub-entry-body` (its rules never touch them; pinned by the blog's `tests/blyg-hub/page.test.mjs`).
 - Tests: `hubbind.test.mjs` (listed page honoured; unlisted origin, other path, http, port refused; the list's parser),
@@ -13902,7 +13901,7 @@ the owner could never publish a new version of that post, or add to it, from her
 - **A page vouches only for its own blyg** (`pageUnder`): the manifest found from the page counts only when the page's URL is
   on that blyg's web origin AND under its path (https://host/alice/ does not vouch for https://host/mallory/). A quoted post's
   `data-blyg-origin` is honoured only on such a page. `source` (`BIND_SOURCES`: feed | hub) says where a claim came from: `hub`
-  (sent only for a binding hubbind.js honoured on the companion's own or a listed hosted Hub) needs no such page.
+  (sent only for a binding hubbind.js honoured on a listed hosted Hub) needs no such page.
 
 ## Amendment (2026-11-25): the publish queue
 
@@ -15066,3 +15065,14 @@ the previous append order. The chosen post/version, missing-thread, outside-edit
 size and click-visibility guards remain in force; cancel restores the old note.
 An explicit response marking can add this same page's URL to a previously untargeted
 post; changing an existing response target is still refused for additions.
+
+## Amendment (2026-12-03): the companion serves no reading page
+
+- Removed: `GET /hub`, `GET /following`, `following-view.mjs` (the page), its CSP (`hubCsp`) and the `/hub?notice=` redirect. Kept: the
+  following engine (`following.mjs`) and every `/following/...` POST/GET data route (owner only, same gate), `/hub/theme/` (the theme
+  styles the article view of a post read here), `/following/hold` and `/following/read-here` (the extension and the article page use them).
+- The feed icon (`config.js`): `READER_MODES` = unset | external (`readerTarget`); `ONBOARDING` = unasked | external, moved only by
+  `onboardingMove` (`choose-external`, `forget`); an old stored `hub` reads as `unasked`. `READER_ACTIONS` = choose | open-external
+  (`readerAction`): with no `reader_url` the icon asks for the address of the person's Hub or feed reader. A reader choice is still accepted
+  only for a chooser the background offered (`createOffers`) or on the options page. An empty options box clears the reader (`forget`).
+- Tests: `readerurl.test.mjs`, `hubbind.test.mjs`, `following-server.test.mjs` (no page: 404).

@@ -676,14 +676,6 @@ test('netguard is the only way out: following.mjs never calls fetch, http, https
   assert.ok(!/\b(XMLHttpRequest|WebSocket|undici|axios)\b/.test(code));
   assert.match(code, /from '\.\/netguard\.mjs'/, 'the default transport is netguard\'s');
   assert.match(code, /get = netGet/, 'and it is the default `get`');
-  // the other new files too
-  for (const f of ['following-view.mjs']) {
-    const p = path.join(HERE, '..', f);
-    if (!fs.existsSync(p)) continue;
-    const c = fs.readFileSync(p, 'utf8');
-    // (the page's own script, a constant that runs in the reader's browser against the companion, is the one place `fetch` appears)
-    assert.ok(!/\bfetch\s*\(|node:(http|https|net)/.test(c.replace(/const SCRIPT = `[\s\S]*?`;/, '')), `${f} makes no request`);
-  }
 });
 
 test('the default transport really is netguard.guardedGet', async () => {
@@ -694,13 +686,12 @@ test('the default transport really is netguard.guardedGet', async () => {
   assert.equal(typeof guard.guardedGet, 'function');
 });
 
-test('the extension reaches the Hub: a drawer button, the worker\'s open-reader (the Hub at /hub unless a reader is set), and an options link', () => {
+test('the extension reaches the person\'s reader: a drawer button, the worker\'s open-reader (the saved reader address, else a question), and an options link', () => {
   const ext = f => fs.readFileSync(path.join(HERE, '..', 'extension', f), 'utf8');
   assert.match(ext('drawer.js'), /data-act="following"/);
   assert.match(ext('drawer.js'), /'following': \(\) => cb\('onOpenFollowing'\)\(\)/);
   assert.match(ext('content.js'), /onOpenFollowing: async \(\) => \{ const r = await bg\(\{ t: 'open-reader' \}\);/);
-  assert.match(ext('background.js'), /CFG\.httpUrl\(CONF\.base, '\/hub'\)/);
-  assert.match(ext('config.js'), /httpUrl\(\(cfg && cfg\.base\) \|\| DEFAULT_BASE, '\/hub'\)/);
+  assert.ok(!/'\/hub'/.test(ext('background.js')) && !/'\/hub'/.test(ext('config.js')), 'the extension names no local /hub page');
   assert.match(ext('options.html'), /id="following-link"/);
   assert.match(ext('options.js'), /following-link/);
 });

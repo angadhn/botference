@@ -8671,7 +8671,6 @@ ${bubbleShellHtml()}`;
       'q-note-x': () => { D.questions.note = null; render(); },
       'quiz': () => cb('onOpenQuiz')(),
       'following': () => cb('onOpenFollowing')(),
-      'reader-hub': () => chooseReader('hub'),
       'reader-ext': () => chooseReader('external'),
       // ---- the Memorize tab -------------------------------------------
       'mem-scope': (btn) => { D.memory.scope = btn.dataset.scope || 'page'; loadMemory(); },
@@ -11909,17 +11908,13 @@ ${bubbleShellHtml()}`;
       if (popIs('export')) paintExportPick();
     }
     // ---- the feed icon's first use: which reader? (config.js readerAction says "choose") -------------------------------------
-    // Nothing is set, nothing was chosen, and the Hub follows no blyg: rather than open an empty page, ask. The built-in Hub, or an
-    // address the person already reads at (saved as reader_url after the background validates it). Either is changeable later on the
+    // No reader address is saved (the companion serves no reading page): ask for the address of the person's Hub or feed reader (saved as reader_url after the background validates it). Either is changeable later on the
     // options page. The answer goes through the page's callback (content.js onReaderChoice -> the background), which opens the tab.
     function paintReaderChooser(err) {
       if (!D.mounted || !D.el.readerpick) return;
       D.el.readerpick.innerHTML =
         `<div class="pop-head">Where do you read blygs?</div>` +
-        `<button class="xrow" type="button" data-act="reader-hub"><span class="xname">Use the built-in Hub</span>` +
-        `<span class="xwhy">on this companion; follow a blyg there to start</span></button>` +
-        `<div class="pop-head second">I already read blygs somewhere</div>` +
-        `<label class="reader-url"><span class="xwhy">Paste its address</span>` +
+        `<label class="reader-url"><span class="xwhy">Paste the address of your Hub or feed reader</span>` +
         `<input type="url" class="reader-input" placeholder="https://" spellcheck="false" autocomplete="off"></label>` +
         `<button class="xrow" type="button" data-act="reader-ext"><span class="xname">Use that reader</span>` +
         `<span class="xwhy">the feed icon will open it from now on</span></button>` +
