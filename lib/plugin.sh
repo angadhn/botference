@@ -511,6 +511,11 @@ plugin_tunnel_plist() {
   printf '    <key>HOME</key>\n    <string>%s</string>\n' "$(_plugin_xml_escape "$HOME")"
   printf '    <key>TUNNEL_ORIGIN_CERT</key>\n    <string>%s</string>\n' \
     "$(_plugin_xml_escape "${HOME}/.cloudflared/cert.pem")"
+  # Post-quantum key agreement only: without this cloudflared prefers the
+  # hybrid ML-KEM exchange but will still accept a classical curve. An
+  # environment variable rather than a flag, so its place among the arguments
+  # cannot matter. It also pins the tunnel to QUIC (no HTTP/2 fallback).
+  printf '    <key>TUNNEL_POST_QUANTUM</key>\n    <string>true</string>\n'
   printf '%s\n' '  </dict>'
   printf '%s\n' '  <key>RunAtLoad</key>'
   printf '%s\n' '  <true/>'

@@ -246,6 +246,10 @@ exit 0`);
       'a tunnel that exits cleanly (the edge hung up) must still come back');
     assert.match(r.out, /<key>RunAtLoad<\/key>\s*<true\/>/);
     assert.ok(r.out.includes('/log.txt'));
+    const env = JSON.parse(execFileSync('plutil',
+      ['-extract', 'EnvironmentVariables', 'json', '-o', '-', lint], { encoding: 'utf8' }));
+    assert.equal(env.TUNNEL_POST_QUANTUM, 'true',
+      'the tunnel refuses a classical key exchange instead of falling back to one');
   });
 
   test('a password is four words and a number, and is not a hex blob', () => {
