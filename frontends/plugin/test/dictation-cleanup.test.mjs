@@ -1,5 +1,5 @@
 import test from 'node:test';import assert from 'node:assert/strict';
-import {formatDictation,runCleanup,wantsEmailCleanup,cleanupFormat,MESSAGE_PROMPT,needsMessageCleanup} from '../../shared/dictation-cleanup.mjs';
+import {formatDictation,runCleanup,wantsEmailCleanup,cleanupFormat,MESSAGE_PROMPT,needsMessageCleanup,delistMessage} from '../../shared/dictation-cleanup.mjs';
 const longMessage={status:200,body:{ok:true,text:'Please keep every point in this longer message. '.repeat(8),engine:'whisper'}};
 const original={status:200,body:{ok:true,text:'Hello Alex thanks Sam',engine:'whisper'}};
 test('email apps request email formatting; unknown apps stay unchanged',async()=>{
@@ -24,8 +24,8 @@ test('phone email and messaging apps select the correct format',async()=>{
  for(const app of ['Mail','Gmail','Outlook','Spark','Proton Mail','Yahoo Mail','Fastmail','com.apple.mobilemail'])assert.equal(cleanupFormat({origin_app:app}),'email',app);
  for(const app of ['Messages','WhatsApp','WhatsApp Business','WA Business','net.whatsapp.WhatsAppSMB','Signal','Telegram','Messenger','Slack','Teams','Discord'])assert.equal(cleanupFormat({origin_app:app}),'message',app);
  let seen;const r=await formatDictation({origin_app:'WhatsApp'},longMessage,{run:async(text,opts)=>{seen=opts.format;return {text:'1. Meet at 5.\n2. Bring the report.',model:'codex-luna'};}});
- assert.equal(seen,'message');assert.equal(r.body.format,'message');assert.equal(r.body.cleanup,'codex-luna');assert.match(r.body.text,/2\. Bring/);
- assert.match(MESSAGE_PROMPT,/every distinct point/);assert.match(MESSAGE_PROMPT,/numbered list/);
+ assert.equal(seen,'message');assert.equal(r.body.format,'message');assert.equal(r.body.cleanup,'codex-luna');assert.equal(r.body.text,'Meet at 5.\n\nBring the report.\n\nCleanup: Codex GPT-6-Luna');
+ assert.match(MESSAGE_PROMPT,/every distinct point/);assert.match(MESSAGE_PROMPT,/blank line/);assert.match(MESSAGE_PROMPT,/Never use numbered or bulleted lists/);assert.doesNotMatch(MESSAGE_PROMPT,/concise numbered list/);
 });
 test('message cleanup failure preserves the complete transcript',async()=>{
  const r=await formatDictation({origin_app:'Signal'},longMessage,{run:async()=>{throw Error('offline');}});assert.equal(r.body.text,longMessage.body.text.trimEnd()+'\n\nCleanup: unavailable (original transcript)');assert.equal(r.body.cleanup,'unavailable');
@@ -68,4 +68,15 @@ test('cleanup footer comes from the successful runner, not model self-identifica
  }
  const r=await formatDictation({origin_app:'Outlook'},original,{run:async()=> 'Hello Alex.'});
  assert.equal(r.body.cleanup,'unknown');assert.match(r.body.text,/Cleanup: model not reported$/);
+});
+
+test('delistMessage turns list lines into paragraphs and leaves other text alone',()=>{
+ assert.equal(delistMessage('1. Meet at 5.\n2) Bring it.\n- Call Sam\n* Ask Al\n\u2022 Done'),'Meet at 5.\n\nBring it.\n\nCall Sam\n\nAsk Al\n\nDone');
+ assert.equal(delistMessage('Two things:\n1. A\n   more A\n2. B'),'Two things:\n\nA more A\n\nB');
+ for(const t of ['Plain one.\n\nPlain two.','It is -5 degrees\n2024 was good','No list here.','']) assert.equal(delistMessage(t),t);
+});
+test('a listing model reply for a message is delisted; email replies are untouched',async()=>{
+ const reply={text:'1. One\n2. Two',model:'haiku'};
+ const m=await formatDictation({origin_app:'Signal'},longMessage,{run:async()=>reply});assert.match(m.body.text,/^One\n\nTwo\n\nCleanup/);
+ const e=await formatDictation({origin_app:'Gmail'},original,{run:async()=>reply});assert.match(e.body.text,/^1\. One\n2\. Two/);
 });
