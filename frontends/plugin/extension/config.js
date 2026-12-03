@@ -356,9 +356,10 @@
   const PUB_UNDER_WAY = Object.freeze(['queued', 'filling', 'running', 'giving_up']);
   const PUB_CANCELLABLE = Object.freeze(['queued', 'filling', 'needs_look']);
   // the queue's own states (blyg-queue QUEUE_STATES), and the pauses the owner lifts with "Try the queue again"
-  const PUB_QUEUE_STATES = Object.freeze(['running', 'paused_for_run', 'paused_for_site', 'paused_for_error']);
+  const PUB_QUEUE_STATES = Object.freeze(['running', 'paused_for_run', 'paused_for_site', 'paused_for_error', 'waiting_for_site']);
   const PUB_OWNER_RESUMES = Object.freeze(['paused_for_site', 'paused_for_error']);
-  const pubPaused = q => !!q && PUB_QUEUE_STATES.indexOf(q.state) > 0;
+  // (waiting_for_site is not a pause: the queue goes on by itself when the site's other publish ends)
+  const pubPaused = q => !!q && PUB_QUEUE_STATES.indexOf(q.state) > 0 && q.state !== 'waiting_for_site';
   // why a post was set aside for the owner's look (blyg-queue NEEDS_LOOK_WHY)
   const PUB_LOOK_WHY = Object.freeze({
     'left-out': 'A comment that was in your post is no longer on this page, so it would be left out.',
@@ -382,6 +383,7 @@
     if (e.state === 'queued') {
       if (q && q.state === 'paused_for_run') return 'queued · waits until the post that went wrong is dealt with';
       if (pubPaused(q)) return 'queued · the queue is paused';
+      if (q && q.state === 'waiting_for_site') return 'queued · waiting for another publish on your site';
       return (e.presence === 'away' || !e.presence ? 'queued · ' : 'queued for your look · ') + (e.ahead > 0 ? e.ahead + ' ahead' : 'next');
     }
     return { filling: 'queued · waiting for the agent’s passage', needs_look: 'needs your look', running: 'publishing…', giving_up: 'did not go out: being taken back', published: 'published',

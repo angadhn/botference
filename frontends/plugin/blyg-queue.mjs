@@ -30,6 +30,8 @@
 //   paused_for_site   a start was refused for a reason about the site or this machine (a failed pre-flight, a broken setting): the
 //                     posts stay queued; the owner's "Try the queue again" (resume) or their next press resumes it
 //   paused_for_error  something unexpected went wrong in the queue itself: said to the owner, resumed the same way
+//   waiting_for_site  another publish holds the site's lock (a run from the site's own command, say): nothing starts; the queue looks
+//                     again every SITE_WAIT_MS and goes back to running by itself when the lock is gone (the owner presses nothing)
 //
 // WHAT GOES OUT. An entry keeps ONLY the thread(s) it was pressed for, as they were at the press (a later press of the same thread
 // replaces it and moves it to the back). When its turn comes it is given the page as it is THEN, with the pressed threads as pressed
@@ -40,7 +42,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { writeJson, readJsonState, warnUnreadable } from './fsjson.mjs';
-import { RUN_LIVE, RUN_FINISHED, FAILED_MODES, INTERRUPTED_MODES, publishedNothing, stepNamed, IllegalMove, EXTENTS, JOINS, settingChangedSay } from './blyg-run.mjs';
+import { SITE_REFUSALS, RUN_LIVE, RUN_FINISHED, FAILED_MODES, INTERRUPTED_MODES, publishedNothing, stepNamed, IllegalMove, EXTENTS, JOINS, settingChangedSay } from './blyg-run.mjs';
 import { eligibleThread, isStandAlonePage, isPublishedThread, includedMsgs, SCOPES, PROMPT_MODES, withoutQuoteMarks } from './blyg-note.mjs';
 
 export const ENTRY_STATES = Object.freeze(['queued', 'filling', 'needs_look', 'running', 'giving_up', 'published', 'failed', 'cancelled']);
@@ -62,9 +64,10 @@ export const OPEN_STATES = Object.freeze(['queued', 'filling', 'needs_look', 'ru
 /** …and while the owner can still cancel it (nothing of it has been written). */
 export const CANCELLABLE = Object.freeze(['queued', 'filling', 'needs_look']);
 export const PRESENCES = Object.freeze(['away', 'promised_look', 'asked_to_look']);
-export const QUEUE_STATES = Object.freeze(['running', 'paused_for_run', 'paused_for_site', 'paused_for_error']);
+export const QUEUE_STATES = Object.freeze(['running', 'paused_for_run', 'paused_for_site', 'paused_for_error', 'waiting_for_site']);
 export const QUEUE_MOVES = Object.freeze({
-  running: Object.freeze(['paused_for_run', 'paused_for_site', 'paused_for_error']),
+  running: Object.freeze(['paused_for_run', 'paused_for_site', 'paused_for_error', 'waiting_for_site']),
+  waiting_for_site: Object.freeze(['running', 'paused_for_error']),
   paused_for_run: Object.freeze(['running', 'paused_for_error']),
   paused_for_site: Object.freeze(['running', 'paused_for_error']),
   paused_for_error: Object.freeze(['running']),
@@ -97,6 +100,10 @@ export const FILL_FAILED_SAY = 'An agent’s passage in this post could not be w
 export const FILL_LATE_SAY = 'An agent’s passage in this post was still being written after five minutes, so it was not published. Press again once it is filled.';
 export const ENTRY_UNREADABLE_SAY = 'This queued post could not be read back after the companion restarted, so it was not published. Press it again.';
 export const ENTRY_BROKE_SAY = 'Something went wrong on the companion with this queued post, so it was not published. Press it again.';
+const LOCK_SAY = (SITE_REFUSALS.find(r => r.key === 'lock') || {}).say || 'Another publish is under way on your site.';
+export const SITE_BUSY_SAY = 'Another publish is under way on your site. Your posts are queued and will go out when it finishes.';
+/** How often a queue waiting for the site looks at the site's lock again. */
+export const SITE_WAIT_MS = 10000;
 export const QUEUE_BROKE_SAY = 'Something went wrong in your publish queue, so it stopped. Your queued posts are kept: press “Try the queue again”.';
 export const UNREADABLE_SAY = 'Your queued posts could not be read when the companion started, so they were not published. The file was kept as it was';
 /** Where an unreadable queue file was kept, one value (`unreadable.kept`):
@@ -193,6 +200,26 @@ export function createQueue(deps) {
 
   const open = () => rec.entries.filter(e => OPEN_STATES.includes(e.state));
   const runnerBusy = () => RUN_LIVE.includes(pub.book.mode);
+  // ANOTHER PUBLISH HOLDS THE SITE (deps.siteBusy(): the site's lock file is there, and the runner here is not the one holding it).
+  // holdForSite(): true while it does; a running queue moves to waiting_for_site, and siteWatch moves it back when the lock is gone.
+  const siteBusy = () => { try { return !!(deps.siteBusy && deps.siteBusy()); } catch { return false; } };
+  let siteTimer = null;
+  function siteWatch() {
+    if (siteTimer || rec.state !== 'waiting_for_site') return;
+    siteTimer = setInterval(() => {
+      if (rec.state !== 'waiting_for_site') { clearInterval(siteTimer); siteTimer = null; return; }
+      if (siteBusy()) return;
+      clearInterval(siteTimer); siteTimer = null;
+      moveQueue('running'); soon();
+    }, deps.siteWaitMs || SITE_WAIT_MS);
+  }
+  function holdForSite() {
+    if (rec.state === 'waiting_for_site') return true;
+    if (rec.state !== 'running' || runnerBusy() || !siteBusy()) return false;
+    moveQueue('waiting_for_site', { say: SITE_BUSY_SAY });
+    siteWatch();
+    return true;
+  }
   const sameThread = (e, url, threadId) => e.page_url === url && e.thread_id === threadId;
   // the order the runner takes them in: one the owner asked to look at first, then the rest; each by press (a replaced press is pressed
   // again, so it goes to the back)
@@ -272,6 +299,8 @@ export function createQueue(deps) {
     if (e.state !== 'running') return r;
     // a refusal about the SITE or this machine (a failed pre-flight, a broken setting): the post goes back to its place and the queue
     // pauses with that sentence until the owner tries again; only a refusal about the post itself fails it
+    // (the site's lock refusal — another publish took the site between the look at its lock and this start — waits, as holdForSite does)
+    if (r.about === 'site' && (siteBusy() || String(r.error || '').includes(LOCK_SAY))) { moveEntry(e, 'queued'); if (rec.state === 'running') { moveQueue('waiting_for_site', { say: SITE_BUSY_SAY }); siteWatch(); } return r; }
     if (r.about === 'site') { moveEntry(e, 'queued'); pauseFor('paused_for_site', { say: String(r.error || '') }); return r; }
     // (a forced look found before anything was written: set aside; a post the owner asked to look at that met the outside question
     // is set aside again, and the owner answers it in the dialog when they open it)
@@ -310,7 +339,7 @@ export function createQueue(deps) {
   }
   async function pumpOnce() {
     for (let guard = 0; guard < 1000; guard++) {
-      if (rec.state !== 'running' || runnerBusy()) return;
+      if (rec.state !== 'running' || runnerBusy() || holdForSite()) return;
       const e = next();
       if (!e) return;
       try { await turn(e); } catch (err) {
@@ -442,7 +471,7 @@ export function createQueue(deps) {
     const behind = rec.entries.some(x => x.page_url === page.url && x.thread_id !== threadId && ['needs_look', 'filling', 'giving_up'].includes(x.state));
     // THE RUNNER IS FREE AND NOTHING WAITS: run it at once, as before the queue (the dialog shows what it does, the look included)
     // (a look the owner asked for runs at once whenever the runner is free: they are at the dialog now)
-    if (!away && !runnerBusy() && rec.state === 'running' && (look || (!waiting && !behind))) {
+    if (!away && !runnerBusy() && !holdForSite() && rec.state === 'running' && (look || (!waiting && !behind))) {
       const r = await pub.start({ page, threadId, scope, shown, join, post, postVersion, outside, extent, upto, presence: look ? 'asked_to_look' : 'here', prompts });
       if (!r.ok) return r;
       // (a post of this thread set aside for a look is the one now run; anything else of this thread still waiting is replaced by it)
@@ -524,5 +553,6 @@ export function createQueue(deps) {
   fillWatch();
   soon();
 
-  return { press, cancel, resume, view, onMove, pump, moveEntry, moveQueue, get record() { return rec; }, stop() { if (fillTimer) clearInterval(fillTimer); fillTimer = null; } };
+  siteWatch();   // a queue that was waiting for the site when the companion stopped looks again
+  return { press, cancel, resume, view, onMove, pump, moveEntry, moveQueue, get record() { return rec; }, stop() { if (fillTimer) clearInterval(fillTimer); fillTimer = null; if (siteTimer) clearInterval(siteTimer); siteTimer = null; } };
 }

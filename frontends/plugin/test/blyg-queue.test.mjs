@@ -46,7 +46,7 @@ test('the tables: every entry and queue move is listed or refused, and the one f
     assert.throws(() => b.q.moveEntry(e, 'queued'), R.IllegalMove);
     assert.throws(() => b.q.moveEntry(e, 'nonsense'), /no such state/);
     assert.throws(() => b.q.moveQueue('running'), R.IllegalMove, 'running → running is no move');
-    assert.deepEqual(Q.QUEUE_STATES, ['running', 'paused_for_run', 'paused_for_site', 'paused_for_error']);
+    assert.deepEqual(Q.QUEUE_STATES, ['running', 'paused_for_run', 'paused_for_site', 'paused_for_error', 'waiting_for_site']);
     assert.deepEqual(Q.PRESENCES, ['away', 'promised_look', 'asked_to_look']);
     assert.deepEqual(R.PRESENCES, ['here', 'away', 'asked_to_look'], 'the runner takes one presence, never two flags');
     b.q.stop();

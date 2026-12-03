@@ -280,6 +280,8 @@ blygQueue = createQueue({
   publisher: blygPublish,
   readPage: url => store.readPage(url),
   confirmNow: () => { const v = validateHome(store.readConfig().blyg_home); return v.ok ? v.settings.confirm : ''; },
+  // another publish holds the site: its publisher's lock file is in the work tree's .git (blyg-publish's one-run-at-a-time lock)
+  siteBusy: () => { const v = validateHome(store.readConfig().blyg_home); return v.ok && !!v.settings.top && fs.existsSync(path.join(v.settings.top, '.git', 'blyg-publish.lock')); },
   broadcast: ev => broadcast(ev),
 });
 // --- the review's decision log, kept in step ------------------------------

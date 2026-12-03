@@ -11165,13 +11165,15 @@ ${bubbleShellHtml()}`;
       const rows = (Q.entries || []).filter(e => CFG.PUB_UNDER_WAY.indexOf(e.state) !== -1 || e.state === 'needs_look'
         || ((e.state === 'published' || e.state === 'failed') && now - Date.parse(e.at || 0) < PUB_LIST_RECENT_MS));
       const resumable = CFG.PUB_OWNER_RESUMES.indexOf(Q.state) !== -1;
+      const siteWait = Q.state === 'waiting_for_site';
       if (!rows.length && !resumable && !Q.unreadable) return '';
       const here = D.page && D.page.url;
       // a pause the owner lifts: what is wrong, and the one button; a queue file that could not be read: said, with where it was kept
       const pausedHtml = resumable ? `<p class="pubqpaused">${esc((Q.paused && Q.paused.say) || 'Your publish queue stopped.')} Your queued posts are kept.`
         + ` <button class="rebtn pubqresume" data-act="pub-queue-resume" type="button">Try the queue again</button></p>` : '';
+      const waitHtml = siteWait ? `<p class="pubqwait">${esc((Q.paused && Q.paused.say) || 'Waiting for another publish on your site.')}</p>` : '';
       const unreadableHtml = Q.unreadable ? `<p class="pubqpaused">${esc(Q.unreadable.say)}</p>` : '';
-      return `<div class="pubqueue" role="region" aria-label="Publishing"><div class="pubqhead">Publishing${CFG.pubPaused(Q) ? ' · paused' : ''}</div>${pausedHtml}${unreadableHtml}`
+      return `<div class="pubqueue" role="region" aria-label="Publishing"><div class="pubqhead">Publishing${CFG.pubPaused(Q) ? ' · paused' : ''}</div>${siteWait ? ' · waiting for your site' : ''}${pausedHtml}${waitHtml}${unreadableHtml}`
         + rows.map(e => `<div class="pubqrow" data-state="${esc(e.state)}"><span class="pubqlabel">${esc(e.label || 'a comment')}${e.page_url !== here && e.page_title ? ` <span class="pubqpage">· ${esc(e.page_title)}</span>` : ''}</span>`
           + `<span class="pubqstate">${esc(CFG.pubEntryLine(e, D.pub.queue))}</span>`
           + (CFG.PUB_CANCELLABLE.indexOf(e.state) !== -1 ? `<button class="rebtn pubqcancel" data-act="pub-queue-cancel" data-entry="${esc(e.id)}" type="button" aria-label="cancel this post">Cancel</button>` : '')
