@@ -59,6 +59,13 @@ I agree, and the smoothness is the point.
   assert.equal(r.permalink, `/b/${BID}`);
 });
 
+test('a passage the extension kept with straight punctuation is quoted as the post spells it (the stamp\'s exact words)', () => {
+  const page = blygPage([thread('t1', "I'm intrigued - really", 'Words.', { blyg: stamp({ passage: { match: true, exact: 'I’m intrigued — really' } }) })]);
+  const r = make(page, page.threads);
+  assert.ok(r.ok, r.error);
+  assert.match(r.text, /!\[\[0123456789abcdefghjkmnpqrs \| A made-up post\]\]\n> I’m intrigued — really\n/);
+});
+
 // A Blygger id is 26 characters of [0-9a-hjkmnp-tv-z] with the first 0-7, so a page can name one that YAML 1.1 (Ruby's Psych, the
 // site's reader) takes for a number: 0x + hex, 0b + binary, 0 + octal digits. The note writes it quoted, so the site reads the string.
 test('blyg_stub_of.id is a quoted string, so an id a YAML 1.1 reader would take for a number (0x…, 0b…, octal) stays the id', () => {

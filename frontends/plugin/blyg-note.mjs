@@ -25,7 +25,7 @@
 // plain web quote whose last paragraph is the bare URL.
 import crypto from 'node:crypto';
 import { createRequire } from 'node:module';
-import { isWebUrl } from './blyg.mjs';
+import { isWebUrl, passageWords } from './blyg.mjs';
 import { isBotAuthor, hasMention } from './chat.mjs';
 import { stripMore } from './more.mjs';
 import { withRuns } from './export.mjs';
@@ -1038,7 +1038,7 @@ export function renderShortNote({ page, threads, home, now, slug, id = '', earli
       if (hasTkMark(quote)) blocked.push(PASSAGE_TK_SAY);
       const st = t.blyg;
       if (item && st && st.id === item.id && byReference(st, { current: null })) {
-        quoteBlockText = `![[${item.id}${label ? ` | ${label}` : ''}]]\n${quoteBlock(quote, opts)}`;
+        quoteBlockText = `![[${item.id}${label ? ` | ${label}` : ''}]]\n${quoteBlock(clean(passageWords(st, quote)), opts)}`;
         sources.push(item.page);
       } else {
         const from = item ? item.page : webPage;

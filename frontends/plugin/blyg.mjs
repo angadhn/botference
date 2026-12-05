@@ -481,10 +481,29 @@ const NEAREST_MIN_CHARS = 20;
  * real words and loses the rest. Bounded: at most NEAREST_WORDS_MAX words are
  * tried, so a long selection costs a few thousand substring tests at most.
  */
+// The extension keeps every highlight with its typographic punctuation FOLDED to plain (extension/anchor.js FOLD: curly quotes and
+// apostrophes to straight, dashes to '-'), so it can find the passage again on a page that spells it either way. A post's own text
+// usually has the curly forms. The check folds both sides the same way, one character to one character (so an index in the folded
+// text is the same index in the post's), and a passage that matches only once folded is a match whose `exact` is the passage as
+// the POST spells it: the words a quote by reference must carry, since a site's importer looks for them character for character.
+const PASSAGE_FOLD = Object.freeze({
+  '\u2018': "'", '\u2019': "'", '\u201A': "'", '\u2039': "'", '\u203A': "'",
+  '\u201C': '"', '\u201D': '"', '\u201E': '"', '\u00AB': '"', '\u00BB': '"',
+  '\u2013': '-', '\u2014': '-', '\u2212': '-', '\u2011': '-', '\u2010': '-'
+});
+const foldPassage = s => String(s).replace(/[\u2018\u2019\u201A\u2039\u203A\u201C\u201D\u201E\u00AB\u00BB\u2013\u2014\u2212\u2011\u2010]/g, c => PASSAGE_FOLD[c]);
+/** The words a quote of this highlight must carry: the post's own spelling when the check found it (`exact`), else the highlight's. */
+export const passageWords = (stamp, quote) => (stamp && stamp.passage && stamp.passage.match === true && typeof stamp.passage.exact === 'string' && stamp.passage.exact
+  ? stamp.passage.exact : String(quote || ''));
+
 export function checkPassage(quote, text) {
-  const passage = passageOf(quote);
-  const hay = String(text || '');
-  if (passage && hay.includes(passage)) return { match: true };
+  const raw = passageOf(quote);
+  const hayRaw = String(text || '');
+  if (raw && hayRaw.includes(raw)) return { match: true };
+  const passage = foldPassage(raw);
+  const hay = foldPassage(hayRaw);
+  const at = passage ? hay.indexOf(passage) : -1;
+  if (at >= 0) return { match: true, exact: hayRaw.slice(at, at + passage.length) };
   // tokens keep the separator that followed them, so a run that crosses a
   // paragraph break is tried with the line break the text has there
   const toks = [...passage.matchAll(/(\S+)(\s*)/g)].slice(0, NEAREST_WORDS_MAX).map(m => [m[1], m[2]]);
@@ -775,7 +794,16 @@ export function applyAnswer(page, result, at = new Date()) {
   let changed = move === 'moved';
   const fill = (r, quote) => {
     const from = stampStatus(r);
-    if (from === 'blyg') return;
+    // a passage the check refused before it folded punctuation (checkPassage) is checked again against the same version: the
+    // verdict is re-read, the stamp itself never moves
+    if (from === 'blyg') {
+      const p = r.blyg.passage, i = result.status === 'blyg' && result.item;
+      if (quote && p && p.match === false && i && i.id === r.blyg.id && i.version === r.blyg.version && result.source !== 'from-list') {
+        const again = checkPassage(quote, result.text || textContent(result.html));
+        if (again.match) { r.blyg.passage = again; changed = true; }
+      }
+      return;
+    }
     if (from === 'none' && !first) return;
     const asOf = from === 'checking' ? 'record' : 'check';
     if (restamp(r, stampFor(result, { asOf, quote }))) changed = true;

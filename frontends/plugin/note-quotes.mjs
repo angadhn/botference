@@ -21,7 +21,7 @@
 // can be deleted by anyone who does not want them.
 import { createRequire } from 'node:module';
 import { whereParts } from './store.mjs';
-import { checkPassage, isWebUrl } from './blyg.mjs';
+import { checkPassage, isWebUrl, passageWords } from './blyg.mjs';
 
 // ---- the choices, named -------------------------------------------------------
 // How a passage from an ordinary (non-Blygger) page is written. One setting,
@@ -407,9 +407,13 @@ export function byReference(stamp, { current = null } = {}) {
  * { id, version, text } from the export's own check, or null; `quote` is
  * the highlight's words (a stamp does not hold them).
  */
+/** The passage a quote by reference writes: the CURRENT version's spelling when that was checked, else the stamp's (blyg.mjs passageWords). */
+export const quoteWords = (stamp, current, quote) => (current && current.match === true && current.exact ? current.exact : passageWords(stamp, quote));
+
 export function currentFor(stamp, post, quote) {
   if (!post || !stamp || stamp.status !== 'blyg' || stamp.id !== post.id || stamp.version === post.version) return null;
-  return { version: post.version, match: checkPassage(quote, post.text).match };
+  const c = checkPassage(quote, post.text);
+  return { version: post.version, match: c.match, ...(c.exact ? { exact: c.exact } : {}) };
 }
 
 /**
@@ -423,7 +427,7 @@ export function highlightParts(t, { style, url, label, post = null }) {
   const st = t && t.blyg;
   const current = currentFor(st, post, String((t && t.quote) || ''));
   if (byReference(st, { current })) {
-    const parts = [blygQuote(st, label, t.quote)];
+    const parts = [blygQuote(st, label, quoteWords(st, current, t.quote))];
     if (struck(t)) parts.push('*suggested deletion*');
     return { parts: [...parts, ...quoteNotes(st, { current })], source: st.page };
   }

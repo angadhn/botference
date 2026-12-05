@@ -28,7 +28,7 @@ import { isBotAuthor } from './chat.mjs';
 import { renderNote, keptMsgs, exportMode, withRuns } from './export.mjs';
 import { stripMore } from './more.mjs';
 import { renderGaps, gapExportOf, studioOutput, ownerTyped } from './tkgaps.mjs';
-import { byReference, currentFor, quoteNotes, blygQuote, wholePost, labelOf, responseOf, canRespond, readVersion,
+import { byReference, currentFor, quoteNotes, blygQuote, quoteWords, wholePost, labelOf, responseOf, canRespond, readVersion,
   commentOrderOf, splitOpening, tkSafe, attribution } from './note-quotes.mjs';
 import { createRequire } from 'node:module';
 // the target names live in extension/config.js, shared with the drawer
@@ -165,7 +165,7 @@ export function renderStudioPaste(page, cfg, mode = 'all', opts = {}) {
     if (byReference(st, { current })) {
       // (a `$` in a passage would pair with another into a formula, whose text
       // is not the passage; Studio's own reference says to write \$)
-      const passage = blygQuote(st, label, t.quote).split('\n').map((l, i) => (i ? l.replace(/\$/g, '\\$') : l)).join('\n');
+      const passage = blygQuote(st, label, quoteWords(st, current, t.quote)).split('\n').map((l, i) => (i ? l.replace(/\$/g, '\\$') : l)).join('\n');
       quote = [passage, ...(t.mark === 'strike' ? ['*suggested deletion*'] : [])];
       referenced++;
       checked.set(`${st.id} v${st.version}`, { version: st.version, page: st.page });

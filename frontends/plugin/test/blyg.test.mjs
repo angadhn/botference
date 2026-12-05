@@ -356,6 +356,19 @@ const detectOn = async (page, routes, hints, opts = {}) => {
   eq('references: an unknown name is left as written', d('&bogus; &copy'), '&bogus; &copy');
   const curly = B.textContent('<p>It&#8217;s the Liveness&#x2014;Stupid</p>');
   eq('a highlight on a post written with numeric references passes', B.checkPassage('It’s the Liveness—Stupid', curly), { match: true });
+  // the extension keeps a highlight with its punctuation folded (anchor.js FOLD): it still passes, and says the post's own spelling
+  eq('a highlight kept with straight punctuation passes, with the post\'s spelling', B.checkPassage("It's the Liveness-Stupid", curly),
+    { match: true, exact: 'It’s the Liveness—Stupid' });
+  eq('folding is only punctuation: other words still fail', B.checkPassage("It's the Deadness-Stupid", curly).match, false);
+  eq('passageWords: the post\'s spelling when the check found it', B.passageWords({ passage: { match: true, exact: 'I’m' } }, "I'm"), 'I’m');
+  eq('passageWords: the highlight\'s own words otherwise', B.passageWords({ passage: { match: true } }, "I'm"), "I'm");
+  {
+    const item = { origin: 'https://b.example.test/', id: '0123456789abcdefghjkmnpqrs', version: 1, page: 'https://b.example.test/t/x/' };
+    const page = { url: item.page, blyg: { status: 'blyg', item }, threads: [{ id: 't', quote: "I'm here",
+      blyg: { status: 'blyg', origin: item.origin, id: item.id, version: 1, page: item.page, as_of: 'record', passage: { match: false, nearest: '' } } }] };
+    B.applyAnswer(page, { status: 'blyg', item, text: 'Yes. I’m here.' });
+    eq('a stamp refused before folding is checked again on the next answer', page.threads[0].blyg.passage, { match: true, exact: 'I’m here' });
+  }
   const vr = B.textContent(JSON.parse(fx('venkat-item.json')).content_html);
   eq('text content of a real post starts with its heading line', vr.split('\n')[0], 'It’s the Liveness, Stupid');
   const S1 = 'The ChatGPT moment was ultimately a smooth extrapolation of existing trends.';
