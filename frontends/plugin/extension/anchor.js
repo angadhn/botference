@@ -1029,6 +1029,29 @@
     }
   }
 
+  // ---- notes shown on a hosted Hub's posts (hubnotes.js, 2026-12-05) -------
+  // A Discuss note kept on a followed post's own page, shown inside that post's text on the owner's Hub. Its own element and class (not
+  // `bfp-hl`), so the Hub page's own highlight reconciliation (which sweeps every `bfp-hl` not in this page's record) never touches it.
+  const HUBNOTE_CLASS = 'bfp-hubnote';
+  function paintHubNote(index, start, end, id) {
+    return wrapOffsets(index, start, end, doc => {
+      const el = doc.createElement('mark');
+      el.className = HUBNOTE_CLASS;
+      el.setAttribute('data-bfp-hubnote', String(id));
+      el.style.cssText = 'background:' + HL_BG + ';color:inherit;border-radius:2px';
+      return el;
+    });
+  }
+  function unpaintHubNotes(rootEl) {
+    for (const mark of Array.prototype.slice.call(rootEl.querySelectorAll('mark.' + HUBNOTE_CLASS))) {
+      const parent = mark.parentNode;
+      if (!parent) continue;
+      while (mark.firstChild) parent.insertBefore(mark.firstChild, mark);
+      parent.removeChild(mark);
+      parent.normalize();
+    }
+  }
+
   function setFocus(id, on) {
     for (const mark of marksFor(id)) {
       mark.classList.toggle(FOCUS_CLASS, !!on);
@@ -1485,6 +1508,7 @@
     buildTextIndex, offsetsFromRange, sectionOf,
     paintOffsets, unpaint, setFocus, scrollTo, rekey, marksFor, paintedIds,
     paintQuiet, unpaintQuiet, QUIET_CLASS,
+    paintHubNote, unpaintHubNotes, HUBNOTE_CLASS,
     marksAtPoint,
     markResolved, markAddressed, markStruck,
     paintWas, unpaintWas, wasFor, wasIds, markInserted,

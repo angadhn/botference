@@ -15076,3 +15076,13 @@ post; changing an existing response target is still refused for additions.
   (`readerAction`): with no `reader_url` the icon asks for the address of the person's Hub or feed reader. A reader choice is still accepted
   only for a chooser the background offered (`createOffers`) or on the options page. An empty options box clears the reader (`forget`).
 - Tests: `readerurl.test.mjs`, `hubbind.test.mjs`, `following-server.test.mjs` (no page: 404).
+
+## Amendment (2026-12-05): the owner's notes show on the posts of their hosted Hub (`extension/hubnotes.js`)
+On a hosted Hub page listed in the extension's options (hubbind.js `isHubPage`, nowhere else), each followed post whose text carries the
+page binding (`data-blyg-page`) is read once from the local companion: `GET /page?url=<the post's page address>`, the same read-only route
+the drawer uses for the current tab (no new route; the hosted Hub's server and `hub-link.mjs` are untouched and still cannot read pages or
+threads). The owner's existing notes on that page record are shown in the post: each quote found in that post's text (an index built
+from the post's element, `Anchor.buildTextIndex(holder)`) is highlighted with its own mark (`bfp-hubnote`, never `bfp-hl`, so the Hub page's
+own highlight reconciliation leaves it alone), and the notes are listed under the post with a link that opens the post's own page.
+Read-only; replying stays on the post's page. Per-post state is one named enum `POST_STATES` = none | loading | shown | failed in
+one field, moved only by `moveTo`, which refuses an illegal move. Tests: `hubnotes.test.mjs`.

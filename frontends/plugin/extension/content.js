@@ -685,10 +685,31 @@
   const HubBind = (typeof BFPHubBind !== 'undefined') ? BFPHubBind : null;
   const FeedBind = (typeof BFPFeedBind !== 'undefined') ? BFPFeedBind : null;
   let HOSTED_HUBS = [];
+  // The owner's existing notes on each followed post (hubnotes.js): the post's page record is read from the companion by its address
+  // (GET /page, read-only, the route the drawer uses) and shown inside the post. A page never visited has no record: nothing shown.
+  function startHubNotes() {
+    const HN = (typeof BFPHubNotes !== 'undefined') ? BFPHubNotes : null;
+    if (!HN || typeof Anchor === 'undefined') return;
+    const notes = HN.create({
+      doc: document, anchor: Anchor, bind: HubBind, hubs: HOSTED_HUBS, href: location.href,
+      fetchPage: async pageUrl => {
+        const r = await bg({ t: 'api', method: 'GET', path: '/page?url=' + encodeURIComponent(pageUrl) });
+        if (!r || !r.ok) throw new Error('no answer');
+        return (r.data && r.data.page !== undefined) ? r.data.page : r.data;
+      },
+    });
+    notes.scan();
+    let timer = null;
+    new MutationObserver(() => { clearTimeout(timer); timer = setTimeout(() => notes.scan(), 400); })
+      .observe(document.body, { childList: true, subtree: true });
+  }
   if (HubBind && location.protocol === 'https:') {
     bg({ t: 'hosted-hubs' }).then(r => {
       HOSTED_HUBS = (r && r.hubs) || [];
-      if (HubBind.isHubPage(location.href, HOSTED_HUBS)) document.documentElement.setAttribute('data-bfp-extension', '1');
+      if (HubBind.isHubPage(location.href, HOSTED_HUBS)) {
+        document.documentElement.setAttribute('data-bfp-extension', '1');
+        startHubNotes();
+      }
     }).catch(() => { /* not asked: not honoured */ });
   }
   const api = (method, path, body) => bg({ t: 'api', method, path, body }).then(r => {

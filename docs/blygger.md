@@ -681,6 +681,10 @@ sign-in), and the Hub views below are described as the hosted Hub shows them:
 - **Background**: what should not interrupt reading.
 - **Archive**: the posts you ticked as read (see "The Archive and the unread target" below).
 
+With the Discuss extension in your desktop browser, a post in the Feed also shows your existing Discuss notes on it: the quoted
+passages are highlighted in its text and the notes are listed under it, with a link to open the post's own page. This is read-only,
+comes from the companion on your machine through the extension, and needs the Hub listed under hosted Hubs in the extension's options.
+
 Below them is **Following**, the list of blygs you follow, where you add one,
 import a blogroll and change the settings. The Hub is the reading half of a
 Blygger client; nothing here publishes, mentions or writes anything.
