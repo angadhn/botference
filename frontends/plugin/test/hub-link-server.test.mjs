@@ -84,7 +84,7 @@ function send(base, route, body, { key = keyNow(), headers = {}, method = 'POST'
 }
 const postOf = (id, page = `${ORIGIN}${PAGES[id]}`) => ({ page, origin: ORIGIN, id, version: 1 });
 // (the JSON routes; speech has its own walk in hub-link-speech.test.mjs, and is on only where its tools are)
-const JSON_ROUTES = Object.keys(L.HUB_LINK_ROUTES).filter(r => !['transcribe', 'transcript', 'image'].includes(r));
+const JSON_ROUTES = Object.keys(L.HUB_LINK_ROUTES).filter(r => !['transcribe', 'transcribe-claude', 'transcript', 'image'].includes(r));
 const reply = (base, rid, extra = {}) => send(base, 'reply', { rid, post: postOf(A), quote: SAYS[A], comment: 'My reply from the phone.', intent: 'draft', ...extra });
 const status = async (base, rid) => (await send(base, 'status', { rids: [rid] })).json.replies[0];
 // (GET /page answers the record itself, as the owner on this machine; an address with no record has no `url`)

@@ -1,5 +1,9 @@
 # CHANGELOG
 
+## 2026-12-06
+
+- **Paste a link into your Hub's Reading list.** Paste any article's address in the Hub and your computer fetches it (through the same guarded fetch as everything else: public web addresses only, a size and time limit, never your own computer or network), takes the article out with Defuddle (the extractor Obsidian Web Clipper uses), writes it into your clippings folder as a Web Clipper file and adds it to a collection (`"paste_collection"` in the `clippings` setting; default `Pasted`). It is then an ordinary clipping: highlight it, reply to it, mark it Read or Unread. A link you already clipped is returned, not duplicated. It says in plain words when it cannot (not an article, a paywall, too big, unreachable). *New dependency:* run `npm install` in `frontends/plugin` once (Defuddle); without it everything else works as before and pasting says so. See SPEC "Paste a link".
+
 ## 2026-11-27
 
 - **Publish as blyg: a first line `# Title` is the post's title.** When your post's first message starts with a line of one `#`, a space and a title, that line is the post's title (the note's `title:`, the heading on your site, the file name) and leaves the text; the rest is unchanged. It works in the drawer and in the Hub's reply and compose boxes. Not a title: `##`, `#tag`, a `#` line that is not first (a `/quote` or `/tk` line before it counts), or a post that is only that line. At most 120 characters: a longer line is cut at a word for the title and kept whole in the text. A later message starting `# …` does not retitle a post; editing the first message does. Without such a line, notes are exactly as before. See SPEC.md, "THE TITLE LINE".

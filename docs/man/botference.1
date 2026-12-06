@@ -450,6 +450,8 @@ reads the \fBclippings\fR setting in the companion's config.json (a folder of cl
 and says every problem and every listed file it cannot read;
 .B list
 shows each collection as the Hub sees it (id, date, words, title, source address). Only the listed files can be read by the hub link.
+.PP
+\fBPaste a link.\fR The Hub's \(lqPaste a link\(rq box sends one web address; the companion fetches it through the guarded fetch (public web addresses only, size and time limits), extracts the article with Defuddle, writes an Obsidian Web Clipper file into the clippings folder and adds it to the collection named by \fBpaste_collection\fR in the \fBclippings\fR setting (default \fBPasted\fR). Run \fBnpm install\fR once in \fBfrontends/plugin\fR for Defuddle. See SPEC.md, \(lqPaste a link\(rq.
 .SH SEE (AGENT EYES)
 .B botference see
 renders a page in headless Chrome (the system browser \- no Playwright,

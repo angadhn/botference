@@ -1,0 +1,8 @@
+{
+  "name": "botference-plugin",
+  "private": true,
+  "description": "The companion's one third-party dependency: Defuddle (MIT, by kepano), the article extractor Obsidian Web Clipper uses, for the Hub's \"Paste a link\" (clip.mjs). Everything else here has no dependencies. Run `npm install` in this folder once; without it the clip route says so and nothing else changes.",
+  "dependencies": {
+    "defuddle": "0.19.13"
+  }
+}

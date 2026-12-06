@@ -84,7 +84,7 @@ link save drafts only; you then publish from the computer.
 
 The key lets its holder file replies and new posts, spend agent calls within
 hourly limits, publish up to ten posts a day under your name, read back the
-replies it filed itself, and read the clippings you allow-listed. It cannot
+replies it filed itself, and read the clippings you allow-listed, and have your computer fetch a public web page and save it as a clipping ("Paste a link", at most 30 an hour). It cannot
 read your other notes, pages or settings. `botference hub-link rotate` ends
 it. The full list is in [SPEC.md](../frontends/plugin/SPEC.md), "The hub
 link".
@@ -95,7 +95,7 @@ In this repository:
 
 - The companion, Discuss, the publish queue and the agent passages.
 - The Hub's engine and the Hub page served by the companion.
-- The companion's half of the hub link, including speech and clippings.
+- The companion's half of the hub link, including speech, clippings and "Paste a link" (needs `npm install` once in `frontends/plugin`, for Defuddle; the setting `clippings.paste_collection` names where pasted links go, default `Pasted`).
 
 Not in this repository:
 

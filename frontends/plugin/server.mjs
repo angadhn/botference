@@ -71,6 +71,7 @@ import * as publish from './publish.mjs';
 import { createPublisher, RUN_FINISHED } from './blyg-run.mjs';
 import { createQueue } from './blyg-queue.mjs';
 import { createHubLink, HUB_LINK_REPLIES_FILE, HUB_COMPOSE_TITLE, composeUrlOf } from './hub-link.mjs';
+import { createClipper } from './clip.mjs';
 import { validateClippings, listClippings, findClipping, passageInClipping, passageOfClipping, clippingPublishable } from './clippings.mjs';
 import { createSpeech } from './hub-speech.mjs';
 import { createImages } from './hub-image.mjs';
@@ -3410,6 +3411,9 @@ const hubLink = createHubLink({
     broadcast({ type: 'page', url: page.url });
     return { verdict: 'verified', url: page.url, clipping: id, text: c.text };
   },
+  // PASTE A LINK (clip.mjs): fetched through netguard, written into the clippings folder, added to the `paste_collection` collection
+  clipper: createClipper({ settings: clippingSettings, rawSettings: () => store.readConfig().clippings, saveSettings: raw => store.saveConfig({ clippings: raw }),
+    log: line => console.log(`hub-link: ${line}`) }),
   clippingPublishable: id => { const s = clippingSettings(); return clippingPublishable(s, s && findClipping(s, id)); },
   earlierForClipping: id => {
     const s = clippingSettings();

@@ -35,3 +35,4 @@ scrub-*.sh
 frontends/shared/network-ui/art/.packing*/
 work/agent-art-package/
 frontends/shared/network-ui/art/source/
+frontends/plugin/node_modules/

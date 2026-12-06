@@ -6,7 +6,8 @@
 //   { "folder": "/absolute/path/to/the/clippings/folder",
 //     "collections": [ { "name": "A name", "files": ["A clipped article.md", "Another one.md"] } ],
 //     "substack_hosts": ["www.example.com"],       (optional) Substack custom domains: Substack's own parameters are removed there
-//     "confirmed_sources": ["https://…"] }        (optional) addresses the owner checked after a secret-named part was taken out
+//     "confirmed_sources": ["https://…"],          (optional) addresses the owner checked after a secret-named part was taken out
+//     "paste_collection": "Pasted" }              (optional) the collection a link pasted into the Hub is clipped into (clip.mjs); default "Pasted"
 // A file name is a plain name inside that folder: no separator, no `..`, not hidden; read only when its real path is a plain file
 // directly inside the folder's real path (a symlink out is refused) and at most CLIPPING_LIMITS.fileBytes.
 //
@@ -26,7 +27,8 @@ export const CLIPPING_LIMITS = Object.freeze({
   authorChars: 120,
 });
 export const clippingId = name => crypto.createHash('sha256').update(String(name)).digest('hex').slice(0, 16);
-const plainName = n => typeof n === 'string' && n.length > 0 && n.length <= 255 && !/[\/\\\0]/.test(n) && n !== '.' && n !== '..' && !n.startsWith('.');
+export const PASTE_COLLECTION = 'Pasted';
+export const plainName = n => typeof n === 'string' && n.length > 0 && n.length <= 255 && !/[\/\\\0]/.test(n) && n !== '.' && n !== '..' && !n.startsWith('.');
 
 /** The setting checked: → { ok, errors (sentences), settings }. */
 export function validateClippings(raw) {
@@ -56,8 +58,10 @@ export function validateClippings(raw) {
   if (!Array.isArray(hosts) || !hosts.every(h => typeof h === 'string' && /^[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?$/.test(h)) || hosts.length > 50) errors.push('"substack_hosts" must be a list of host names (lower case, like www.example.com)');
   const confirmed = raw.confirmed_sources === undefined ? [] : raw.confirmed_sources;
   if (!Array.isArray(confirmed) || !confirmed.every(u => typeof u === 'string' && /^https?:\/\//.test(u) && u.length <= 2048) || confirmed.length > 500) errors.push('"confirmed_sources" must be a list of addresses, as `botference clippings check` shows them');
+  const paste = raw.paste_collection === undefined ? PASTE_COLLECTION : raw.paste_collection;
+  if (typeof paste !== 'string' || !paste.trim() || paste.length > CLIPPING_LIMITS.nameChars) errors.push(`"paste_collection" must be 1 to ${CLIPPING_LIMITS.nameChars} characters`);
   return { ok: !errors.length, errors, settings: errors.length ? null : { folder, collections: cols.map(c => ({ name: c.name.trim(), files: c.files.slice() })),
-    substack_hosts: hosts.slice(), confirmed_sources: confirmed.slice() } };
+    substack_hosts: hosts.slice(), confirmed_sources: confirmed.slice(), paste_collection: String(paste).trim() } };
 }
 
 /** One file, by its plain name, inside the folder, read FROM ITS OPEN DESCRIPTOR: opened with O_NOFOLLOW (a symlink is refused), then

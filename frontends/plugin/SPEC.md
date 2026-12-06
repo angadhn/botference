@@ -14304,6 +14304,9 @@ Whoever holds the key can, until it is replaced:
   wrote its instruction (the gap's `from`), so a Hub instruction stays the Hub's after the owner saves the message on the computer;
 - make the owner's computer fetch addresses the key holder chooses (a blyg's `blyg.json` and item documents, through the guarded fetch:
   public addresses only), up to about 30 requests a minute; each fetch shows the computer's IP address to that host;
+- make the computer fetch ANY public web page and save it as a clipping (`clip`): the guarded fetch again (public addresses only; the
+  computer's IP address is shown to that host), at most 30 an hour, each file at most 1 MiB, into the clippings folder and the one
+  `paste_collection` (at most 100 files); it can write no other file or place, and never over a file;
 - fill the disk with page records and post snapshots, one per new post replied to: about 20 to 30 an hour;
 - read the owner's ALLOW-LISTED CLIPPINGS (`clippings`, `clipping`): for each file named in the `clippings` setting, its facts (title,
   author, source address, date, word count) and its text; nothing else in that folder or anywhere else, never a file name or path;
@@ -14580,6 +14583,38 @@ replies exactly as to a blyg post, and the post responds to and quotes the ORIGI
   reply published with `blyg_stub_of {url, title}` and the web quote; `earlier` names it and an addition goes out as version 2; a
   draft read back and discarded; the setting removed → an empty list and 404 at once).
 
+
+### Paste a link: a clipping made from a web address (2026-12-06, `clip.mjs`, routes `clip`, `clip-job`)
+The owner reads the web in a browser and pastes an article's address into the Hub's Reading list. The Hub's `clip { url }` asks this
+companion to fetch it, take the article out with Defuddle (the open-source extractor Obsidian Web Clipper uses, by kepano) and save it
+as an ordinary clipping; from then on it is read, highlighted, replied to and marked Read or Unread exactly like any other (same id,
+same `clippings` list, same pages; the Hub keeps Read / Unread by clipping id).
+- A JOB (the fetch and the extraction may outlast the Hub's 8 s request). `clip { url }` answers `{ ok, job, state }` at once;
+  `clip-job { job }` answers the state again. THE STATES, one list `CLIP_JOB_STATES`, one field `job.state`, moved only by
+  `moveClipJob` (which refuses a move `CLIP_JOB_MOVES` does not list): `fetching`, `extracting`, `saved` (with `clipping { id,
+  title, collection }` and `existing`), `failed` (with `why`, one of `CLIP_FAILURES`, and `say`, its plain sentence). A link already
+  clipped goes `fetching → saved` with `existing: true`, with no fetch. Jobs are in memory, one at a time, at most 3 unfinished, 30 an
+  hour, forgotten after 10 minutes. Neither route touches a reply record (both answer while the records are unreadable).
+- THE GUARD: the page is fetched by `netguard.guardedGet` only: http and https, never an address on this computer or its private
+  network (every address the name has is checked, again at every redirect, followed by hand), never the companion's own port, the
+  connection made to the checked address only, 15 s in all, at most 3 MiB (a bigger page is refused, not cut). Defuddle is run with
+  `useAsync: false` and a `fetch` that always fails, so it has no way out of its own. Only `text/html` or XML answers are read.
+- THE FILE is Web Clipper's: front matter (`title`, `source` (the canonical address, tracking-v3, of where the page ended up),
+  `author` as `[[Name]]` lines, `published`, `created`, `description`, `tags: clippings`), then Defuddle's markdown. Its name is plain
+  (`plainName`), from the title, de-duplicated (`Title 2.md`), made with O_EXCL (never over a file); at most 1 MiB. It is added to the
+  collection named by the optional `paste_collection` (default `Pasted`, made when missing) by rewriting the `clippings` setting in
+  config.json (nothing else in it changes); a full collection or a setting that cannot be saved writes nothing (the file is taken back).
+  A link whose canonical address is already on any collection answers that clipping (`existing`).
+- REFUSALS, in plain words (`CLIP_FAILURES`): clippings not set up, not a web address, an address on this computer or a private network,
+  page unreachable, too slow, the site's error or sign-in page, not a web page, too big, too little text to be an article (under 150
+  words), a paywall (too little text and the page says it is behind one), the extractor not installed, extraction failed, collection full,
+  clipping too big, could not write, busy, too many an hour.
+- THE ONE DEPENDENCY: `frontends/plugin/package.json` names `defuddle` (MIT; it brings `linkedom` and `turndown`). Run `npm install` in
+  `frontends/plugin` once. It is loaded when the first link is pasted: without it the companion runs as before and `clip` says
+  `no-extractor`.
+- Tests: `clip` (the states and illegal moves; the guard on loopback, private, link-local, metadata, the companion's port, a private
+  name, a mixed answer, a redirect to a private address; the real Defuddle writing the file; the collection made, filled and full;
+  a link clipped twice; plain, de-duplicated names; every refusal; the routes through the signed link); `hub-link` (the route table).
 ### A stand-alone post from the Hub (2026-11-26, `reply { compose: true }`, `HUB_LINK_TARGETS`)
 - THE TARGET KINDS are one list (`HUB_LINK_TARGETS`: `post`, `clipping`, `compose`), read from a request by one function (`targetOf`),
   which refuses a request with none or with two (400) and keeps the kind in the record's `target`. `compose` is `compose: true`: no
