@@ -146,6 +146,8 @@ export const HUB_LINK_ROUTES = Object.freeze({
   // paste a link (clip.mjs): the Hub sends one web address; the computer fetches it (guarded), clips it, and adds it to a collection: a job
   clip: Object.freeze({ path: '/hub-link/clip', does: 'starts clipping one pasted web address into the clippings folder and a collection: a job' }),
   'clip-job': Object.freeze({ path: '/hub-link/clip-job', does: 'a clip job: fetching, extracting, saved with its clipping, or failed' }),
+  // "Remove from Reading" (clip.mjs): takes one LISTED clipping off its collection's list; the file stays in the folder, no record is touched
+  'clip-remove': Object.freeze({ path: '/hub-link/clip-remove', does: 'takes one listed clipping (by id) off its collections\' lists: only a listed name leaves a list; no file is deleted, none is added, no reply record is touched' }),
   earlier: Object.freeze({ path: '/hub-link/earlier', does: 'the owner\'s published reply to a blyg post that a new reply can be added to' }),
   transcribe: Object.freeze({ path: '/hub-link/transcribe', does: 'starts turning a recording into text: a job', body: 'audio' }),
   'transcribe-claude': Object.freeze({ path: '/hub-link/transcribe-claude', does: 'transcribes a recording with Claude Code: a job', body: 'audio' }),
@@ -739,6 +741,12 @@ export function createHubLink(deps) {
       if (!v) return { status: 404, body: { ok: false, error: 'unknown job' } };
       return { status: 200, body: { ok: true, ...v } };
     },
+    async 'clip-remove'(data) {
+      if (!(typeof data.id === 'string' && CLIPPING_ID_RE.test(data.id))) return { status: 400, body: { ok: false, error: 'id must be a clipping id' } };
+      const r = deps.clipper ? deps.clipper.remove(data.id) : { ok: false, status: 404, error: 'not found' };
+      if (!r.ok) return { status: r.status, body: { ok: false, error: r.error, say: CLIP_FAILURES[r.error] || '' } };
+      return { status: 200, body: { ok: true, removed: r.collections.length } };
+    },
     async transcript(data) {
       // (speech off: its routes do not exist; said only after the signature, like every route's answer)
       if (speechGate() !== 'on') return { status: 404, body: { ok: false, error: 'not found' } };
@@ -964,7 +972,7 @@ export function createHubLink(deps) {
     if (!data || typeof data !== 'object' || Array.isArray(data)) return answer(res, 400, { ok: false, error: 'not a JSON object' });
     // (status too: with the records unreadable nothing true can be said about any rid, and `unknown` would be read as "not published";
     // speech touches no record)
-    if (!['ping', 'transcript', 'earlier', 'clippings', 'clipping', 'clip', 'clip-job'].includes(name) && store.state !== 'ok') { say('refused records-unreadable'); return answer(res, 503, { ok: false, error: 'the hub link records on the computer are unreadable' }); }
+    if (!['ping', 'transcript', 'earlier', 'clippings', 'clipping', 'clip', 'clip-job', 'clip-remove'].includes(name) && store.state !== 'ok') { say('refused records-unreadable'); return answer(res, 503, { ok: false, error: 'the hub link records on the computer are unreadable' }); }
     const rid = ridOk(data.rid) ? data.rid : '';
     try {
       // one request per rid at a time: a copy arriving while the first works waits for it, then answers from the record

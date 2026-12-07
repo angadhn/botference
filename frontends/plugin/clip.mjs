@@ -24,7 +24,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { guardedGet, FetchTrouble } from './netguard.mjs';
-import { CLIPPING_LIMITS, PASTE_COLLECTION, plainName, canonicalSourceOf, listClippings, clippingId } from './clippings.mjs';
+import { CLIPPING_LIMITS, PASTE_COLLECTION, plainName, canonicalSourceOf, listClippings, clippingId, filesWithSource, loadClipping } from './clippings.mjs';
 
 export const CLIP_JOB_STATES = Object.freeze(['fetching', 'extracting', 'saved', 'failed']);
 export const CLIP_JOB_MOVES = Object.freeze({
@@ -135,6 +135,20 @@ export function withFileAdded(raw, collection, file) {
   return { raw: next };
 }
 
+/** The raw `clippings` setting with the clipping whose id this is taken off every collection's list: → { raw, collections: [names] } or
+ *  { problem: 'unknown' } when no LISTED file has that id. It only ever takes a name out of a `files` list: nothing is added, no file is
+ *  touched (the file stays in the folder), and nothing else in the setting changes. */
+export function withClippingRemoved(raw, id) {
+  const collections = [];
+  const next = { ...raw, collections: (raw.collections || []).map(c => {
+    const files = Array.isArray(c.files) ? c.files : [];
+    const kept = files.filter(f => clippingId(f) !== id);
+    if (kept.length !== files.length) collections.push(c.name);
+    return { ...c, files: kept };
+  }) };
+  return collections.length ? { raw: next, collections } : { problem: 'unknown' };
+}
+
 // ---- the clipper ---------------------------------------------------------------------------------------------------------------------
 /**
  * deps: { settings() → validated clippings settings | null, rawSettings() → the raw `clippings` setting, saveSettings(raw) (writes it into
@@ -166,6 +180,23 @@ export function createClipper(deps = {}) {
     return null;
   };
 
+  /** A clipping FILE already in the folder for this canonical address, listed or not (clippings.mjs filesWithSource): the same file is put
+   *  back on the paste collection when it is on no list, and the clipping is answered with its id (the same id: the same read state).
+   *  → { clipping } | { problem: a CLIP_FAILURES code } | null (no such file: go on and clip). */
+  function adopt(settings, source) {
+    const listed = existingFor(settings, source);
+    if (listed) return { clipping: listed };
+    const name = filesWithSource(settings, source)[0];
+    if (!name) return null;
+    const collection = settings.paste_collection || PASTE_COLLECTION;
+    const added = withFileAdded(deps.rawSettings(), collection, name);
+    if (added.problem) return { problem: added.problem };
+    try { deps.saveSettings(added.raw); } catch { return { problem: 'write-failed' }; }
+    const l = loadClipping(settings.folder, name, { substackHosts: settings.substack_hosts || [] });
+    return { clipping: { id: clippingId(name), title: (l.facts && l.facts.title) || name.replace(/\.md$/i, ''), collection } };
+  }
+  const settle = (job, got) => (got.problem ? fail(job, got.problem) : finish(job, 'saved', { existing: true, clipping: got.clipping }));
+
   async function work(job) {
     try {
       const settings = deps.settings();
@@ -181,8 +212,8 @@ export function createClipper(deps = {}) {
       if (!/html|xml/i.test(res.contentType || 'text/html')) return fail(job, 'not-a-page');
       // (the address as the page ended up at: a short link is the article's own address after its redirects)
       const source = canonicalSourceOf(res.url || job.url, { substackHosts: settings.substack_hosts }).url || job.source;
-      const already = existingFor(settings, source);
-      if (already) return finish(job, 'saved', { existing: true, clipping: already });
+      const already = adopt(settings, source);
+      if (already) return settle(job, already);
       moveClipJob(job, 'extracting');
       const html = pageText(res.body, res.contentType);
       let extract = deps.extract;
@@ -229,10 +260,22 @@ export function createClipper(deps = {}) {
       jobs.set(job.id, job);
       say(`${job.id.slice(0, 6)} fetching`);
       // a link already clipped is answered at once, with no fetch
-      const already = existingFor(settings, c.url);
-      if (already) finish(job, 'saved', { existing: true, clipping: already });
+      let already = null;
+      try { already = adopt(settings, c.url); } catch { already = null; }
+      if (already) settle(job, already);
       else runner = runner.then(() => work(job)).catch(() => {});
       return { ok: true, job: job.id, ...this.view(job.id) };
+    },
+    /** "Remove from Reading": take one LISTED clipping (by id) off every collection's list. The file stays in the folder; no reply record is
+     *  touched. → { ok: true, collections } | { ok: false, status, error } */
+    remove(id) {
+      const settings = deps.settings();
+      if (!settings) return { ok: false, status: 409, error: 'not-set-up' };
+      const got = withClippingRemoved(deps.rawSettings(), String(id || ''));
+      if (got.problem) return { ok: false, status: 404, error: 'unknown clipping' };
+      try { deps.saveSettings(got.raw); } catch { return { ok: false, status: 500, error: 'write-failed' }; }
+      say(`${String(id).slice(0, 6)} removed from ${got.collections.length} collection(s)`);
+      return { ok: true, collections: got.collections };
     },
     /** The Hub's view of a job, or null (unknown or forgotten). */
     view(id) {

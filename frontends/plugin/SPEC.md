@@ -14306,7 +14306,10 @@ Whoever holds the key can, until it is replaced:
   public addresses only), up to about 30 requests a minute; each fetch shows the computer's IP address to that host;
 - make the computer fetch ANY public web page and save it as a clipping (`clip`): the guarded fetch again (public addresses only; the
   computer's IP address is shown to that host), at most 30 an hour, each file at most 1 MiB, into the clippings folder and the one
-  `paste_collection` (at most 100 files); it can write no other file or place, and never over a file;
+  `paste_collection` (at most 500 files); it can write no other file or place, and never over a file;
+- take a LISTED clipping off its collection's list (`clip-remove { id }`): only a file name already in a collection of the `clippings` setting
+  can be taken out, from every collection that lists it; it deletes no file, adds none, touches no reply record, and a key holder can put
+  the same file back only by pasting its link again (which writes no second file);
 - fill the disk with page records and post snapshots, one per new post replied to: about 20 to 30 an hour;
 - read the owner's ALLOW-LISTED CLIPPINGS (`clippings`, `clipping`): for each file named in the `clippings` setting, its facts (title,
   author, source address, date, word count) and its text; nothing else in that folder or anywhere else, never a file name or path;
@@ -14526,7 +14529,7 @@ The owner clips articles into a folder of their notes (Obsidian Web Clipper: fro
 replies exactly as to a blyg post, and the post responds to and quotes the ORIGINAL web page.
 - THE SETTING, `clippings` in the companion's config.json (changed only on the machine; never over HTTP; `botference clippings check
   | list`, run in the companion's project folder, read it and the listed files and write nothing): `{ "folder": "<absolute path>",
-  "collections": [ { "name": "…", "files": ["<file name>", …] } ] }`, at most 20 collections of 100 files. Invalid or absent: the list
+  "collections": [ { "name": "…", "files": ["<file name>", …] } ] }`, at most 20 collections of 500 files (a collection may be empty). Invalid or absent: the list
   is empty and every clipping 404.
 - A FILE is read only when it is named in the setting and is a plain name (no separator, no `..`, not hidden); it is opened with
   O_NOFOLLOW in the folder's real path and the OPEN FILE is checked (a regular file with one link, so neither a symlink nor a hard link
@@ -14605,6 +14608,15 @@ same `clippings` list, same pages; the Hub keeps Read / Unread by clipping id).
   collection named by the optional `paste_collection` (default `Pasted`, made when missing) by rewriting the `clippings` setting in
   config.json (nothing else in it changes); a full collection or a setting that cannot be saved writes nothing (the file is taken back).
   A link whose canonical address is already on any collection answers that clipping (`existing`).
+- NO DUPLICATE ON A RE-PASTE. Before any fetch, and again after the fetch (on the address the page ended up at), the folder's own `.md`
+  files are looked through for one whose front-matter `source` has that canonical address, listed or not (`filesWithSource`: at most
+  5000 names, 2 s of reading, each through `loadClipping`: plain name, O_NOFOLLOW, one link, 1 MiB cap, so a symlink is never read). A
+  hit writes no file: the same name goes back on the paste collection (if on no list) and the job is `saved`, `existing: true`, with
+  that file's id, so the Hub's read state for it comes back. A full collection is `collection-full`, nothing written.
+- REMOVE (`clip-remove { id }` → `{ ok, removed }`, 404 `unknown clipping` when no listed file has that id; `createClipper().remove`,
+  `withClippingRemoved`). It rewrites the `clippings` setting through the same save path, taking the name out of each `files` list and
+  changing nothing else; the file stays in the folder; no page or reply record is read or written, so comments and published replies
+  (kept by the clipping's source address) are untouched. The companion does not know Read: the Hub offers it only for a read clipping.
 - REFUSALS, in plain words (`CLIP_FAILURES`): clippings not set up, not a web address, an address on this computer or a private network,
   page unreachable, too slow, the site's error or sign-in page, not a web page, too big, too little text to be an article (under 150
   words), a paywall (too little text and the page says it is behind one), the extractor not installed, extraction failed, collection full,
@@ -14614,7 +14626,8 @@ same `clippings` list, same pages; the Hub keeps Read / Unread by clipping id).
   `no-extractor`.
 - Tests: `clip` (the states and illegal moves; the guard on loopback, private, link-local, metadata, the companion's port, a private
   name, a mixed answer, a redirect to a private address; the real Defuddle writing the file; the collection made, filled and full;
-  a link clipped twice; plain, de-duplicated names; every refusal; the routes through the signed link); `hub-link` (the route table).
+  a link clipped twice; plain, de-duplicated names; every refusal; the routes through the signed link; the 500-file limit; remove keeps
+  the file and refuses an unknown or unlisted one; a re-paste of a removed clipping re-lists the same file with the same id and no fetch); `hub-link` (the route table).
 ### A stand-alone post from the Hub (2026-11-26, `reply { compose: true }`, `HUB_LINK_TARGETS`)
 - THE TARGET KINDS are one list (`HUB_LINK_TARGETS`: `post`, `clipping`, `compose`), read from a request by one function (`targetOf`),
   which refuses a request with none or with two (400) and keeps the kind in the record's `target`. `compose` is `compose: true`: no

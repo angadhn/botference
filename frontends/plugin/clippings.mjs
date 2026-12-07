@@ -21,7 +21,7 @@ export const CLIPPING_LIMITS = Object.freeze({
   fileBytes: 1024 * 1024,    // one clipping file
   pageChars: 40000,          // one page of markdown in a `clipping` answer
   collections: 20,
-  filesPerCollection: 100,
+  filesPerCollection: 500,
   nameChars: 80,
   titleChars: 200,
   authorChars: 120,
@@ -45,7 +45,8 @@ export function validateClippings(raw) {
     if (!c || typeof c !== 'object' || Array.isArray(c)) { errors.push(`${at} must be { "name", "files" }`); return; }
     if (typeof c.name !== 'string' || !c.name.trim() || c.name.length > CLIPPING_LIMITS.nameChars) errors.push(`${at}: "name" must be 1 to ${CLIPPING_LIMITS.nameChars} characters`);
     const files = Array.isArray(c.files) ? c.files : null;
-    if (!files || !files.length) { errors.push(`${at}: "files" must be a list of file names`); return; }
+    // (a list may be empty: removing the last clipping from a collection leaves it empty, and that is still a valid setting)
+    if (!files) { errors.push(`${at}: "files" must be a list of file names`); return; }
     if (files.length > CLIPPING_LIMITS.filesPerCollection) errors.push(`${at}: at most ${CLIPPING_LIMITS.filesPerCollection} files`);
     const seen = new Set();
     for (const f of files) {
@@ -365,6 +366,25 @@ export function listClippings(settings, { now = Date.now, deadlineMs = LIST_DEAD
     collections.push({ name: c.name, clippings: got });
   }
   return { collections, problems, dropped, changed };
+}
+/** The files in the folder whose front-matter `source` is this canonical address, listed or not: → [file name] (sorted). The folder's own
+ *  entries are named by readdir, kept to plain `.md` names, and each read through loadClipping (O_NOFOLLOW, one link, size cap, the
+ *  open file checked), so a symlink or a file elsewhere is never read. Bounded: at most `maxFiles` names looked at and `deadlineMs`
+ *  of reading (what is not reached is not matched, and a new file is then made, as before). */
+export const FOLDER_SCAN = Object.freeze({ maxFiles: 5000, deadlineMs: 2000 });
+export function filesWithSource(settings, source, { now = Date.now, maxFiles = FOLDER_SCAN.maxFiles, deadlineMs = FOLDER_SCAN.deadlineMs } = {}) {
+  if (!source || !settings || !settings.folder) return [];
+  let names;
+  try { names = fs.readdirSync(settings.folder); } catch { return []; }
+  const opts = { substackHosts: settings.substack_hosts || [] };
+  const until = now() + deadlineMs;
+  const hits = [];
+  for (const n of names.filter(x => plainName(x) && /\.md$/i.test(x)).sort().slice(0, maxFiles)) {
+    if (now() > until) break;
+    const l = loadClipping(settings.folder, n, opts);
+    if (!l.problem && l.facts.source === source) hits.push(n);
+  }
+  return hits;
 }
 /** An allow-listed clipping by id: → { name, facts, body, text, pages } or null. */
 export function findClipping(settings, id) {

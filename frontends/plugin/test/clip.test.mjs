@@ -244,3 +244,129 @@ test('THE ROUTES: clip and clip-job are in the one table and answer through the 
     assert.equal(bad.clipper.view(b.job).say, K.CLIP_FAILURES.unreachable);
   } finally { srv.close(); }
 });
+
+// ---- remove from Reading, and a re-paste that finds the file again ------------------------------------------------------------------
+const sourceOf = (r, name) => C.loadClipping(r.folder, name).facts.source;
+
+test('LIMIT: a collection holds 500 files (the Hub allows 500); 501 is refused in plain words; an emptied collection is still a valid setting', () => {
+  assert.equal(C.CLIPPING_LIMITS.filesPerCollection, 500);
+  const folder = tmp();
+  const files = n => Array.from({ length: n }, (_, i) => `f${i}.md`);
+  assert.equal(C.validateClippings({ folder, collections: [{ name: 'A', files: files(500) }] }).ok, true);
+  const over = C.validateClippings({ folder, collections: [{ name: 'A', files: files(501) }] });
+  assert.equal(over.ok, false);
+  assert.match(over.errors.join(' '), /at most 500 files/);
+  assert.equal(C.validateClippings({ folder, collections: [{ name: 'A', files: [] }] }).ok, true);
+  assert.equal(C.validateClippings({ folder, collections: [{ name: 'A' }] }).ok, false);
+  // and the paste collection fills up to 500, then refuses
+  const full = { folder, collections: [{ name: 'Pasted', files: files(499) }] };
+  assert.equal(K.withFileAdded(full, 'Pasted', 'new.md').raw.collections[0].files.length, 500);
+  assert.equal(K.withFileAdded({ folder, collections: [{ name: 'Pasted', files: files(500) }] }, 'Pasted', 'new.md').problem, 'collection-full');
+});
+
+test('REMOVE: a listed clipping leaves its list; the file stays; nothing else in the setting changes; an unknown id or an unlisted file is refused', async () => {
+  const r = rig({ get: answer(page()) });
+  fs.writeFileSync(path.join(r.folder, 'Unlisted.md'), '---\ntitle: "U"\nsource: "https://u.example.com/a"\n---\nwords\n');
+  r.state.raw.collections.push({ name: 'Other', files: ['Old one.md'] });
+  r.state.raw.substack_hosts = ['www.example.com'];
+  const before = fs.readFileSync(path.join(r.folder, 'Old one.md'), 'utf8');
+  const bad = r.clipper.remove(C.clippingId('Unknown.md'));
+  assert.deepEqual([bad.ok, bad.status, bad.error], [false, 404, 'unknown clipping']);
+  const unlisted = r.clipper.remove(C.clippingId('Unlisted.md'));
+  assert.equal(unlisted.ok, false);
+  assert.equal(r.saves.length, 0, 'nothing saved for a refusal');
+  const ok = r.clipper.remove(C.clippingId('Old one.md'));
+  assert.deepEqual([ok.ok, ok.collections], [true, ['Mine', 'Other']]);
+  assert.equal(r.saves.length, 1);
+  assert.deepEqual(r.state.raw.collections.map(c => [c.name, c.files]), [['Mine', []], ['Other', []]]);
+  assert.deepEqual(r.state.raw.substack_hosts, ['www.example.com']);
+  assert.equal(r.state.raw.folder, r.folder);
+  assert.equal(fs.readFileSync(path.join(r.folder, 'Old one.md'), 'utf8'), before, 'the file is untouched');
+  assert.deepEqual(fs.readdirSync(r.folder).sort(), ['Old one.md', 'Unlisted.md']);
+  assert.ok(C.validateClippings(r.state.raw).ok, 'the emptied setting is still valid');
+  assert.equal(r.clipper.remove(C.clippingId('Old one.md')).ok, false, 'twice: no longer listed');
+  assert.equal(rig({ get: answer(page()), withFolder: false }).clipper.remove(C.clippingId('Old one.md')).error, 'not-set-up');
+});
+
+test('RE-PASTE of a removed clipping lists the SAME file again (no "Title 2.md"), with the same id, and without fetching', async () => {
+  let fetched = 0;
+  const r = rig({ get: async url => { fetched++; return answer(page({ title: 'Fox Story - Site' }))(url); } });
+  const first = await run(r, 'https://news.example.com/fox');
+  assert.equal(first.existing, false);
+  assert.equal(fetched, 1);
+  const name = 'Fox Story.md';
+  assert.deepEqual(fs.readdirSync(r.folder).sort(), [name, 'Old one.md']);
+  assert.equal(r.clipper.remove(first.clipping.id).ok, true);
+  assert.ok(!C.listClippings(r.settings()).collections.some(c => c.clippings.some(x => x.id === first.clipping.id)));
+  const again = await run(r, 'https://news.example.com/fox?utm_source=tw#frag');
+  assert.equal(again.state, 'saved');
+  assert.equal(again.existing, true);
+  assert.equal(again.clipping.id, first.clipping.id, 'the same id: the same read state');
+  assert.equal(again.clipping.collection, 'Pasted');
+  assert.equal(fetched, 1, 'no second fetch: found before fetching');
+  assert.deepEqual(fs.readdirSync(r.folder).sort(), [name, 'Old one.md'], 'no second file');
+  assert.deepEqual(r.state.raw.collections.find(c => c.name === 'Pasted').files, [name]);
+  // listed again: pasting once more changes nothing
+  const saves = r.saves.length;
+  assert.equal((await run(r, 'https://news.example.com/fox')).existing, true);
+  assert.equal(r.saves.length, saves);
+});
+
+test('RE-PASTE: a file in the folder that was never listed is found by its front-matter source; the post-redirect address is checked too', async () => {
+  const r = rig({ get: async () => ({ status: 200, url: 'https://news.example.com/final', contentType: 'text/html', body: Buffer.from(page()) }) });
+  fs.writeFileSync(path.join(r.folder, 'By hand.md'), '---\ntitle: "By hand"\nsource: "https://news.example.com/final?utm_medium=x"\n---\nwords words\n');
+  fs.writeFileSync(path.join(r.folder, 'Elsewhere.md'), '---\ntitle: "E"\nsource: "https://other.example.com/e"\n---\nwords\n');
+  fs.writeFileSync(path.join(r.folder, 'notes.txt'), 'source: https://news.example.com/final');
+  // (a short link: only the fetch shows where it goes)
+  const v = await run(r, 'https://t.co/abc');
+  assert.equal(v.existing, true);
+  assert.equal(v.clipping.id, C.clippingId('By hand.md'));
+  assert.deepEqual(fs.readdirSync(r.folder).sort(), ['By hand.md', 'Elsewhere.md', 'Old one.md', 'notes.txt']);
+  assert.ok(r.state.raw.collections.find(c => c.name === 'Pasted').files.includes('By hand.md'));
+  // a symlink out of the folder is never read, so never matched
+  const out = tmp();
+  fs.writeFileSync(path.join(out, 'x.md'), '---\nsource: "https://linked.example.com/x"\n---\nwords\n');
+  fs.symlinkSync(path.join(out, 'x.md'), path.join(r.folder, 'Link.md'));
+  assert.deepEqual(C.filesWithSource(r.settings(), 'https://linked.example.com/x'), []);
+  assert.equal(sourceOf(r, 'Elsewhere.md'), 'https://other.example.com/e');
+});
+
+test('RE-PASTE into a full paste collection refuses and writes nothing', async () => {
+  const folder = tmp();
+  fs.writeFileSync(path.join(folder, 'Kept.md'), '---\nsource: "https://k.example.com/k"\n---\nwords\n');
+  const full = { folder, collections: [{ name: 'Pasted', files: Array.from({ length: 500 }, (_, i) => `f${i}.md`) }] };
+  const r = rig({ raw: full, get: async () => { throw new Error('no fetch'); } });
+  assert.equal((await run(r, 'https://k.example.com/k')).why, 'collection-full');
+  assert.equal(r.saves.length, 0);
+});
+
+test('THE ROUTE clip-remove: in the one table, answers through the signed link, takes a listed clipping off its list and keeps its file', async () => {
+  assert.equal(L.HUB_LINK_ROUTES['clip-remove'].path, '/hub-link/clip-remove');
+  const r = rig({ get: answer(page()) });
+  const dir = tmp();
+  const key = L.newKey({ hub_origin: 'https://blog.example.com', publish: 'drafts-only' });
+  L.writeLinkKey(dir, key);
+  const link = L.createHubLink({ keyDir: dir, repliesFile: path.join(dir, L.HUB_LINK_REPLIES_FILE), log: () => {}, perMinute: 10000, clipper: r.clipper,
+    bind: async () => ({ verdict: 'unverified' }), fileReply: () => null, press: async () => ({ ok: false }), cancel: () => ({ ok: false }), queue: () => ({ entries: [], run: null }), readPage: () => null,
+    clippings: () => C.listClippings(r.settings()).collections });
+  const srv = http.createServer((q, s) => link.handle(q, s, q.url.split('?')[0]));
+  await new Promise(x => srv.listen(0, '127.0.0.1', x));
+  const send = (route, body) => new Promise((resolve, reject) => {
+    const buf = Buffer.from(JSON.stringify(body)); const p = `/hub-link/${route}`;
+    const rq = http.request({ host: '127.0.0.1', port: srv.address().port, path: p, method: 'POST', headers: { 'content-type': 'application/json', 'content-length': buf.length, ...L.signedHeaders(key, p, buf) } }, res => {
+      let t = ''; res.on('data', c => { t += c; }); res.on('end', () => resolve({ status: res.statusCode, json: JSON.parse(t) }));
+    });
+    rq.on('error', reject); rq.end(buf);
+  });
+  try {
+    assert.equal((await send('clip-remove', {})).status, 400);
+    assert.equal((await send('clip-remove', { id: 'nothex' })).status, 400);
+    assert.equal((await send('clip-remove', { id: 'a'.repeat(16) })).status, 404);
+    const id = C.clippingId('Old one.md');
+    const ok = await send('clip-remove', { id });
+    assert.deepEqual([ok.status, ok.json.ok, ok.json.removed], [200, true, 1]);
+    assert.ok(fs.existsSync(path.join(r.folder, 'Old one.md')));
+    assert.deepEqual((await send('clippings', {})).json.collections[0].clippings, []);
+    assert.equal((await send('clip-remove', { id })).status, 404, 'no longer listed');
+  } finally { srv.close(); }
+});

@@ -1,5 +1,9 @@
 # CHANGELOG
 
+## 2026-12-07
+
+- **Remove a read clipping from your Reading list; pasting a link again never makes a second file; collections hold 500.** Your Hub can now take a clipping you have read off its collection's list (`clip-remove`): only a name already on a list is taken off, the file stays in your clippings folder, and nothing about comments or published replies changes. Pasting the link of a clipping whose file is already in the folder (listed or not) puts that same file back on the paste collection, with the same id, instead of writing `Title 2.md`; it is looked for before the page is fetched and again after redirects. A collection may now hold 500 files (it was 100), or none.
+
 ## 2026-12-06
 
 - **Paste a link into your Hub's Reading list.** Paste any article's address in the Hub and your computer fetches it (through the same guarded fetch as everything else: public web addresses only, a size and time limit, never your own computer or network), takes the article out with Defuddle (the extractor Obsidian Web Clipper uses), writes it into your clippings folder as a Web Clipper file and adds it to a collection (`"paste_collection"` in the `clippings` setting; default `Pasted`). It is then an ordinary clipping: highlight it, reply to it, mark it Read or Unread. A link you already clipped is returned, not duplicated. It says in plain words when it cannot (not an article, a paywall, too big, unreachable). *New dependency:* run `npm install` in `frontends/plugin` once (Defuddle); without it everything else works as before and pasting says so. See SPEC "Paste a link".
