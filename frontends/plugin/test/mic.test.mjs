@@ -65,7 +65,7 @@ const calls = { status: 0, transcribe: [] };
 let statusOk = true;
 const drawer = D.create({ isTrusted: () => true,
   cssText: '.panel{}',
-  onTranscribeStatus: async () => { calls.status++; return statusOk ? { ok: true, model: 'm' } : { ok: false, reason: 'no model' }; },
+  onTranscribeStatus: async () => { calls.status++; return statusOk ? { ok: true, model: 'm' } : { ok: false, unavailable: true, reason: 'Dictation needs a speech-to-text model on this computer, and none is installed. Ask your agent.' }; },
   onTranscribe: async body => { calls.transcribe.push(body); return { ok: true, text: 'dictated words' }; },
 });
 drawer.open('chat');
@@ -195,7 +195,19 @@ statusOk = false;
 drawer.close();
 await tick(2100);         // past the de-duplication window
 drawer.open('chat');
-ok('mic hidden when the companion cannot transcribe', await until(() => mic() && mic().hidden));
+ok('mic still shown (dimmed) when the companion cannot transcribe', await until(() => mic() && !mic().hidden && mic().classList.contains('unavailable')));
+const gumBefore = rec.gum, postsBefore = calls.transcribe.length;
+mic().click();
+ok('pressing it shows the plain notice', await until(() => /needs a speech-to-text model/.test(root.textContent)));
+ok('and does not record', rec.gum === gumBefore && !mic().classList.contains('recording') && !mic().classList.contains('asking'));
+ok('nor transcribe', calls.transcribe.length === postsBefore);
+root.querySelector('button.nx').click();
+ok('the notice can be dismissed', await until(() => !/needs a speech-to-text model/.test(root.textContent)));
+statusOk = true;
+drawer.close();
+await tick(2100);
+drawer.open('chat');
+ok('model arrives: the dimming goes', await until(() => mic() && !mic().hidden && !mic().classList.contains('unavailable')));
 
 console.log(`mic: ${pass} passed, ${fail} failed`);
 await w.happyDOM.close();

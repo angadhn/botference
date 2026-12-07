@@ -3968,7 +3968,23 @@
     'recording>stopping', 'recording>idle',
     'stopping>transcribing', 'stopping>idle', 'transcribing>idle',
   ]);
-  const dict = { mode: 'idle', rec: null, stream: null, chunks: [], timer: null, hint: '' };
+  // Whether dictation can work on this computer is a second, separate thing,
+  // named in DICT_AVAILS, kept in dict.avail, moved only by setDictAvail:
+  //   unknown      the server has not answered; no button
+  //   ready        a speech-to-text model is there; a tap records
+  //   missing      none is; the button shows dimmed and a tap shows a notice
+  //                (dict.reason) instead of recording
+  //   unsupported  this page has no microphone API; no button
+  // A status is only ever replaced by another answer, never by 'unknown'.
+  const DICT_AVAILS = ['unknown', 'ready', 'missing', 'unsupported'];
+  const DICT_AVAIL_MOVES = new Set([
+    'unknown>ready', 'unknown>missing', 'unknown>unsupported',
+    'ready>missing', 'ready>unsupported', 'missing>ready', 'missing>unsupported',
+    'unsupported>ready', 'unsupported>missing',
+  ]);
+  const DICT_MISSING_TEXT = 'Dictation needs a speech-to-text model on this computer, and none is installed. '
+    + 'Ask your agent to set up dictation (see docs/dictation-setup.md), or keep typing.';
+  const dict = { mode: 'idle', avail: 'unknown', reason: '', rec: null, stream: null, chunks: [], timer: null, hint: '' };
   let claudeDictation = null;
   function dictMime() {
     const MR = window.MediaRecorder;
@@ -4020,6 +4036,26 @@
     dict.mode = to;
     if (to !== 'recording') { clearTimeout(dict.timer); dict.timer = null; }
     dictUi(to === 'recording' ? 'recording' : to === 'stopping' || to === 'transcribing' ? 'transcribing' : '');
+    return true;
+  }
+  function dictNotice(text) { // '' hides it
+    const n = document.getElementById('dict-notice');
+    if (!n) return;
+    n.querySelector('.dict-notice-text').textContent = text || '';
+    n.hidden = !text;
+  }
+  function setDictAvail(to, reason) {
+    if (!DICT_AVAILS.includes(to)) return false;
+    if (to === dict.avail) {
+      if (to !== 'missing' || (reason || '') === dict.reason) return false;
+    } else if (!DICT_AVAIL_MOVES.has(dict.avail + '>' + to)) return false;
+    dict.avail = to;
+    dict.reason = to === 'missing' ? (reason || '') : '';
+    if (els.mic) {
+      els.mic.hidden = to !== 'ready' && to !== 'missing';
+      els.mic.classList.toggle('unavailable', to === 'missing');
+    }
+    if (to !== 'missing') dictNotice('');
     return true;
   }
   function stopTracks(stream) {
@@ -4096,11 +4132,12 @@
     els.mic.hidden = true;
     // no mic API: an http page that is not localhost, or an old browser
     if (!navigator.mediaDevices || typeof navigator.mediaDevices.getUserMedia !== 'function'
-      || typeof window.MediaRecorder !== 'function') return;
+      || typeof window.MediaRecorder !== 'function') { setDictAvail('unsupported'); return; }
     try {
       const r = await fetch('/dictation/transcribe', { method: 'GET' });
       const j = r && r.status === 200 ? await r.json() : null;
-      if (j && j.ok) els.mic.hidden = false;
+      if (j && j.ok) setDictAvail('ready');
+      else if (j) setDictAvail('missing', String(j.reason || ''));
       if (!claudeDictation && j?.claude?.available && window.initClaudeDictation) claudeDictation = window.initClaudeDictation({
         mic:els.mic, input:els.input, toast,
         isWhisperBusy:()=>dict.mode!=='idle',
@@ -4113,9 +4150,11 @@
       // a tap means something only in idle and recording: a second tap while
       // the browser is still asking for permission must not start a second
       // recorder
+      if (dict.avail === 'missing') { dictNotice(dict.reason || DICT_MISSING_TEXT); return; }
       if (dict.mode === 'idle') dictStart();
       else if (dict.mode === 'recording') dictStop();
     });
+    document.getElementById('dict-notice-x')?.addEventListener('click', () => dictNotice(''));
     dictInit();
   }
 

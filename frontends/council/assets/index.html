@@ -110,6 +110,10 @@
         <div id="lasso-strip" aria-label="attached to this chat" hidden></div>
         <textarea id="input" rows="1" enterkeyhint="send"
           placeholder="Message the council…" aria-label="message"></textarea>
+        <div id="dict-notice" class="dict-notice" role="status" hidden>
+          <span class="dict-notice-text"></span>
+          <button id="dict-notice-x" type="button" aria-label="dismiss">✕</button>
+        </div>
         <div class="composer-row">
           <button id="attach" aria-label="attach images or documents" title="attach images, PDFs, spreadsheets or Word files">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m21.44 11.05-8.49 8.49a5.5 5.5 0 0 1-7.78-7.78l8.49-8.49a3.67 3.67 0 0 1 5.19 5.19l-8.49 8.48a1.83 1.83 0 0 1-2.59-2.59l7.78-7.78"/></svg>
@@ -119,7 +123,7 @@
           <input type="file" id="file" accept="image/*,application/pdf,.xlsx,.xls,.docx,.doc,.md,.markdown,.txt,.csv,.json,text/markdown,text/plain" multiple hidden>
           <!-- dictation: tap to record, tap again to stop; the clip is
                transcribed on this machine (whisper) and the words land in the
-               box above for editing. Hidden until the server says it can. -->
+               box above for editing. Shown dimmed, with a notice when pressed, if the server cannot. -->
           <button id="mic" type="button" aria-label="dictate" title="tap to dictate — tap again to stop" hidden>
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="2.5" width="6" height="11.5" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21M8.5 21h7"/></svg>
           </button>

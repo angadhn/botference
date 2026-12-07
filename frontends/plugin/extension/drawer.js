@@ -147,8 +147,9 @@
 //   onInterrupt()
 //   onTranscribeStatus()                → {ok, model} | {ok:false, reason}  (GET /transcribe)
 //                                         can this machine turn speech into
-//                                         text? The mic buttons stay hidden
-//                                         unless it says yes
+//                                         text? {ok:false, unavailable:true,
+//                                         reason} makes the mic buttons dimmed
+//                                         but pressable: a tap shows `reason`
 //   onTranscribe({audio_b64, mime})     → {ok, text, seconds} | {ok:false,error}
 //                                         (POST /transcribe) one recorded clip,
 //                                         as base64 JSON (the background worker
@@ -4302,7 +4303,8 @@ ${bubbleShellHtml()}`;
     function statusHtml(target) {
       const note = D.notes[target];
       const noteHtml = note
-        ? `<div class="status-chip${note.err ? ' err' : ''}">${esc(note.text)}</div>` : '';
+        ? `<div class="status-chip${note.err ? ' err' : ''}">${esc(note.text)}${note.dismissable
+          ? `<button class="nx" type="button" data-act="note-x" data-target="${esc(target)}" aria-label="dismiss">✕</button>` : ''}</div>` : '';
       const t = D.turns[target];
       const mode = turnMode(t);
       if (mode === 'waiting') return `<div class="status-chip"><span class="spin">◐</span>${esc(t.text)}</div>` + noteHtml;
@@ -4492,8 +4494,26 @@ ${bubbleShellHtml()}`;
     // comment is sent; nothing heard means nothing added: a strike is filed
     // bare, a highlight that was only ever going to carry the words is let go).
     const MIC_STOPS = Object.freeze(['keep', 'drop', 'finish']);
-    const MIC = { ok: false, target: null, mode: 'idle', rec: null, stream: null,
+    const MIC = { avail: 'unknown', reason: '', target: null, mode: 'idle', rec: null, stream: null,
       chunks: [], timer: null, stop: 'keep', box: null, caret: null, asked: 0 };
+    // THE AVAILABILITY of dictation on this computer, named, in one field
+    // (MIC.avail), moved only by micAvailSet, which refuses a move not in
+    // MIC_AVAIL_MOVES (a status is only ever replaced by an answer, never
+    // taken back to 'unknown'):
+    //   unknown      the companion has not answered yet; no button
+    //   ready        a model is there; a tap records
+    //   missing      no model or no whisper-cli; the button shows, dimmed, and
+    //                a tap says what is missing instead of recording
+    //   unsupported  this page has no microphone API; no button
+    const MIC_AVAILS = Object.freeze(['unknown', 'ready', 'missing', 'unsupported']);
+    const MIC_AVAIL_MOVES = Object.freeze({
+      unknown: ['ready', 'missing', 'unsupported'],
+      ready: ['missing', 'unsupported'],
+      missing: ['ready', 'unsupported'],
+      unsupported: ['ready', 'missing'],
+    });
+    const MIC_MISSING_TEXT = 'Dictation needs a speech-to-text model on this computer, and none is installed. '
+      + 'Ask your agent to set up dictation (see docs/dictation-setup.md), or keep typing.';
     const MIC_HINT = { asking: 'allow the microphone…', recording: 'recording… Enter or C/S/A to send, tap to stop',
       stopping: 'finishing the recording…', transcribing: 'transcribing…', tidying: 'making it terse…' };
     const TIDY_MIN_WORDS = 25;
@@ -4510,9 +4530,12 @@ ${bubbleShellHtml()}`;
     const micModeOf = target => (MIC.mode !== 'idle' && MIC.target === target ? MIC.mode : '');
     function micHtml(target) {
       const mode = micModeOf(target);
-      const title = mode === 'recording' ? 'tap to stop and transcribe'
+      const gone = MIC.avail === 'missing';
+      const title = gone ? 'dictation is not set up on this computer — tap to see why'
+        : mode === 'recording' ? 'tap to stop and transcribe'
         : mode ? micHint(mode) : 'tap to dictate — tap again to stop';
-      return `<button class="mic${mode ? ' ' + mode : ''}" data-act="mic" data-target="${esc(target)}" type="button" aria-label="dictate" aria-pressed="${mode === 'recording'}" title="${title}"${MIC.ok ? '' : ' hidden'}>${MIC_SVG}</button>`;
+      const shown = MIC.avail === 'ready' || gone;
+      return `<button class="mic${mode ? ' ' + mode : ''}${gone ? ' unavailable' : ''}" data-act="mic" data-target="${esc(target)}" type="button" aria-label="dictate" aria-pressed="${mode === 'recording'}" title="${title}"${shown ? '' : ' hidden'}>${MIC_SVG}</button>`;
     }
     // repaint just the mic buttons (and the hint beside the live one), so a
     // recording starting or stopping does not rebuild the whole drawer
@@ -4548,20 +4571,34 @@ ${bubbleShellHtml()}`;
     function micStatus() {
       // mount() and open() both ask, and the first opening does both at once:
       // the second asker shares the first one's answer rather than reading
-      // MIC.ok before it has arrived (a hotkey's dictate on a fresh page is
+      // MIC.avail before it has arrived (a hotkey's dictate on a fresh page is
       // exactly that second asker)
       const now = Date.now();
       if (MIC.query && now - MIC.asked < 2000) return MIC.query;
       MIC.asked = now;
       MIC.query = (async () => {
-        let ok = false;
-        if (micCapable()) {
-          try { const r = await cb('onTranscribeStatus')(); ok = !!(r && r.ok); } catch (_) { ok = false; }
-        }
-        if (ok !== MIC.ok) { MIC.ok = ok; paintMic(); }
-        return ok;
+        if (!micCapable()) { micAvailSet('unsupported'); return false; }
+        try {
+          const r = await cb('onTranscribeStatus')();
+          if (r && r.ok) micAvailSet('ready');
+          // an answer that says no (not an error reaching the companion)
+          else if (r && r.unavailable) micAvailSet('missing', String(r.reason || ''));
+        } catch (_) { /* no answer: stays as it was */ }
+        return MIC.avail === 'ready';
       })();
       return MIC.query;
+    }
+    // The one way MIC.avail changes. Refuses an unnamed value and a move the
+    // table does not allow; repaints when the answer changed.
+    function micAvailSet(next, reason) {
+      if (MIC_AVAILS.indexOf(next) < 0) return false;
+      if (next === MIC.avail) {
+        if (next !== 'missing' || (reason || '') === MIC.reason) return false;
+      } else if (MIC_AVAIL_MOVES[MIC.avail].indexOf(next) < 0) return false;
+      MIC.avail = next;
+      MIC.reason = next === 'missing' ? (reason || '') : '';
+      paintMic();
+      return true;
     }
     const stopTracks = stream => {
       if (stream) for (const tr of stream.getTracks()) { try { tr.stop(); } catch (_) { /* gone */ } }
@@ -4762,6 +4799,8 @@ ${bubbleShellHtml()}`;
     // A tap acts in two modes only: idle starts, recording stops. Asking,
     // stopping and transcribing are already on their way somewhere.
     function micTap(target) {
+      // no model here: say so in place, never record
+      if (MIC.avail === 'missing') { note(target, MIC.reason || MIC_MISSING_TEXT, true, true); return; }
       if (MIC.mode === 'idle') { micStart(target); return; }
       if (MIC.mode === 'recording') micStop('keep');
     }
@@ -8566,6 +8605,7 @@ ${bubbleShellHtml()}`;
       'help-close': () => closeHelp(),
       'relay': (btn) => { if (!btn.disabled) doRelay(btn.dataset.agent); },
       'mic': (btn, target) => micTap(target),
+      'note-x': (btn, target) => note(target, ''),
       'dict-swap': (btn, target) => dictSwap(target),
       'fresh': (btn) => { if (!btn.disabled) doRelay(btn.dataset.agent, 'fresh'); },
       'verb': (btn) => setVerbosity(btn.dataset.level),
@@ -9570,9 +9610,9 @@ ${bubbleShellHtml()}`;
       return changed;
     }
 
-    function note(target, text, err) {
+    function note(target, text, err, dismissable) {
       const key = target == null ? PAGE_TARGET : target;
-      if (text) D.notes[key] = { text, err: !!err };
+      if (text) D.notes[key] = { text, err: !!err, dismissable: !!dismissable };
       else delete D.notes[key];
       render();
     }
@@ -13435,8 +13475,9 @@ ${bubbleShellHtml()}`;
         if (!o.dictate) return;
         // still the same new comment by the time the answer is in: a second
         // selection meanwhile has its own beginNew, and its own dictate
-        const go = ok => { if (ok && MIC.mode === 'idle' && D.pending === anchor) micStart('__new__'); };
-        if (MIC.ok) go(true); else Promise.resolve(micStatus()).then(go, () => {});
+        const go = () => { if (MIC.mode === 'idle' && D.pending === anchor) micTap('__new__'); };
+        const known = () => MIC.avail === 'ready' || MIC.avail === 'missing';
+        if (known()) go(); else Promise.resolve(micStatus()).then(() => { if (known()) go(); }, () => {});
       };
       // WHERE THE READER HAS ASKED FOR BUBBLES, a new comment starts in one
       // too — beside the passage it is about, with the panel left shut. The

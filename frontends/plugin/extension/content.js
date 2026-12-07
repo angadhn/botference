@@ -3814,7 +3814,7 @@
       onTranscribeStatus: async () => {
         const r = await api('GET', '/transcribe');
         if (!r.ok) return failure(r);
-        return (r.data && r.data.ok) ? { ok: true, model: r.data.model } : { ok: false, reason: (r.data && r.data.reason) || '' };
+        return (r.data && r.data.ok) ? { ok: true, model: r.data.model } : { ok: false, unavailable: true, reason: (r.data && r.data.reason) || '' };
       },
       onTranscribe: async ({ audio_b64, mime }) => {
         const r = await api('POST', '/transcribe', { audio_b64, mime, lang: 'en' });

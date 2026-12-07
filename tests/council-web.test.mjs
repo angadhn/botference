@@ -3124,6 +3124,26 @@ test('dictation: tap, tap posts the clip to /transcribe and the words land at th
   assert.doesNotMatch(doc.querySelector('.composer-hint').textContent, /recording|transcribing/);
 });
 
+test('dictation: without a model the mic still shows, a tap shows a dismissable notice and never records (happy-dom)',
+  { skip: HAPPY ? false : 'happy-dom not installed (cd tests && npm install)' }, async t => {
+  const reason = 'Dictation needs a speech-to-text model on this computer, and none is installed. Ask your agent to set up dictation (see docs/dictation-setup.md), or keep typing.';
+  const { doc, posts, rec } = await mkMicHarness(t, { status: { ok: false, model: '', missing: 'model', reason } });
+  const mic = doc.getElementById('mic');
+  const notice = doc.getElementById('dict-notice');
+  assert.equal(mic.hidden, false, 'the button is not hidden');
+  assert.equal(mic.classList.contains('unavailable'), true, 'dimmed');
+  assert.equal(notice.hidden, true);
+  mic.click();
+  await new Promise(r => setTimeout(r, 30));
+  assert.equal(notice.hidden, false);
+  assert.equal(notice.textContent.replace(/\s+/g, ' ').includes(reason), true);
+  assert.equal(rec.gum, 0, 'the microphone was not asked for');
+  assert.equal(mic.classList.contains('recording'), false);
+  assert.equal(posts.filter(p => p.url === '/dictation/transcribe').length, 0);
+  doc.getElementById('dict-notice-x').click();
+  assert.equal(notice.hidden, true, 'dismissed');
+});
+
 test('dictation: Esc while recording throws the clip away; no request (happy-dom)',
   { skip: HAPPY ? false : 'happy-dom not installed (cd tests && npm install)' }, async t => {
   const { w, doc, posts, rec } = await mkMicHarness(t);
@@ -3136,12 +3156,6 @@ test('dictation: Esc while recording throws the clip away; no request (happy-dom
   assert.equal(posts.filter(p => p.url === '/dictation/transcribe').length, 0);
   assert.equal(rec.stopped, 1);
   assert.equal(doc.getElementById('input').value, '');
-});
-
-test('dictation: the mic stays hidden when the server cannot transcribe (happy-dom)',
-  { skip: HAPPY ? false : 'happy-dom not installed (cd tests && npm install)' }, async t => {
-  const { doc } = await mkMicHarness(t, { status: { ok: false, reason: 'no whisper model' } });
-  assert.equal(doc.getElementById('mic').hidden, true);
 });
 
 // ------------------------------------------------- failures the page must survive

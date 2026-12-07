@@ -55,11 +55,37 @@ export function modelPath() {
   return '';
 }
 
-/** Is transcription possible on this machine? {ok, model, reason} — the
- *  answer the mic button reads before it shows itself. */
+/** Is the whisper program there? A bare name is looked up on PATH (plus the
+ *  usual Homebrew folders, which a launch agent's PATH often lacks); a path is
+ *  checked as it is. */
+export function whisperBinAvailable() {
+  const isExec = p => { try { return fs.statSync(p).isFile() && (fs.accessSync(p, fs.constants.X_OK), true); } catch { return false; } };
+  if (WHISPER_BIN.includes('/')) return isExec(WHISPER_BIN);
+  const dirs = String(process.env.PATH || '').split(path.delimiter).concat(['/opt/homebrew/bin', '/usr/local/bin']);
+  return dirs.filter(Boolean).some(d => isExec(path.join(d, WHISPER_BIN)));
+}
+
+/** What the mic button says when it is pressed and nothing can transcribe.
+ *  One plain sentence naming what is missing; `missing` is 'bin', 'model' or
+ *  'both'. */
+export function dictationMissingText(missing) {
+  const what = missing === 'bin' ? ['the whisper-cli program', 'it is not']
+    : missing === 'both' ? ['the whisper-cli program and a speech-to-text model', 'neither is']
+    : ['a speech-to-text model', 'none is'];
+  return `Dictation needs ${what[0]} on this computer, and ${what[1]} installed. `
+    + 'Ask your agent to set up dictation (see docs/dictation-setup.md), or keep typing.';
+}
+
+/** Is transcription possible on this machine? {ok, model, reason, missing} —
+ *  the answer the mic button reads. Never hides the button: a no here is what
+ *  the button tells the person when pressed. */
 export function whisperStatus() {
   const model = modelPath();
-  if (!model) return { ok: false, model: '', reason: 'no whisper model on this machine (~/.botference/models/ggml-large-v3-turbo.bin)' };
+  const hasBin = whisperBinAvailable();
+  if (!model || !hasBin) {
+    const missing = !model && !hasBin ? 'both' : !model ? 'model' : 'bin';
+    return { ok: false, model: model || '', missing, reason: dictationMissingText(missing) };
+  }
   return { ok: true, model, bin: WHISPER_BIN };
 }
 
@@ -112,8 +138,9 @@ export function cleanTranscript(raw) {
 export async function transcribeAudio({ buffer, mime = '', lang = 'en' } = {}) {
   if (!buffer || !buffer.length) throw new Error('no audio');
   if (buffer.length > MAX_AUDIO_BYTES) throw new Error('clip too long');
-  const model = modelPath();
-  if (!model) throw new Error(whisperStatus().reason);
+  const status = whisperStatus();
+  if (!status.ok) throw new Error(status.reason);
+  const model = status.model;
   const started = Date.now();
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bf-stt-'));
   try {

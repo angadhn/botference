@@ -21,6 +21,25 @@ let pass = 0, fail = 0; const failures = [];
 const ok = (name, cond, detail) => { if (cond) pass++; else { fail++; failures.push(name + (detail ? '\n      ' + detail : '')); } };
 
 ok('status ok with a model on disk', T.whisperStatus().ok === true);
+{
+  // a machine with neither the program nor a model: a fresh copy of the module reads the env again
+  const keep = { b: process.env.BOTFERENCE_WHISPER_BIN, m: process.env.BOTFERENCE_WHISPER_MODEL, h: process.env.HOME };
+  const nope = path.join(dir, 'nothing-here');
+  process.env.BOTFERENCE_WHISPER_BIN = path.join(nope, 'whisper-cli'); process.env.BOTFERENCE_WHISPER_MODEL = path.join(nope, 'm.bin');
+  process.env.HOME = nope;
+  const N = await import('../../shared/transcribe.mjs?empty');
+  const st = N.whisperStatus();
+  ok('no program and no model: not ok, both missing', st.ok === false && st.missing !== 'bin' && /needs/.test(st.reason));
+  ok('the sentence is plain and points at the setup doc', /^Dictation needs .* on this computer, and .* installed\. Ask your agent to set up dictation \(see docs\/dictation-setup\.md\), or keep typing\.$/.test(st.reason));
+  ok('model-only and program-only wording differ', N.dictationMissingText('model') !== N.dictationMissingText('bin') && /whisper-cli/.test(N.dictationMissingText('bin')));
+  const r = await N.transcribeRequest({ audio_b64: Buffer.from('abc').toString('base64'), mime: 'audio/webm' });
+  ok('POST error is that sentence, status unchanged (500)', r.status === 500 && r.body.error === st.reason, JSON.stringify(r));
+  // the program there but no model
+  process.env.BOTFERENCE_WHISPER_BIN = stub;
+  const M = await import('../../shared/transcribe.mjs?modelless');
+  ok('program present, model missing says model', M.whisperStatus().missing === 'model' && /speech-to-text model/.test(M.whisperStatus().reason));
+  Object.assign(process.env, { BOTFERENCE_WHISPER_BIN: keep.b, BOTFERENCE_WHISPER_MODEL: keep.m, HOME: keep.h });
+}
 ok('cleaner joins lines and drops markers', T.cleanTranscript(' [BLANK_AUDIO]\n Hello there,\nthis is a test.\n(silence)\n') === 'Hello there, this is a test.');
 
 // a real (tiny) audio file so ffmpeg has something to convert: half a second of silence

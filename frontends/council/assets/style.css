@@ -692,6 +692,11 @@ main { position: relative }
 #mic.transcribing::before { content: ''; position: absolute; inset: 2px; border-radius: 50%;
   border: 2px solid transparent; border-top-color: currentColor; animation: spin .8s linear infinite }
 .composer-hint.live { color: var(--fg) }
+#mic.unavailable { opacity: .45 }
+.dict-notice { display: flex; gap: .5rem; align-items: flex-start; margin: 0 .9rem .25rem;
+  font: .78rem/1.4 var(--sans); color: var(--muted) }
+.dict-notice[hidden] { display: none }
+.dict-notice button { border: 0; background: none; color: inherit; cursor: pointer; padding: 0 .2rem }
 #input { display: block; width: 100%; border: 0; background: none; resize: none;
   color: var(--fg); font: 16px/1.55 var(--sans); padding: .85rem 1rem .3rem;
   max-height: 9.8rem; overflow-y: auto }
