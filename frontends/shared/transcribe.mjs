@@ -38,6 +38,17 @@ const EXT = { 'audio/webm': 'webm', 'audio/ogg': 'ogg', 'audio/mp4': 'm4a', 'aud
   'audio/wav': 'wav', 'audio/x-wav': 'wav', 'audio/aac': 'aac', 'audio/x-m4a': 'm4a',
   'video/mp4': 'mp4', 'video/webm': 'webm' };
 
+/** Every engine POST /transcribe knows, in one place. An ABSENT `engine`
+ *  means whisper (old shortcuts); a present but unknown one is refused. */
+export const TRANSCRIBE_ENGINES = Object.freeze(['whisper', 'claude-code', 'cohere']);
+/** → {engine} for a request body, or {error} when it names an unknown engine. */
+export function resolveEngine(data) {
+  const e = data && data.engine;
+  if (e === undefined || e === null || e === '') return { engine: 'whisper' };
+  if (typeof e === 'string' && TRANSCRIBE_ENGINES.includes(e)) return { engine: e };
+  return { error: `unknown engine; use one of ${TRANSCRIBE_ENGINES.join(', ')}` };
+}
+
 /** The model file the engine will use, or '' when none is on disk. */
 export function modelPath() {
   for (const p of MODEL_CANDIDATES) { try { if (fs.statSync(p).isFile()) return p; } catch { } }
@@ -52,7 +63,7 @@ export function whisperStatus() {
   return { ok: true, model, bin: WHISPER_BIN };
 }
 
-function run(cmd, args, { timeout = RUN_TIMEOUT_MS, input } = {}) {
+export function run(cmd, args, { timeout = RUN_TIMEOUT_MS, input } = {}) {
   return new Promise((resolve, reject) => {
     let out = '', err = '';
     let p;
@@ -65,6 +76,19 @@ function run(cmd, args, { timeout = RUN_TIMEOUT_MS, input } = {}) {
     p.on('close', code => { clearTimeout(t); code === 0 ? resolve({ out, err }) : reject(new Error(`${cmd} exited ${code}: ${err.trim().split('\n').slice(-3).join(' | ')}`)); });
     if (input) { p.stdin.end(input); }
   });
+}
+
+/** Write `buffer` into the private temp dir `dir` and make `dir/out.wav`
+ *  (16 kHz mono) with ffmpeg. Returns {wav, seconds}. The caller owns `dir`
+ *  and removes it. */
+export async function convertToWav({ buffer, mime = '', dir }) {
+  const ext = EXT[String(mime).split(';')[0].trim().toLowerCase()] || 'bin';
+  // distinct names: a clip that is already a WAV must not be converted onto itself
+  const src = path.join(dir, `in.${ext}`);
+  const wav = path.join(dir, 'out.wav');
+  fs.writeFileSync(src, buffer, { mode: 0o600 });
+  await run(FFMPEG_BIN, ['-y', '-loglevel', 'error', '-i', src, '-ar', '16000', '-ac', '1', '-f', 'wav', wav], { timeout: 60_000 });
+  return { wav, seconds: Math.max(0, (fs.statSync(wav).size - 44) / 32000) };
 }
 
 /** Clean whisper-cli's stdout into one paragraph of text. With `-nt` it prints
@@ -92,14 +116,8 @@ export async function transcribeAudio({ buffer, mime = '', lang = 'en' } = {}) {
   if (!model) throw new Error(whisperStatus().reason);
   const started = Date.now();
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bf-stt-'));
-  const ext = EXT[String(mime).split(';')[0].trim().toLowerCase()] || 'bin';
-  // distinct names: a clip that is already a WAV must not be converted onto itself
-  const src = path.join(dir, `in.${ext}`);
-  const wav = path.join(dir, 'out.wav');
   try {
-    fs.writeFileSync(src, buffer);
-    await run(FFMPEG_BIN, ['-y', '-loglevel', 'error', '-i', src, '-ar', '16000', '-ac', '1', '-f', 'wav', wav], { timeout: 60_000 });
-    const seconds = Math.max(0, (fs.statSync(wav).size - 44) / 32000);
+    const { wav, seconds } = await convertToWav({ buffer, mime, dir });
     const args = ['-m', model, '-f', wav, '-nt', '-np'];
     // an English-only model refuses other language tags; a multilingual one
     // is told the language so it does not spend the first seconds guessing

@@ -37,7 +37,8 @@ import { attachWs } from '../review/ws.mjs';
 import * as keys from '../shared/keys.mjs';
 import { isLocalDirect } from '../shared/local.mjs';
 import { formatDictation } from '../shared/dictation-cleanup.mjs';
-import { transcribeRequest, whisperStatus } from '../shared/transcribe.mjs';
+import { transcribeRequest, whisperStatus, resolveEngine } from '../shared/transcribe.mjs';
+import { cohereTranscribeRequest, cohereStatus, prewarmCohere } from '../shared/cohere-transcribe.mjs';
 import { claudeDictationStatus, attachClaudeDictation, claudeTranscribeRequest, noteTranscriptionUpload, transcriptionUploadStatus } from '../shared/claude-dictation.mjs';
 import * as projectNetwork from '../shared/project-network.mjs';
 import { Presence } from './presence.mjs';
@@ -1250,17 +1251,22 @@ export function handler(req, res) {
     readBody(req, res, 16 * 1024 * 1024, async data => {
       const abort = new AbortController();
       res.on('close', () => { if (!res.writableEnded) abort.abort(); });
-      let r = data?.engine === 'claude-code'
-        ? await claudeTranscribeRequest(data, {signal:abort.signal}) : await transcribeRequest(data);
+      // absent engine = whisper (old shortcuts); an unknown one is a 400
+      const picked = resolveEngine(data);
+      let r;
+      if (picked.error) r = { status: 400, body: { ok: false, error: picked.error } };
+      else if (picked.engine === 'claude-code') r = await claudeTranscribeRequest(data, {signal:abort.signal});
+      else if (picked.engine === 'cohere') r = await cohereTranscribeRequest(data);
+      else r = await transcribeRequest(data);
       r = await formatDictation(data, r, {signal:abort.signal});
-      noteTranscriptionUpload(data?.engine, r, data);
+      noteTranscriptionUpload(picked.engine, r, data);
       if (res.destroyed) return;
       res.writeHead(r.status, JSON_HEAD).end(JSON.stringify(r.body));
     });
     return;
   }
   if (req.method === 'GET' && transcriptionPath) {
-    res.writeHead(200, JSON_HEAD).end(JSON.stringify({ ok: true, ...whisperStatus(), claude:claudeDictationStatus(), last_upload:transcriptionUploadStatus() }));
+    res.writeHead(200, JSON_HEAD).end(JSON.stringify({ ok: true, ...whisperStatus(), claude:claudeDictationStatus(), cohere:cohereStatus(), last_upload:transcriptionUploadStatus() }));
     return;
   }
   // a checklist tick: the item's text and its new state, to the bridge, which
@@ -1425,6 +1431,7 @@ if (process.env.COUNCIL_NO_LISTEN !== '1') {
     },
   });
   server.listen(PORT, '127.0.0.1', () => {
+    prewarmCohere();   // only when BOTFERENCE_COHERE_PREWARM=1 (default: lazy)
     console.log(`Council live at http://localhost:${server.address().port} — workspace: ${ROOT}`);
     if (GATED) console.log('hosted mode: password-gated (COUNCIL_PASSWORD)');
     if (NO_AUTH && HOSTED) console.log('WARNING: --no-auth — this server answers ANYONE who reaches it');

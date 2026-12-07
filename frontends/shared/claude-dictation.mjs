@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {spawn} from 'node:child_process';
 import {setTimeout as delay} from 'node:timers/promises';
-import {MAX_AUDIO_BYTES} from './transcribe.mjs';
+import {MAX_AUDIO_BYTES, TRANSCRIBE_ENGINES} from './transcribe.mjs';
 import {cleanupFormat} from './dictation-cleanup.mjs';
 
 const worker = process.env.FNDICTATE_CLAUDE_WORKER || path.join(os.homedir(), 'Developer/FnDictate/build/Fn Dictate Claude Bridge.app/Contents/MacOS/ClaudeBridge');
@@ -28,7 +28,7 @@ export function noteTranscriptionUpload(engine, result, context = {}) {
   ];
   lastUpload = Object.freeze({
     completed_at: new Date().toISOString(),
-    engine: engine === 'claude-code' ? 'claude-code' : 'whisper',
+    engine: TRANSCRIBE_ENGINES.includes(engine) ? engine : 'whisper',
     status: Number(result?.status) || 500,
     app_context_present: Boolean(String(context?.origin_app || '').trim()),
     ...(process.env.FNDICTATE_DEBUG_APP_CONTEXT === '1' ? {debug_origin_app: typeof context?.origin_app === 'string' ? context.origin_app.replace(/[\u0000-\u001f\u007f]/g, '').slice(0, 120) : null} : {}),

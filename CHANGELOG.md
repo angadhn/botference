@@ -2,6 +2,7 @@
 
 ## 2026-12-07
 
+- **Cohere Transcribe 2 as a third local dictation engine.** `POST /transcribe` with `"engine":"cohere"` (optional `"cohere_mode":"verbatim"`) transcribes on this Mac with a resident local model; no `engine` is still Whisper, and an unknown engine is now a 400 instead of Whisper. Install with `scripts/setup-cohere-transcribe.sh`. Email and message cleanup applies as for Whisper. See docs/council-cohere-dictation.md.
 - **Remove a read clipping from your Reading list; pasting a link again never makes a second file; collections hold 500.** Your Hub can now take a clipping you have read off its collection's list (`clip-remove`): only a name already on a list is taken off, the file stays in your clippings folder, and nothing about comments or published replies changes. Pasting the link of a clipping whose file is already in the folder (listed or not) puts that same file back on the paste collection, with the same id, instead of writing `Title 2.md`; it is looked for before the page is fetched and again after redirects. A collection may now hold 500 files (it was 100), or none.
 
 ## 2026-12-06

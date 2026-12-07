@@ -653,6 +653,8 @@ your cursor was, for you to edit before sending — nothing is sent on its
 own. The speech-to-text model lives in `~/.botference/models`; if there
 is none there, Superwhisper's copy is used when it is installed. Nothing
 leaves the machine. The button only shows when the Mac has a model.
+Shortcuts can also ask for a second local engine, Cohere Transcribe 2
+(`"engine":"cohere"`; see docs/council-cohere-dictation.md).
 
 It works from a phone over the tunnel, because the tunnel address is
 HTTPS and browsers only allow the microphone on HTTPS pages (and on
