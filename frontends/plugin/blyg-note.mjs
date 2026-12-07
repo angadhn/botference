@@ -31,7 +31,7 @@ import { stripMore } from './more.mjs';
 import { withRuns } from './export.mjs';
 import { ownerTyped, AGENT_TEXT_MODES, READER_HAND_MODES, generatedLines, studioInstruction, handOf } from './tkgaps.mjs';
 import { urlRefusal } from './netguard.mjs';
-import { escapePassageLine, byReference, labelOf, readVersion, responseOf, canRespond, TK_MARK } from './note-quotes.mjs';
+import { escapePassageLine, byReference, labelOf, readVersion, responseOf, RESPONSE_MODES, canRespond, TK_MARK } from './note-quotes.mjs';
 
 const Grammar = createRequire(import.meta.url)('./extension/tkgrammar.js');
 
@@ -915,10 +915,19 @@ export function pageTitleOf(page) {
   if (t.length > PAGE_TITLE_CHARS) t = t.slice(0, PAGE_TITLE_CHARS).replace(/\s+\S*$/, '').trim();
   return t;
 }
+/** Whether a POST made from this page answers it: the owner's own choice on the page when made; else a Blygger post's page is
+ *  answered (responseOf), and so is any web page the post QUOTES (a highlight on it is what the post is about). Only for blyg posts:
+ *  the Obsidian and Studio exports keep responseOf's default. */
+// `implicit: false` leaves out the quoted-page default, for the one rule that yields to an act toward a person: a lone link to
+// another blyg's post (blyg-run) makes the post a reply to that post when the page is answered only by default.
+export const answersPage = (page, { implicit = true } = {}) => {
+  if (page && RESPONSE_MODES.includes(page.export_response)) return page.export_response === 'response';
+  return responseOf(page) === 'response' || (implicit && !!(page && Array.isArray(page.threads) && page.threads.some(t => t && String(t.quote || '').trim())));
+};
 /** The one target a post on this page responds to (`blyg_stub_of`), or null: a Blygger post (origin, id, the version read), or an
- *  ordinary web page ({url, title?}); only when the owner marked the page a response. */
-export function stubOfPage(page) {
-  if (!(responseOf(page) === 'response' && canRespond(page))) return null;
+ *  ordinary web page ({url, title?}); when the post answers the page (answersPage). */
+export function stubOfPage(page, { implicit = true } = {}) {
+  if (!(answersPage(page, { implicit }) && canRespond(page))) return null;
   const item = blygItemOf(page);
   if (item) return { origin: item.origin, id: item.id, version: readVersion(page, { id: item.id, version: item.version }) };
   const webPage = isWebUrl(page.url) ? safeWebUrl(page.url) : '';
@@ -1105,9 +1114,11 @@ export function renderShortNote({ page, threads, home, now, slug, id = '', earli
   }
   const title = ownTitle || titleOf(titleSource);
   // the page's own target first; else a lone link's post (only when the post quotes no blyg post: the caller checked, and so does this)
-  const linked = !stubOfPage(page) && !sources.length && linkStub && linkStub.id && linkStub.page ? linkStub : null;
-  const stubOf = stubOfPage(page) || (linked ? { origin: linked.origin, id: linked.id, version: linked.version } : null);
-  if (stubOfPage(page) && item) sources.push(item.page);
+  // (the quoted-page default yields to a lone link: firm = the owner's choice or a Blygger post's page)
+  const firm = stubOfPage(page, { implicit: false });
+  const linked = !firm && !sources.length && linkStub && linkStub.id && linkStub.page ? linkStub : null;
+  const stubOf = firm || (linked ? { origin: linked.origin, id: linked.id, version: linked.version } : null) || stubOfPage(page);
+  if (firm && item) sources.push(item.page);
   if (linked) sources.push(linked.page);
   const day = dayOf(now, home && home.timezone);
   const dateOk = d => /^\d{4}-\d\d-\d\d$/.test(String(d || ''));

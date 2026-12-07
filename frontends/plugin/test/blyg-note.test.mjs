@@ -80,12 +80,17 @@ test('blyg_stub_of.id is a quoted string, so an id a YAML 1.1 reader would take 
   }
 });
 
-test('an ordinary page: the plain web quote whose last paragraph is the bare URL; no stub unless the owner said response', () => {
+test('an ordinary page: the plain web quote whose last paragraph is the bare URL; a post that quotes the page answers it unless the owner said not', () => {
   const page = webPage([thread('t1', 'Hiring is slowing for junior roles.', 'This matches what I see.')]);
-  const r = make(page, page.threads);
+  const r = make({ ...page, export_response: 'not-a-response' }, page.threads);
   assert.ok(r.ok, r.error);
   assert.match(r.text, /\n---\nThis matches what I see\.\n\n> Hiring is slowing for junior roles\.\n>\n> https:\/\/news\.example\.test\/a\/story\?id=7\n$/);
-  assert.ok(!/blyg_stub_of|blyg_sources/.test(r.text));
+  assert.ok(!/blyg_stub_of|blyg_sources/.test(r.text), 'the owner said it is not a response');
+  // no choice made: quoting the page makes the post a response to it
+  assert.match(make(page, page.threads).text, /blyg_stub_of:\n {2}url: "https:\/\/news\.example\.test\/a\/story\?id=7"\n {2}title: "A story"\n---/);
+  // a page note with no highlight is not a response by default
+  const plain = webPage([thread('t1', '', 'Just my words.')]);
+  assert.ok(!/blyg_stub_of/.test(make(plain, plain.threads).text));
   const resp = make({ ...page, export_response: 'response' }, page.threads);
   assert.match(resp.text, /blyg_stub_of:\n {2}url: "https:\/\/news\.example\.test\/a\/story\?id=7"\n {2}title: "A story"\n---/);
   // a page with no title: the url alone (the site shows the host name)
@@ -121,7 +126,8 @@ test('a post\'s one target: the same for every version read and every title the 
   const w = webPage(t, { export_response: 'response' });
   assert.equal(N.stubTargetOf(N.stubOfPage(w)), 'page https://news.example.test/a/story?id=7');
   assert.equal(N.stubTargetOf(N.stubOfPage({ ...w, title: 'Renamed' })), N.stubTargetOf(N.stubOfPage(w)));
-  assert.equal(N.stubTargetOf(N.stubOfPage(webPage(t))), '');
+  assert.equal(N.stubTargetOf(N.stubOfPage(webPage(t))), N.stubTargetOf(N.stubOfPage(w)), 'quoting the page answers it');
+  assert.equal(N.stubTargetOf(N.stubOfPage(webPage(t, { export_response: 'not-a-response' }))), '');
   const b = blygPage([thread('t1', PASSAGE, 'x', { blyg: stamp() })]);
   assert.equal(N.stubTargetOf(N.stubOfPage(b)), `post ${ORIGIN}${ID}`);
   const later = blygPage([thread('t1', PASSAGE, 'x', { blyg: stamp({ version: 3 }) })]);

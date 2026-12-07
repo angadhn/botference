@@ -2066,7 +2066,7 @@ test('A LONE LINK: a new post that quotes no blyg post and answers nothing, link
   };
   const asked = [];
   const detectLink = async url => { asked.push(url); return answers[url] || { status: 'not-a-blyg' }; };
-  const web = words => ({ url: 'https://news.example.test/a/story', title: 'A story', threads: [{ id: 't1', quote: 'Hiring is slowing.', msgs: [mine(words, { ts: '1' })] }] });
+  const web = words => ({ url: 'https://news.example.test/a/story', export_response: 'not-a-response', title: 'A story', threads: [{ id: 't1', quote: 'Hiring is slowing.', msgs: [mine(words, { ts: '1' })] }] });
   const tryWith = async (page, extra = {}, cfg = home) => {
     const b = boot(rig, { page, config: cfg, extra: { detectLink, ...extra } });
     const r = await b.start();
@@ -2077,6 +2077,15 @@ test('A LONE LINK: a new post that quotes no blyg post and answers nothing, link
     await b.pub.cancel({ id: v.id, token: v.token });
     return { r, b, v, text };
   };
+  // (these pages say 'not-a-response', so the quoted page's default stays out of the way; with no choice made, a lone link still
+  // wins over the default, and without one the quoted page is the target)
+  {
+    const open = words => ({ ...web(words), export_response: undefined });
+    let y = await tryWith(open(`Agree with [this post](${FPOST}).`));
+    assert.match(y.text, /blyg_stub_of:\n  origin: "https:\/\/friend\.example\.test\/blyg\/"/, 'a lone link beats the quoted-page default');
+    y = await tryWith(open(`[One](${FPOST}) and [two](${FRIEND}t/${OTHER}/).`));
+    assert.match(y.text, /blyg_stub_of:\n  url: "https:\/\/news\.example\.test\/a\/story"/, 'no lone link: the quoted page is the target');
+  }
   // exactly one linked post (with an ordinary link beside it): a response, verified, with its source
   let x = await tryWith(web(`Agree with [this post](${FPOST}) and [the news](https://news.example.test/x).`));
   assert.ok(x.r.ok, x.r.error);
@@ -2126,7 +2135,7 @@ test('A LONE LINK, kept: a new version keeps the response target the post was pu
   const FPOST = `${FRIEND}t/${FID}/`;
   let on = true;
   const detectLink = async url => (on && url === FPOST ? { status: 'blyg', item: { origin: FRIEND, id: FID, version: 3, page: FPOST, author: 'A Friend' } } : { status: 'not-a-blyg' });
-  const page = { url: 'https://news.example.test/a/story', title: 'A story', threads: [{ id: 't1', quote: 'Q.', msgs: [mine(`See [this](${FPOST}).`, { ts: '1' })] }] };
+  const page = { url: 'https://news.example.test/a/story', export_response: 'not-a-response', title: 'A story', threads: [{ id: 't1', quote: 'Q.', msgs: [mine(`See [this](${FPOST}).`, { ts: '1' })] }] };
   const b = boot(rig, { page, config: home, extra: { detectLink } });
   await b.start(); await until(() => b.mode() === 'planned', 'planned');
   let v = b.pub.current();
@@ -2139,7 +2148,7 @@ test('A LONE LINK, kept: a new version keeps the response target the post was pu
   assert.match(fs.readFileSync(path.join(rig.top, recOf(v).note_rel), 'utf8'), new RegExp(`blyg_stub_of:\\n  origin: "${FRIEND}"\\n  id: "${FID}"`));
   await b.pub.cancel({ id: v.id, token: v.token });
   // a post published WITHOUT a target, then a link added: no target appears on its new version
-  const p2 = { url: 'https://news.example.test/b', title: 'B', threads: [{ id: 't1', quote: 'Q.', msgs: [mine('Plain words.', { ts: '1' })] }] };
+  const p2 = { url: 'https://news.example.test/b', export_response: 'not-a-response', title: 'B', threads: [{ id: 't1', quote: 'Q.', msgs: [mine('Plain words.', { ts: '1' })] }] };
   const c = boot(rig, { page: p2, config: home, extra: { detectLink: async () => ({ status: 'blyg', item: { origin: FRIEND, id: FID, version: 3, page: FPOST, author: 'A Friend' } }) } });
   await c.start(); await until(() => c.mode() === 'planned', 'planned c');
   v = c.pub.current(); await c.pub.confirm({ id: v.id, token: v.token }); await until(() => c.mode() === 'published', 'published c');
@@ -2160,7 +2169,7 @@ test('A lone-link response and a header republish that adds held-back messages p
   const FPOST = `${FRIEND}t/${FID}/`;
   const yes = { status: 'blyg', item: { origin: FRIEND, id: FID, version: 3, page: FPOST, author: 'A Friend' } };
   // 2. one click, a lone link: publishes straight, the reason recorded
-  const page = { url: 'https://news.example.test/a', title: 'A', threads: [{ id: 't1', quote: 'Q.', msgs: [mine(`See [this](${FPOST}).`, { ts: '1', channel: 'drawer' })] }] };
+  const page = { url: 'https://news.example.test/a', export_response: 'not-a-response', title: 'A', threads: [{ id: 't1', quote: 'Q.', msgs: [mine(`See [this](${FPOST}).`, { ts: '1', channel: 'drawer' })] }] };
   const pristine = JSON.stringify(page);
   const b = boot(rig, { page, config: home, extra: { detectLink: async () => yes } });
   const r = await b.start('t1', 'one', 'never'); assert.ok(r.ok, r.error);
@@ -2182,7 +2191,7 @@ test('A lone-link response and a header republish that adds held-back messages p
   assert.ok((await first).ok);
   await until(() => c.mode() === 'published', 'published c');
   // …concurrently: three links of 60 ms each are all answered within a bound of 150 ms (one after another would take 180)
-  const three = { url: 'https://news.example.test/b', title: 'B', threads: [{ id: 't1', quote: 'Q.', msgs: [mine(`[a](${FPOST}) [b](https://n.example.test/1) [c](https://n.example.test/2)`, { ts: '1', channel: 'drawer' })] }] };
+  const three = { url: 'https://news.example.test/b', export_response: 'not-a-response', title: 'B', threads: [{ id: 't1', quote: 'Q.', msgs: [mine(`[a](${FPOST}) [b](https://n.example.test/1) [c](https://n.example.test/2)`, { ts: '1', channel: 'drawer' })] }] };
   const d = boot(rig, { page: three, config: home, extra: { linkCheckMs: 150, detectLink: url => sleep(60).then(() => (url === FPOST ? yes : { status: 'not-a-blyg' })) } });
   await d.start('t1', 'one', 'never'); await until(() => d.mode() === 'published', 'published d');
   v = d.pub.current();
@@ -2194,7 +2203,7 @@ test('A lone-link response and a header republish that adds held-back messages p
   assert.ok(!/blyg_stub_of/.test(fs.readFileSync(path.join(rig.top, recOf(v).note_rel), 'utf8')), 'a link not checked in time sets no target');
   await until(() => e.mode() === 'published', 'e published (one click, nothing to look at)');
   // 4. a post published "up to here", then the header with one click: the whole thread goes out (further, recorded)
-  const up = { url: 'https://news.example.test/c', title: 'C', threads: [{ id: 't1', quote: 'Q.', msgs: [mine('One.', { ts: '1', channel: 'drawer' }), mine('Two.', { ts: '2', channel: 'drawer' })] }] };
+  const up = { url: 'https://news.example.test/c', export_response: 'not-a-response', title: 'C', threads: [{ id: 't1', quote: 'Q.', msgs: [mine('One.', { ts: '1', channel: 'drawer' }), mine('Two.', { ts: '2', channel: 'drawer' })] }] };
   const f = boot(rig, { page: up, config: home, extra: { detectLink: async () => ({ status: 'not-a-blyg' }) } });
   await f.pub.start({ page: f.pages.get(up.url), threadId: 't1', scope: 'one', shown: 'never', extent: 'upto', upto: '1' });
   await until(() => f.mode() === 'published', 'f published');

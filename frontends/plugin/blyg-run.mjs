@@ -1124,7 +1124,7 @@ export function createPublisher(deps) {
     if (!first.ok) return fail(409, first.error);
     // A LONE LINK: a new post that quotes no blyg post and answers nothing, whose words link to exactly one other blyg's post, is a
     // response to that post (only a new post: a published one never gains a target on a later edit)
-    const linkStub = !stubOfPage(page) && !(first.sources || []).length ? await lonePostLink(linkTargetsOf(picked, points), id) : null;
+    const linkStub = !stubOfPage(page, { implicit: false }) && !(first.sources || []).length ? await lonePostLink(linkTargetsOf(picked, points), id) : null;
     if (linkStub) first = renderShortNote({ page, threads: picked, home: S, now, slug: 'x', earlier, points, linkStub, prompts });
     if (S.escape === 'liquid' && showsLiquid(first.text)) return fail(409, LIQUID_SAY);
     // EVERY REASON TO LOOK IS KNOWN HERE, before the note is written: a queued press whose look is forced writes nothing and is set
