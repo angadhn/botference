@@ -51,5 +51,15 @@ to load it when Council starts instead.
 - Audio is converted by ffmpeg to 16 kHz mono WAV in a private temp directory
   that is always removed.
 
-The browser picker beside the microphone (Whisper / Claude live) is for live
-streaming and was not changed; Cohere is selected by the `engine` field.
+## In the Council page
+
+When `GET /dictation/transcribe` says `cohere.installed`, the engine picker
+beside the mic lists Whisper, Cohere (local) and, when offered, Claude live
+(test). Cohere records exactly like Whisper (one completed clip) and sends
+`engine:"cohere"` in the body; errors (503 busy or not installed, 422 empty)
+show as any dictation error does. The choice is remembered in the browser
+(`botference.dictation-engine`) and can only be changed while idle. If Whisper
+is missing but Cohere is installed, Cohere is selected by default and the mic
+works; the "no model" notice appears only when the selected engine cannot run.
+On a narrow phone screen the picker shrinks (and uses 16 px text so iOS does
+not zoom).

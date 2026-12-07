@@ -1,15 +1,21 @@
 // Optional Claude live dictation. Loaded alongside Council; Whisper remains default.
-window.initClaudeDictation = function ({mic,input,onChange,toast,isWhisperBusy=()=>false}) {
-  if (document.getElementById('dictation-engine')) return;
-  const select=document.createElement('select');
-  select.id='dictation-engine'; select.setAttribute('aria-label','Dictation engine');
-  select.title='Claude sends audio to Anthropic. Whisper runs on this Mac.';
-  select.innerHTML='<option value="whisper">Whisper</option><option value="claude">Claude live (test)</option>';
-  select.style.cssText='max-width:150px;background:transparent;color:inherit;border:1px solid currentColor;border-radius:6px;padding:4px;font:inherit;font-size:12px';
-  mic.after(select);
-  const preferenceKey='botference.dictation-engine';
-  try { const saved=localStorage.getItem(preferenceKey); if(saved==='claude'||saved==='whisper')select.value=saved; } catch {}
-  select.addEventListener('change',()=>{try{localStorage.setItem(preferenceKey,select.value);}catch{}});
+// `picker` (optional): a select the page already owns (Council's app.js builds
+// it, remembers the choice and offers Whisper / Cohere / Claude). Without one
+// this builds its own two-choice select and remembers it itself.
+window.initClaudeDictation = function ({mic,input,onChange,toast,isWhisperBusy=()=>false,picker=null}) {
+  if (!picker && document.getElementById('dictation-engine')) return;
+  let select=picker;
+  if(!select){
+    select=document.createElement('select');
+    select.id='dictation-engine'; select.setAttribute('aria-label','Dictation engine');
+    select.title='Claude sends audio to Anthropic. Whisper runs on this Mac.';
+    select.innerHTML='<option value="whisper">Whisper</option><option value="claude">Claude live (test)</option>';
+    select.style.cssText='max-width:150px;background:transparent;color:inherit;border:1px solid currentColor;border-radius:6px;padding:4px;font:inherit;font-size:12px';
+    mic.after(select);
+    const preferenceKey='botference.dictation-engine';
+    try { const saved=localStorage.getItem(preferenceKey); if(saved==='claude'||saved==='whisper')select.value=saved; } catch {}
+    select.addEventListener('change',()=>{try{localStorage.setItem(preferenceKey,select.value);}catch{}});
+  }
   let phase='idle',socket,stream,context,source,node,mute,timer,snapshot,lastText='',settled=false,generation=0,flushDone;
   function display(text) {
     if(!snapshot)return;

@@ -3444,3 +3444,72 @@ test('server survives a bot process that stops reading, and an uncaught error is
   const r = await fetch(s.base + '/');
   assert.equal(r.status, 200);
 });
+
+// ------------------------------------------------ dictation engine picker
+const SKIP_HD = { skip: HAPPY ? false : 'happy-dom not installed (cd tests && npm install)' };
+const recordOnce = async (doc) => {
+  const mic = doc.getElementById('mic');
+  mic.click();
+  await until(() => mic.classList.contains('recording'));
+  mic.click();
+  await until(() => !mic.classList.contains('transcribing') && !mic.classList.contains('recording'));
+};
+
+test('dictation engines: Cohere is offered only when installed', SKIP_HD, async t => {
+  const a = await mkMicHarness(t, { status: { ok: true, cohere: { state: 'off', installed: true } } });
+  const sel = a.doc.getElementById('dictation-engine');
+  assert.ok(sel, 'picker shows');
+  assert.deepEqual([...sel.options].map(o => o.textContent), ['Whisper', 'Cohere (local)']);
+  assert.equal(sel.value, 'whisper');
+  const b = await mkMicHarness(t, { status: { ok: true, cohere: { state: 'off', installed: false } } });
+  assert.equal(b.doc.getElementById('dictation-engine'), null, 'no picker without a choice');
+  const c = await mkMicHarness(t, { status: { ok: true, claude: { available: true }, cohere: { installed: true } } });
+  assert.deepEqual([...c.doc.getElementById('dictation-engine').options].map(o => o.value), ['whisper', 'cohere', 'claude']);
+});
+
+test('dictation engines: a Cohere recording POSTs engine cohere; Whisper does not', SKIP_HD, async t => {
+  const h = await mkMicHarness(t, { status: { ok: true, cohere: { installed: true } }, text: 'cohere words' });
+  const sel = h.doc.getElementById('dictation-engine');
+  await recordOnce(h.doc);
+  const w = h.posts.filter(p => p.url === '/dictation/transcribe');
+  assert.equal(w.length, 1);
+  assert.equal('engine' in w[0].body, false, 'whisper default sends no engine');
+  sel.value = 'cohere'; sel.dispatchEvent(new h.w.Event('change'));
+  assert.equal(h.C.dict.engine, 'cohere');
+  assert.equal(h.w.localStorage.getItem('botference.dictation-engine'), 'cohere');
+  await recordOnce(h.doc);
+  const c = h.posts.filter(p => p.url === '/dictation/transcribe');
+  assert.equal(c.length, 2);
+  assert.equal(c[1].body.engine, 'cohere');
+  assert.match(h.doc.getElementById('input').value, /cohere words/);
+});
+
+test('dictation engines: the engine moves only when idle and only to an offered one', SKIP_HD, async t => {
+  const h = await mkMicHarness(t, { status: { ok: true, cohere: { installed: true } } });
+  assert.equal(h.C.setDictEngine('bogus'), false);
+  assert.equal(h.C.setDictEngine('claude'), false, 'not offered');
+  h.doc.getElementById('mic').click();
+  await until(() => h.C.dict.mode === 'recording');
+  assert.equal(h.C.setDictEngine('cohere'), false, 'refused while recording');
+  assert.equal(h.doc.getElementById('dictation-engine').disabled, true);
+  h.C.setDictMode('idle');
+  assert.equal(h.C.setDictEngine('cohere'), true);
+});
+
+test('dictation engines: Cohere is usable when Whisper is missing', SKIP_HD, async t => {
+  const reason = 'no whisper model';
+  const h = await mkMicHarness(t, { status: { ok: false, missing: 'model', reason, cohere: { installed: true } } });
+  const mic = h.doc.getElementById('mic');
+  assert.equal(h.C.dict.engine, 'cohere', 'defaults to the engine that works');
+  assert.equal(h.C.dict.avail, 'ready');
+  assert.equal(mic.classList.contains('unavailable'), false);
+  // choosing Whisper (unavailable) shows the notice; back to Cohere records
+  h.C.setDictEngine('whisper');
+  assert.equal(h.C.dict.avail, 'missing');
+  mic.click();
+  assert.equal(h.doc.getElementById('dict-notice').hidden, false);
+  h.C.setDictEngine('cohere');
+  assert.equal(h.C.dict.avail, 'ready');
+  await recordOnce(h.doc);
+  assert.equal(h.posts.find(p => p.url === '/dictation/transcribe').body.engine, 'cohere');
+});

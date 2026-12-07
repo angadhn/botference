@@ -3984,8 +3984,20 @@
   ]);
   const DICT_MISSING_TEXT = 'Dictation needs a speech-to-text model on this computer, and none is installed. '
     + 'Ask your agent to set up dictation (see docs/dictation-setup.md), or keep typing.';
-  const dict = { mode: 'idle', avail: 'unknown', reason: '', rec: null, stream: null, chunks: [], timer: null, hint: '' };
+  // Which engine a tap uses is a third thing: one of DICT_ENGINES, kept in
+  // dict.engine, moved only by setDictEngine, which refuses an engine the
+  // server does not offer (dict.offered, from the status GET) and any move
+  // while dictation is not idle:
+  //   whisper  record a clip, POST it (the default; always offered)
+  //   cohere   the same clip and POST with engine:'cohere' (offered when installed)
+  //   claude   live over a websocket, run by claude-dictation.js (when advertised)
+  // 'missing' in dict.avail is about the selected engine only.
+  const DICT_ENGINES = ['whisper', 'cohere', 'claude'];
+  const DICT_ENGINE_LABELS = { whisper: 'Whisper', cohere: 'Cohere (local)', claude: 'Claude live (test)' };
+  const DICT_ENGINE_KEY = 'botference.dictation-engine';
+  const dict = { mode: 'idle', avail: 'unknown', engine: 'whisper', offered: ['whisper'], status: null, reason: '', rec: null, stream: null, chunks: [], timer: null, hint: '' };
   let claudeDictation = null;
+  let dictPicker = null;
   function dictMime() {
     const MR = window.MediaRecorder;
     if (!MR || typeof MR.isTypeSupported !== 'function') return '';
@@ -4023,7 +4035,7 @@
   }
   function dictUi(mode) { // '' | 'recording' | 'transcribing'
     if (!els.mic) return;
-    if (claudeDictation) claudeDictation.select.disabled = dict.mode !== 'idle';
+    if (dictPicker) dictPicker.disabled = dict.mode !== 'idle';
     els.mic.classList.toggle('recording', mode === 'recording');
     els.mic.classList.toggle('transcribing', mode === 'transcribing');
     els.mic.setAttribute('aria-pressed', mode === 'recording' ? 'true' : 'false');
@@ -4057,6 +4069,49 @@
     }
     if (to !== 'missing') dictNotice('');
     return true;
+  }
+  function setDictEngine(to) {
+    if (!DICT_ENGINES.includes(to) || !dict.offered.includes(to) || dict.mode !== 'idle') return false;
+    if (to === dict.engine) return false;
+    dict.engine = to;
+    if (dictPicker) dictPicker.value = to;
+    try { localStorage.setItem(DICT_ENGINE_KEY, to); } catch { /* this visit only */ }
+    dictJudge();
+    return true;
+  }
+  // can the SELECTED engine transcribe? Moves dict.avail to match the status.
+  function dictJudge() {
+    const j = dict.status;
+    if (!j || dict.avail === 'unsupported') return;
+    if (dict.engine === 'cohere' || dict.engine === 'claude') setDictAvail('ready');
+    else if (j.ok) setDictAvail('ready');
+    else setDictAvail('missing', String(j.reason || ''));
+  }
+  // the picker lists the offered engines; it is there only when there is a choice
+  function dictOffer(j) {
+    const offered = ['whisper'];
+    if (j.cohere && j.cohere.installed) offered.push('cohere');
+    if (j.claude && j.claude.available && window.initClaudeDictation) offered.push('claude');
+    dict.offered = offered;
+    if (offered.length < 2) { if (dictPicker) { dictPicker.remove(); dictPicker = null; } return; }
+    if (!dictPicker) {
+      const sel = document.createElement('select');
+      sel.id = 'dictation-engine'; sel.className = 'dict-engine';
+      sel.setAttribute('aria-label', 'Dictation engine');
+      sel.title = 'Cohere runs on this Mac. Claude sends audio to Anthropic.';
+      els.mic.after(sel);
+      sel.addEventListener('change', () => { if (!setDictEngine(sel.value)) sel.value = dict.engine; });
+      dictPicker = sel;
+    }
+    dictPicker.innerHTML = '';
+    for (const e of offered) {
+      const o = document.createElement('option');
+      o.value = e; o.textContent = DICT_ENGINE_LABELS[e];
+      dictPicker.append(o);
+    }
+    dictPicker.disabled = dict.mode !== 'idle';
+    if (!offered.includes(dict.engine)) dict.engine = 'whisper';
+    dictPicker.value = dict.engine;
   }
   function stopTracks(stream) {
     if (stream) for (const tr of stream.getTracks()) { try { tr.stop(); } catch { } }
@@ -4115,7 +4170,9 @@
     if (!blob.size) { setDictMode('idle'); toast('nothing was recorded'); return; }
     setDictMode('transcribing');
     try {
-      const r = await post('/dictation/transcribe', { audio_b64: await blobToB64(blob), mime: blob.type || type, lang: 'en' });
+      const body = { audio_b64: await blobToB64(blob), mime: blob.type || type, lang: 'en' };
+      if (dict.engine === 'cohere') body.engine = 'cohere';
+      const r = await post('/dictation/transcribe', body);
       if (!r) toast('transcription failed: no reply from the server');
       else if (!r.ok) toast(r.error || 'transcription failed');
       else if (!String(r.text || '').trim()) toast('no speech was heard');
@@ -4136,10 +4193,21 @@
     try {
       const r = await fetch('/dictation/transcribe', { method: 'GET' });
       const j = r && r.status === 200 ? await r.json() : null;
-      if (j && j.ok) setDictAvail('ready');
-      else if (j) setDictAvail('missing', String(j.reason || ''));
-      if (!claudeDictation && j?.claude?.available && window.initClaudeDictation) claudeDictation = window.initClaudeDictation({
-        mic:els.mic, input:els.input, toast,
+      if (j) {
+        dict.status = j;
+        dictOffer(j);
+        // first answer: the remembered choice, else the first engine that works
+        if (dict.avail === 'unknown') {
+          let saved = null;
+          try { saved = localStorage.getItem(DICT_ENGINE_KEY); } catch { }
+          if (saved && dict.offered.includes(saved)) dict.engine = saved;
+          else if (!j.ok && dict.offered.includes('cohere')) dict.engine = 'cohere';
+          if (dictPicker) dictPicker.value = dict.engine;
+        }
+        dictJudge();
+      }
+      if (!claudeDictation && dictPicker && dict.offered.includes('claude')) claudeDictation = window.initClaudeDictation({
+        mic:els.mic, input:els.input, toast, picker:dictPicker,
         isWhisperBusy:()=>dict.mode!=='idle',
         onChange:()=>{autosize();syncSend();refreshCompletions();},
       });
@@ -4642,7 +4710,7 @@
     // the /help popup and the hints the autocomplete shows
     openHelp, closeHelp, helpOpen, helpRows, hintFor,
     // dictation
-    dict, dictMime, insertAtCaret, dictInit, setDictMode,
+    dict, dictMime, insertAtCaret, dictInit, setDictMode, setDictEngine, DICT_ENGINES,
     // the live connection
     conn, setConnMode, reviveIfSilent, onWake, setAgentMode,
   };
