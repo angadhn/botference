@@ -1,5 +1,5 @@
 import test from 'node:test';import assert from 'node:assert/strict';
-import {formatDictation,runCleanup,wantsEmailCleanup,cleanupFormat,MESSAGE_PROMPT,needsMessageCleanup,delistMessage} from '../../shared/dictation-cleanup.mjs';
+import {formatDictation,runCleanup,wantsEmailCleanup,cleanupFormat,MESSAGE_PROMPT,needsMessageCleanup,delistMessage,spokenEnumeration} from '../../shared/dictation-cleanup.mjs';
 const longMessage={status:200,body:{ok:true,text:'Please keep every point in this longer message. '.repeat(8),engine:'whisper'}};
 const original={status:200,body:{ok:true,text:'Hello Alex thanks Sam',engine:'whisper'}};
 test('email apps request email formatting; unknown apps stay unchanged',async()=>{
@@ -25,7 +25,7 @@ test('phone email and messaging apps select the correct format',async()=>{
  for(const app of ['Messages','WhatsApp','WhatsApp Business','WA Business','net.whatsapp.WhatsAppSMB','Signal','Telegram','Messenger','Slack','Teams','Discord'])assert.equal(cleanupFormat({origin_app:app}),'message',app);
  let seen;const r=await formatDictation({origin_app:'WhatsApp'},longMessage,{run:async(text,opts)=>{seen=opts.format;return {text:'1. Meet at 5.\n2. Bring the report.',model:'codex-luna'};}});
  assert.equal(seen,'message');assert.equal(r.body.format,'message');assert.equal(r.body.cleanup,'codex-luna');assert.equal(r.body.text,'Meet at 5.\n\nBring the report.\n\nCleanup: Codex GPT-6-Luna');
- assert.match(MESSAGE_PROMPT,/every distinct point/);assert.match(MESSAGE_PROMPT,/blank line/);assert.match(MESSAGE_PROMPT,/Never use numbered or bulleted lists/);assert.doesNotMatch(MESSAGE_PROMPT,/concise numbered list/);
+ assert.match(MESSAGE_PROMPT,/every distinct point/);assert.match(MESSAGE_PROMPT,/blank line/);assert.match(MESSAGE_PROMPT,/Use a numbered list only when the speaker clearly enumerated/);assert.match(MESSAGE_PROMPT,/never return more than three sentences as one block/);assert.match(MESSAGE_PROMPT,/Never use bullets or Markdown/);assert.doesNotMatch(MESSAGE_PROMPT,/concise numbered list/);
 });
 test('message cleanup failure preserves the complete transcript',async()=>{
  const r=await formatDictation({origin_app:'Signal'},longMessage,{run:async()=>{throw Error('offline');}});assert.equal(r.body.text,longMessage.body.text.trimEnd()+'\n\nCleanup: unavailable (original transcript)');assert.equal(r.body.cleanup,'unavailable');
@@ -79,4 +79,22 @@ test('a listing model reply for a message is delisted; email replies are untouch
  const reply={text:'1. One\n2. Two',model:'haiku'};
  const m=await formatDictation({origin_app:'Signal'},longMessage,{run:async()=>reply});assert.match(m.body.text,/^One\n\nTwo\n\nCleanup/);
  const e=await formatDictation({origin_app:'Gmail'},original,{run:async()=>reply});assert.match(e.body.text,/^1\. One\n2\. Two/);
+});
+
+test('a list the speaker enumerated keeps its numbers; bullets still go; no cue means paragraphs',()=>{
+ assert.equal(spokenEnumeration('First, book the room. Second, tell Sam. Third, pay.'),true);
+ assert.equal(spokenEnumeration('Three things: the room, Sam and the bill.'),true);
+ assert.equal(spokenEnumeration('I was first in line and it was fine.'),false);
+ assert.equal(delistMessage('Three things:\n1. Room\n2. Sam\n3. Pay',{numbered:true}),'Three things:\n1. Room\n2. Sam\n3. Pay');
+ assert.equal(delistMessage('Plan:\n- Room\n- Sam',{numbered:true}),'Plan:\nRoom\nSam');
+ assert.equal(delistMessage('1. Room\n2. Sam'),'Room\n\nSam');
+});
+test('a message reply keeps numbers only when the dictation enumerated',async()=>{
+ const long=w=>w+' '+'filler words to pass the limit '.repeat(10);
+ const run=async()=>({text:'Plan:\n1. Room\n2. Sam',model:'haiku'});
+ const ok={status:200,body:{ok:true,text:''}};
+ const a=await formatDictation({origin_app:'WhatsApp'},{...ok,body:{ok:true,text:long('first the room second Sam')}},{run});
+ assert.match(a.body.text,/^Plan:\n1\. Room\n2\. Sam/);
+ const b=await formatDictation({origin_app:'WhatsApp'},{...ok,body:{ok:true,text:long('the room and Sam')}},{run});
+ assert.match(b.body.text,/^Plan:\n\nRoom\n\nSam/);
 });
