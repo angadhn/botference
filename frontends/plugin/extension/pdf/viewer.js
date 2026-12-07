@@ -928,7 +928,7 @@ function collectItems(threads) {
         contents: Ann.threadContents(t, { head: '“' + String(t.quote || '').replace(/\s+/g, ' ').trim() + '”' }),
         // the annotation is signed by whoever opened the thread — the reply
         // chain inside the popup names everybody else, in order
-        author: (msgs[0] && msgs[0].author) || 'Discuss',
+        author: Ann.threadAuthor(t),
         ts: (msgs[msgs.length - 1] && msgs[msgs.length - 1].ts) || '',
         created: (msgs[0] && msgs[0].ts) || '',
         subject: 'Discuss' + (struck ? ' · suggested deletion' : ''),

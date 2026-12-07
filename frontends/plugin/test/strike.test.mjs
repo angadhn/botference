@@ -858,7 +858,8 @@ console.log('\nstrike — the span rule');
     const contents = Ann.threadContents(still, { head: `“${still.quote}”` });
     const author = (still.msgs[0] || {}).author;
     assert.equal(author, ME, 'the annotation is signed by whoever opened the thread');
-    assert.ok(contents.includes(ME));
+    assert.ok(!contents.includes(ME), 'the name is in /T, not in the words');
+    assert.ok(!/\d{4}/.test(contents.replace(/section 2[^\n]*/,'')), 'and no timestamp');
     assert.match(contents, /section 2 already makes the point/);
     assert.ok(!/claude/i.test(contents), 'no bot anywhere in the popup');
     assert.ok(!/pulling its weight/.test(contents), 'and not one line of the discussion');
@@ -871,7 +872,7 @@ console.log('\nstrike — the span rule');
     const r = await POST(base, '/strike-from', { url: PDF, thread_id: d.id, note: '' });
     assert.equal(r.json.thread.msgs[0].text, '');
     const contents = Ann.threadContents(r.json.thread, { head: '“x”' });
-    assert.match(contents, /\(no note\)/, 'the popup is never a name over a blank');
+    assert.match(contents, /\(no note\)/, 'the popup is never empty');
   });
 
   await test('/strike-from refuses a page that cannot carry a strikeout', async () => {

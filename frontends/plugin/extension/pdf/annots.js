@@ -358,19 +358,29 @@
   // Acrobat models a conversation — and which macOS Preview, Skim and every
   // browser viewer ignore completely, showing only the parent's first line.
   // The point of writing the file at all is the person who does not have
-  // Discuss, so the format is the one every viewer renders: a popup with the
-  // conversation in it, each entry named and dated.
+  // Discuss, so the format is the one every viewer renders: one popup.
+  //
+  // WHO SAID IT lives in the annotation's own fields, not in the words: /T is
+  // the author (Acrobat and Preview both show it) and /M the date, so the text
+  // carries neither a name nor a timestamp for the annotation's author. A
+  // message by SOMEONE ELSE (a bot's reply, another reader on a hosted page)
+  // cannot get a /T of its own inside one annotation, so it alone keeps a short
+  // "Name: " label. No timestamps anywhere in the text.
+  function threadAuthor(thread) {
+    const first = ((thread && thread.msgs) || []).find(m => m && m.kind !== 'tools');
+    return String((first && first.author) || '').trim() || 'Discuss';
+  }
   function threadContents(thread, opts) {
     const o = opts || {};
     const msgs = ((thread && thread.msgs) || []).filter(m => m && m.kind !== 'tools');
+    const owner = o.author == null ? threadAuthor(thread) : String(o.author).trim();
     const lines = [];
     for (const m of msgs) {
-      const who = String(m.author || 'someone');
-      const when = prettyDate(m.ts);
-      lines.push(who + (when ? ' · ' + when : '') + ':');
-      // a strikeout filed with nothing said under it: the popup must not be a
-      // name followed by a blank, which reads as a comment that failed to save
-      lines.push(String(m.text || '').replace(/\r\n?/g, '\n').trim() || '(no note)');
+      const who = String(m.author || '').trim() || 'someone';
+      // a strikeout filed with nothing said under it: the popup must not be
+      // empty, which reads as a comment that failed to save
+      const text = String(m.text || '').replace(/\r\n?/g, '\n').trim() || '(no note)';
+      lines.push(who === owner ? text : who + ': ' + text);
       lines.push('');
     }
     while (lines.length && !lines[lines.length - 1]) lines.pop();
@@ -462,7 +472,7 @@
         // are written as UTF-16 hex strings: an em-dash or an accent in a
         // reply must not come out as mojibake in Acrobat
         Contents: PDFHexString.fromText(String(item.contents || '')),
-        T: PDFHexString.fromText(String(item.author || 'Discuss')),
+        T: PDFHexString.fromText(String(item.author || '').trim() || 'Discuss'),
         Subj: PDFHexString.fromText(String(item.subject || 'Comment')),
         M: PDFString.of(isoToPdfDate(item.ts)),
         CreationDate: PDFString.of(isoToPdfDate(item.created || item.ts)),
@@ -599,7 +609,7 @@
     hash16, annotKey, normalizeAnnot, quadRects, foldReplies,
     quadCorners, quadUpright, quadBox, strikeQuad,
     spansUnder, spanNearest, quoteFromSpans, overlap, COVERED, QUOTE_MAX,
-    threadContents, prettyDate, exportFileName,
+    threadContents, threadAuthor, prettyDate, exportFileName,
     writeAnnots, normColor, strikeBar, STRIKE_AT, STRIKE_H, markForKind,
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;

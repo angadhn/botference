@@ -172,8 +172,13 @@ const thread = {
   ],
 };
 const contents = A.threadContents(thread, { head: '“deploy and commit”' });
-ok('the popup names every speaker', /angadh/.test(contents) && /claude/.test(contents));
-ok('…and dates them', /25 Aug 2026/.test(contents));
+ok('the owner’s own words carry no name', !/angadh/.test(contents));
+ok('…no message carries a timestamp', !/25 Aug|2026|09:0|·/.test(contents));
+ok('…a message by someone else keeps a short speaker label', /^claude: Suggest/m.test(contents), contents);
+eq('…and only that one is labelled', (contents.match(/^\w+: /gm) || []).length, 1);
+eq('the annotation author is the thread’s opener', A.threadAuthor(thread), 'angadh');
+eq('a single-speaker thread is the bare words',
+  A.threadContents({ msgs: [{ author: 'angadh', ts: '2026-08-25T09:00:00Z', text: 'Just this.' }] }), 'Just this.');
 ok('…keeps the quote at the top', contents.startsWith('“deploy and commit”'));
 ok('…and leaves the bots’ tool narration out of it', !/read 3 files/.test(contents));
 eq('a copy is never the original', A.exportFileName('adriana-manuscript-v4.pdf'),
@@ -193,7 +198,7 @@ const items = [
   {
     page: 2,
     quads: [[72, 600, 380, 614]],
-    contents: 'mira · 25 Aug 2026, 10:00:\nSecond page, second comment.',
+    contents: 'Second page, second comment.',
     author: 'mira', ts: '2026-08-25T10:00:00Z', subject: 'Discuss',
     color: [1, 0.83, 0.25], name: 'bfp-t2',
   },
@@ -229,7 +234,18 @@ ok('…the whole discussion in its popup', textOf(a1, 'Contents').includes('Sugg
 ok('…in UTF-16, so a curly quote is a curly quote',
   textOf(a1, 'Contents').includes('“deploy and commit”'));
 eq('…signed by whoever opened the thread', textOf(a1, 'T'), 'angadh');
-eq('…dated', nameOf(a1, 'M'), "(D:20260825090200Z00'00')");
+ok('…its text has no name and no timestamp: those live in /T and /M',
+  !/angadh|2026|·/.test(textOf(a1, 'Contents').replace('“deploy and commit”', '')), textOf(a1, 'Contents'));
+ok('…and /T is set on every annotation, so the owner is always recoverable',
+  [...annotsOf(0), ...annotsOf(1)].every(d => textOf(d, 'T').length > 0));
+{
+  const anon = await PDFDocument.load((await A.writeAnnots(PDFLib, src, [
+    { page: 1, quads: [[72, 700, 400, 714]], contents: 'x', author: '  ', name: 'bfp-anon' }])).bytes);
+  const d = anon.getPage(0).node.Annots().lookup(0);
+  eq('…a blank author still gets a /T', d.get(PDFName.of('T')).decodeText(), 'Discuss');
+}
+eq('…dated (last message)', nameOf(a1, 'M'), "(D:20260825090200Z00'00')");
+eq('…and created (first message)', nameOf(a1, 'CreationDate'), "(D:20260825090000Z00'00')");
 eq('…named, so a second export is recognisably the same annotation',
   nameOf(a1, 'NM'), '(bfp-t1)');
 eq('…printable and not hidden', nameOf(a1, 'F'), '4');

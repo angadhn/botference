@@ -550,7 +550,7 @@ if (ann && ann.ready) {
     const src = new Uint8Array(await (await fetch('/annotated.pdf')).arrayBuffer());
     const out = await A.writeAnnots(window.PDFLib, src, [{
       page: 1, quads: [[72, 681, 520, 695]],
-      contents: 'angadh · 25 Aug 2026, 12:00:\\nWritten back from Discuss.',
+      contents: 'Written back from Discuss.',
       author: 'angadh', ts: '2026-08-25T12:00:00Z', name: 'bfp-roundtrip',
       color: [1, 0.83, 0.25], subject: 'Discuss',
     }]);

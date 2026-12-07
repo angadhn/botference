@@ -4641,8 +4641,17 @@ as a parent plus `/IRT` children, and macOS Preview, Skim and every in-browser
 viewer ignore that completely — they show the parent's `/Contents` and nothing
 else. The entire point of the export is the person who does not have Discuss,
 so the format is the one every viewer renders: **one popup with the whole
-conversation in it**, each entry named and dated, the quote at the top, the
-bots' tool-narration left out. Everything written is written in the live yellow
+conversation in it**, the quote at the top, the bots' tool-narration left out.
+**Who and when live in the annotation's own fields, not in the words** (amended
+2026-12-07): `/T` is the author — the thread's opener, always set, `Discuss`
+if blank; Acrobat and Preview both show it — `/M` the last message's time and
+`/CreationDate` the first's. The `/Contents` therefore carries no name and no
+timestamp for that author's own messages. Because one annotation can have only
+one `/T`, a message by anyone ELSE (a bot, another reader on a hosted page)
+keeps a short `Name: ` label in front of its words, and no message carries a
+timestamp. Messages are separated by a blank line. (`Ann.threadContents`,
+`Ann.threadAuthor`; separate `/IRT` replies, each with its own `/T`, were
+rejected for the reason above.) Everything written is written in the live yellow
 (a strikeout in red, below); two kinds of thread are not written at all —
 a thread that came out of THIS FILE and has not been added to since, because
 putting the supervisor's own comment back beside itself is not an export, and a
@@ -4871,7 +4880,7 @@ rather than demands and a hint saying what an empty Send will do.
 
 A thread whose first message has no words renders as the quiet line it is —
 *"the passage was struck through, with no note"* — in the drawer, and as
-`(no note)` in the PDF popup, rather than as an author's name over a blank,
+`(no note)` in the PDF popup, rather than as an empty popup,
 which reads as a comment that failed to save. The card badges the mark either
 way: **struck** when something was said, **suggested deletion** when nothing was.
 
@@ -5741,8 +5750,8 @@ bridge-system-prompt.md         rule 13 — suggest rarely, only when invited,
 **Testing.** `test/strike.test.mjs` (28) is the store's primitives, both
 endpoints and every refusal, the retroactive thread, the envelope offer's three
 conditions, the suggestion lift, the mint, its independence after the discussion
-is deleted, and what `Ann.threadContents` writes for it (the owner's name, the
-reason, no bot, no discussion, no `from_thread`). `companion.test.mjs` adds
+is deleted, and what `Ann.threadContents` writes for it (the reason, no owner name
+(that is `/T`), no bot, no discussion, no `from_thread`). `companion.test.mjs` adds
 `/mark` and `/strike-from` to the owner-only 403 list. Harness
 `?pdf=1&strike=1&selftest=1` grows from 39 to 69: the affordance on a plain
 thread, the quieter reverse on a struck one, neither on a filed one, the
