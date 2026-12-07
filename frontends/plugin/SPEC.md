@@ -14254,7 +14254,7 @@ companion never calls back. When the computer is off or asleep the Hub keeps the
 - A press accepted moves the record to `pressed` with the entry id. `publish: drafts-only` never presses.
 
 ### The state the Hub is told (`HUB_LINK_STATES`, `linkStateOf`)
-`refused | saved | filling | queued | awaiting_look | publishing | published | failed | cancelled`, never stored: derived by ONE
+`refused | saved | filling | queued | blocked | awaiting_look | paused | publishing | published | failed | cancelled`, never stored: derived by ONE
 function, `linkStateOf(record, page, queue)`, from the record, the thread on its page and the queue entry (`ENTRY_TO_LINK`, checked at
 load to cover every `ENTRY_STATES` value): queued→queued; filling→filling; needs_look→awaiting_look; running→publishing, or awaiting_look
 while ITS run waits at a look (`planned` with `confirm: always`); giving_up→publishing; published, failed, cancelled as themselves. An
@@ -14265,6 +14265,27 @@ deleted it). While such an entry is open the Hub cannot press the thread (`publi
 the owner's choices or queue a second version. A pressed record whose entry is no longer kept (the queue keeps
 the newest 20 finished): `published` if the thread is, `cancelled` if the thread is gone, else `failed`. `refused` is answered by `reply`
 only.
+
+### A post that did not finish, from the Hub (2026-12-07: `reverifying`, `paused`, `blocked`, `retry`, `forget`)
+- **A live check that failed alone is run again by the queue.** The run keeps the site's own state it ended at (`run.site_state`: the last
+  `State:` line the publish command printed, `siteStateOf`). When a publish fails with `verify_failed` (the push went out and was uploaded;
+  only the check of the live files failed) and the owner is not watching the run, the entry moves `running → reverifying` (`retry_at`,
+  `verify_tries`), the queue waits (`VERIFY_BACKOFF_MS` = 30 s, 90 s, 180 s: `VERIFY_TRIES` = 3), then runs the same `--push` again through
+  the run's own `retry` (`reverifying → running`). Verified → `published` and the thread is marked as usual; still failing after the last
+  try → `failed` and the queue pauses on that run as before. A restart keeps the wait. Any other failed step pauses at once, as before.
+- **`paused` and `blocked`.** An entry that failed and holds the queue's pause (`paused_by`) is `paused` for the Hub (`publishing` while its run is
+  being tried again); a queued entry while the queue is `paused_for_run` is `blocked`. `paused` carries `paused: { can }`, the choices the run
+  offers that are safe remotely (`hubChoicesOf`): `retry` (the failed step again, or an interrupted publish carried on) and `forget` (the run
+  ends here, nothing is run on the site; offered only when the run offers Forget, i.e. a new version that may have gone out). Start over stays
+  at the computer.
+- **Routes `retry` and `forget`** `{ rid }`: only for the reply whose entry the queue is paused on (else 409, `not paused`, with its state; a
+  rid never seen 404). They call `blygQueue.runAction({ entry, action })`, which uses `pub.retry` / `pub.carryOn` / `pub.forget` unchanged;
+  a refusal answers 409 with the queue's words (`say`). `cancel` also takes a `blocked` reply out of the queue.
+- **An addition while its earlier post is being published.** `blygPublish.earlierPublicOrPending` answers the Hub's "what can this be added
+  to": the plugin's own answer (with the page counted busy while a publish of it is queued, running or failed and holding the pause), or, when
+  the earlier post is a NEW post whose run has not finished, that post named from the run. The addition is queued as `join: 'add'` behind
+  that run and made when it ends (the queue asks the plugin's question again at its turn); if the run fails it waits with the pause, and is
+  handed back as a saved draft only if the post is gone or changed. It is never turned into a separate post.
 
 ### The records (`<companion data dir>/hub-link-replies.json`, 0600)
 `{ version: 1, records: [{ rid, step, at, intent, page_url, thread_id, entry_id, pressed_at, press_refused, post: { origin, id, version

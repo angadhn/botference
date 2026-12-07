@@ -11,6 +11,8 @@
 //   big     prints more than the output buffer allows
 //   prompt  waits for a line on stdin (there is none: stdin is closed, so it ends at once)
 // "only": "<text>" makes the control apply only to a note whose path holds that text (any other note: ok).
+//   verify  exits 1 with the site's "State: verify_failed" (the live check failed after the push) for the first `verify_fails` runs of this
+//           step (control: "verify_fails": N; default: always), then does what "ok" does
 //   hold    waits until <control> no longer says "hold" for this step, then does what it says then (a test holds a run in a step)
 import fs from 'node:fs';
 const [log, control, step, note] = process.argv.slice(2);
@@ -23,10 +25,13 @@ if (how === 'hold') {
   while (read() === 'hold' && Date.now() - t0 < 30000) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
   how = read();
 }
+const before = (() => { try { return fs.readFileSync(log, 'utf8').split('\n').filter(Boolean).map(l => JSON.parse(l)).filter(c => c.step === step).length; } catch { return 0; } })();
+if (how === 'verify' && before >= (Number.isInteger(ctl.verify_fails) ? ctl.verify_fails : Infinity)) how = 'ok';
 fs.appendFileSync(log, JSON.stringify({ step, argv: process.argv.slice(2), cwd: process.cwd(), env: Object.keys(process.env).sort(),
   noteExists: fs.existsSync(note), how, pid: process.pid }) + '\n');
 const permalink = (() => { try { return /^permalink:\s*(\S+)/m.exec(fs.readFileSync(note, 'utf8'))[1]; } catch { return ''; } })();
 if (how === 'fail') { console.error(`${step}: something broke\nrun the same --push again, or --abandon`); process.exit(1); }
+if (how === 'verify') { console.error('blyg-publish: the live site does not match the plan:\n  the conformance checker fails on the live files\nState: verify_failed'); process.exit(1); }
 // a plain refusal of the kind the example site prints, after a stack trace and a path (only the plain line may reach the owner)
 if (how === 'refuse') { console.error(`/Users/someone/site/scripts/blyg_publish.rb:42:in 'go': boom (RuntimeError)\n\tfrom scripts/blyg-publish:9:in '<main>'\nblyg-publish: _notes/other.md is already staged by this checkout; unstage it (--unstage-note) before staging another note`); process.exit(1); }
 if (how === 'sleep') setTimeout(() => {}, 60000);

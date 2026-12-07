@@ -11,6 +11,9 @@
 //               had would be left out, a note changed outside the plugin would be replaced), because the text another thread of the
 //               post was last published with cannot be known, or because an earlier post from the same page did not go out
 //   running     the runner has it (from the pre-flight until the run ends; with a look promised, that includes waiting at the look)
+//   reverifying its publish went out and was uploaded, and only the check of the LIVE site failed (the site's State: verify_failed, often
+//               transient): the queue waits (VERIFY_BACKOFF_MS, one wait per try, `retry_at`), then re-runs the same push (the site verifies
+//               again), at most VERIFY_TRIES times; verified → published, still failing after the last try → failed (and the queue pauses)
 //   giving_up   its run failed where the site certainly published nothing, and the run is being given up (Start over) by the queue:
 //               a recorded step, so a stop in the middle is finished (or the queue paused) after a restart
 //   published   its run went live
@@ -42,17 +45,20 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { writeJson, readJsonState, warnUnreadable } from './fsjson.mjs';
-import { SITE_REFUSALS, RUN_LIVE, RUN_FINISHED, FAILED_MODES, INTERRUPTED_MODES, publishedNothing, stepNamed, IllegalMove, EXTENTS, JOINS, settingChangedSay } from './blyg-run.mjs';
+import { SITE_REFUSALS, RUN_LIVE, RUN_FINISHED, FAILED_MODES, INTERRUPTED_MODES, CONTINUE_FOR, publishedNothing, stepNamed, IllegalMove, EXTENTS, JOINS, settingChangedSay, verifyOnlyFailed } from './blyg-run.mjs';
 import { eligibleThread, isStandAlonePage, isPublishedThread, includedMsgs, SCOPES, PROMPT_MODES, withoutQuoteMarks } from './blyg-note.mjs';
 
-export const ENTRY_STATES = Object.freeze(['queued', 'filling', 'needs_look', 'running', 'giving_up', 'published', 'failed', 'cancelled']);
+export const ENTRY_STATES = Object.freeze(['queued', 'filling', 'needs_look', 'running', 'reverifying', 'giving_up', 'published', 'failed', 'cancelled']);
 export const ENTRY_MOVES = Object.freeze({
   queued: Object.freeze(['running', 'filling', 'needs_look', 'cancelled', 'failed']),
   filling: Object.freeze(['queued', 'failed', 'cancelled']),
   needs_look: Object.freeze(['queued', 'running', 'cancelled']),
   // (running → needs_look: a forced look found before anything was written; → queued: the companion stopped before anything was
   // written, or the start was refused for a reason about the site, not the post)
-  running: Object.freeze(['published', 'failed', 'giving_up', 'cancelled', 'needs_look', 'queued']),
+  running: Object.freeze(['published', 'failed', 'giving_up', 'cancelled', 'needs_look', 'queued', 'reverifying']),
+  // (reverifying → running: the same push is run again; → reverifying: the owner's own Try again failed at the check once more, a new wait;
+  // → published: that check passed; → failed: out of tries, or the run was given up or could not be tried again)
+  reverifying: Object.freeze(['running', 'reverifying', 'published', 'failed']),
   giving_up: Object.freeze(['failed']),
   // (the owner's Try again on a run that paused the queue went live after all)
   failed: Object.freeze(['published']),
@@ -60,7 +66,7 @@ export const ENTRY_MOVES = Object.freeze({
   cancelled: Object.freeze([]),
 });
 /** The states an entry is in while it still counts against the limit (it has not finished). */
-export const OPEN_STATES = Object.freeze(['queued', 'filling', 'needs_look', 'running', 'giving_up']);
+export const OPEN_STATES = Object.freeze(['queued', 'filling', 'needs_look', 'running', 'reverifying', 'giving_up']);
 /** …and while the owner can still cancel it (nothing of it has been written). */
 export const CANCELLABLE = Object.freeze(['queued', 'filling', 'needs_look']);
 export const PRESENCES = Object.freeze(['away', 'promised_look', 'asked_to_look']);
@@ -90,10 +96,20 @@ export const PRESSED_BY = Object.freeze(['owner', 'hub-link']);
  *    cannot-add  a Hub addition whose earlier post, when its turn came, was no longer the post a comment there is added to (gone,
  *                changed by hand, another post since): nothing was written; the hub link gives the reply back as a saved draft */
 export const ENTRY_CANCEL_REASONS = Object.freeze(['cannot-add']);
+/** The waits before each re-run of a push whose live check failed: three tries over about five minutes (30 s, 90 s, 180 s after the failure). */
+export const VERIFY_BACKOFF_MS = Object.freeze([30_000, 90_000, 180_000]);
+export const VERIFY_TRIES = VERIFY_BACKOFF_MS.length;
+/** What the owner may do about a post whose run paused the queue, from the Hub (the hub link's `retry` and `forget`): the run's own actions,
+ *  chosen from those it offers (`retry`: the failed step again, or an interrupted one carried on; `forget`: the run ends here, nothing is
+ *  run on the site). Start over (abandon) stays at the computer. */
+export const HUB_RUN_ACTIONS = Object.freeze(['retry', 'forget']);
+/** Which of those a run offers now (`can` from the publisher's current view): retry is also an interrupted publish carried on. */
+export const hubChoicesOf = can => [...((can || []).some(a => a === 'retry' || a === 'continue') ? ['retry'] : []), ...((can || []).includes('forget') ? ['forget'] : [])];
 export const QUEUE_MAX = 20;
 export const FINISHED_KEPT = 20;
 export const FILL_WAIT_MS = 5 * 60 * 1000;
 export const FILL_CHECK_MS = 2000;
+export const VERIFY_CHECK_MS = 2000;
 export const FULL_SAY = `${QUEUE_MAX} posts are already waiting to go out. Wait for one to go out, or cancel one, then press again.`;
 export const GONE_SAY = 'That page is no longer kept on the companion, so this post was not published.';
 export const FILL_FAILED_SAY = 'An agent’s passage in this post could not be written, so it was not published. Fill it, write it yourself or remove it, then press again.';
@@ -126,7 +142,7 @@ function entryProblem(e) {
     || !(a.join === '' || JOINS.includes(a.join)) || !(a.outside === '' || a.outside === 'replace') || !isStr(a.post) || !isStr(a.post_version)
     || !(a.prompts === undefined || a.prompts === '' || PROMPT_MODES.includes(a.prompts))) return 'args';
   if (!Array.isArray(e.snapshot) || !e.snapshot.length || !e.snapshot.every(t => t && isStr(t.id) && Array.isArray(t.msgs) && t.msgs.every(m => m && typeof m === 'object'))) return 'snapshot';
-  if ((e.state === 'running' || e.state === 'giving_up') && !isStr(e.run_id)) return 'run';
+  if ((e.state === 'running' || e.state === 'reverifying' || e.state === 'giving_up') && !isStr(e.run_id)) return 'run';
   return '';
 }
 
@@ -138,6 +154,7 @@ export function createQueue(deps) {
   const pub = deps.publisher;
   const clock = () => (deps.now ? deps.now() : new Date());
   const max = deps.max || QUEUE_MAX;
+  const backoff = Array.isArray(deps.verifyBackoffMs) ? deps.verifyBackoffMs : VERIFY_BACKOFF_MS;
   const fillWait = deps.fillWaitMs !== undefined ? deps.fillWaitMs : FILL_WAIT_MS;
   const say = text => { try { (deps.log || (t => process.stderr.write(`blyg-queue: ${t}\n`)))(text); } catch { /* nowhere to say it */ } };
   let rec = { state: 'running', paused: null, seq: 0, entries: [] };
@@ -375,12 +392,22 @@ export function createQueue(deps) {
 
   // ---- how a run ended, for its entry -----------------------------------------------------------------------------------------------
   // later entries from the same page wait for the owner when an earlier one did not go out (never overtaking it)
-  const holdSamePage = e => { for (const x of rec.entries) if (x.seq > e.seq && x.page_url === e.page_url && x.state === 'queued') moveEntry(x, 'needs_look', { why: 'earlier-failed' }); };
+  // (…except a Hub ADDITION to this very post: it waits where it is, held with the pause, and when its turn comes the same question is asked
+  // again (turn): the post went live after all, so it is added; it did not, so it is handed back as a saved draft; never a silent new post)
+  const addsTo = (x, run) => x.pressed_by === 'hub-link' && x.args && x.args.join === 'add' && !!run.permalink && x.args.post === String(run.permalink).split('/').filter(Boolean).pop();
+  const holdSamePage = (e, run) => { for (const x of rec.entries) if (x.seq > e.seq && x.page_url === e.page_url && x.state === 'queued' && !(run && addsTo(x, run))) moveEntry(x, 'needs_look', { why: 'earlier-failed' }); };
   const failureOf = run => ({ step: stepNamed(run.mode), line: String(run.failure_line || ''), quotes: !!run.quotes, mode: run.mode });
   // the owner is watching a run THEY started in the dialog that stops for their look: its failure is theirs to see (Try again offered)
   const watched = (e, run) => e.started_by === 'owner' && run.confirm === 'always';
   function failed(e, run) {
-    holdSamePage(e);
+    // ONLY the check of the live site failed: wait, then run the same push again (bounded); the queue goes on being busy with this run
+    const tries = e.verify_tries || 0;
+    if (verifyOnlyFailed(run) && !watched(e, run) && tries < backoff.length) {
+      moveEntry(e, 'reverifying', { failure: failureOf(run), verify_tries: tries, retry_at: new Date(clock().getTime() + backoff[tries]).toISOString() });
+      verifyWatch();
+      return;
+    }
+    holdSamePage(e, run);
     if (publishedNothing(run) && !watched(e, run)) {
       // the site certainly published nothing: the run is given up through the owner's own path (Start over), as ONE recorded step
       moveEntry(e, 'giving_up', { failure: failureOf(run) });
@@ -389,6 +416,32 @@ export function createQueue(deps) {
     }
     moveEntry(e, 'failed', { failure: failureOf(run) });
     pauseFor('paused_for_run', { run: run.id, entry: e.id, say: '' });
+  }
+  // ---- an entry waiting to run its push again after a failed live check ----------------------------------------------------------
+  let verifyTimer = null;
+  function verifyWatch() {
+    if (verifyTimer || !rec.entries.some(e => e.state === 'reverifying')) return;
+    verifyTimer = setInterval(() => { try { verifyCheck(); } catch (err) { say(`the verify check broke: ${err && err.message}`); pauseFor('paused_for_error', { say: QUEUE_BROKE_SAY }); } }, deps.verifyCheckMs || VERIFY_CHECK_MS);
+    if (verifyTimer.unref) verifyTimer.unref();
+  }
+  function verifyCheck() {
+    for (const e of rec.entries.filter(x => x.state === 'reverifying' && !(new Date(x.retry_at) > clock()))) verifyAgain(e);
+    if (!rec.entries.some(e => e.state === 'reverifying')) { clearInterval(verifyTimer); verifyTimer = null; }
+  }
+  /** The wait is over: run the same push again, through the run's own retry (the owner's Try again), once. */
+  function verifyAgain(e) {
+    const run = pub.book.run;
+    // (the owner's own Try again, or Start over, is under way or done: this entry follows that run instead; nothing is started twice)
+    if (run && run.id === e.run_id && run.mode !== 'failed_publish') { e.retry_at = new Date(clock().getTime() + 5000).toISOString(); return; }
+    if (!run || run.id !== e.run_id) { moveEntry(e, 'failed', { failure: e.failure || { say: ENTRY_BROKE_SAY } }); pauseFor('paused_for_run', { run: e.run_id, entry: e.id, say: '' }); return; }
+    moveEntry(e, 'running', { verify_tries: (e.verify_tries || 0) + 1 });
+    const r = pub.retry({ id: run.id, token: run.token });
+    if (!r || !r.ok) {
+      say(`the push could not be run again: ${String(r && r.error).slice(0, 200)}`);
+      holdSamePage(e, run);
+      moveEntry(e, 'failed', { failure: e.failure || { say: ENTRY_BROKE_SAY } });
+      pauseFor('paused_for_run', { run: run.id, entry: e.id, say: '' });
+    }
   }
   function giveUp(e, run) {
     setImmediate(async () => {
@@ -405,13 +458,13 @@ export function createQueue(deps) {
   function reconcile(e) {
     const run = pub.book.run;
     if (!run || run.id !== e.run_id) return;
-    if (run.mode === 'published' && (e.state === 'running' || e.state === 'failed')) {
+    if (run.mode === 'published' && (e.state === 'running' || e.state === 'failed' || e.state === 'reverifying')) {
       const p = run.published || {};
       moveEntry(e, 'published', { result: { title: String(p.title || run.title || ''), address: String(p.address || ''), version: Number(p.version || run.version) || 1 } });
     } else if (run.mode === 'cancelled' && e.state === 'running') moveEntry(e, 'cancelled');
     else if (run.mode === 'abandoned' && e.state === 'giving_up') moveEntry(e, 'failed');
-    else if (run.mode === 'abandoned' && e.state === 'running') moveEntry(e, 'failed', { failure: { say: String((run.cleanup && run.cleanup.said) || 'This publish was given up.') } });
-    else if ((FAILED_MODES.includes(run.mode) || INTERRUPTED_MODES.includes(run.mode) || run.mode === 'abandon_failed') && e.state === 'running') failed(e, run);
+    else if (run.mode === 'abandoned' && (e.state === 'running' || e.state === 'reverifying')) moveEntry(e, 'failed', { failure: { say: String((run.cleanup && run.cleanup.said) || 'This publish was given up.') } });
+    else if ((FAILED_MODES.includes(run.mode) || INTERRUPTED_MODES.includes(run.mode) || run.mode === 'abandon_failed') && (e.state === 'running' || e.state === 'reverifying')) failed(e, run);
     else if (run.mode === 'abandon_failed' && (e.state === 'giving_up' || e.state === 'failed')) {
       if (e.state === 'giving_up') moveEntry(e, 'failed');
       pauseFor('paused_for_run', { run: run.id, entry: e.id, say: '' });
@@ -505,6 +558,25 @@ export function createQueue(deps) {
     persist(); announce();
     return e;
   }
+  /**
+   * THE OWNER'S CHOICE ON THE POST THE QUEUE WAITS FOR, from the Hub (HUB_RUN_ACTIONS): the run's own functions, nothing new.
+   *   retry   the failed step again (pub.retry), or an interrupted publish carried on (pub.carryOn): the queue stays paused on the run until it ends
+   *   forget  the run ends here and nothing is run on the site (pub.forget); its end lifts the pause and the queue carries on
+   * Only the entry the queue is paused on, and only an action its run offers now (`can`).
+   */
+  async function runAction({ entry, action }) {
+    if (!HUB_RUN_ACTIONS.includes(action)) return { ok: false, status: 400, error: 'no such choice' };
+    const e = rec.entries.find(x => x.id === String(entry || ''));
+    if (!e) return { ok: false, status: 404, error: 'That post is not in the queue any more.' };
+    const run = pub.book.run;
+    if (!e.run_id || !pausedBy(e) || !run || run.id !== e.run_id) return { ok: false, status: 409, error: 'That post is not waiting for you now.' };
+    const can = pub.current().can || [];
+    const id = run.id, token = run.token;
+    if (action === 'forget') return can.includes('forget') ? pub.forget({ id, token }) : { ok: false, status: 409, error: 'This one can only be given up at your computer: open its steps there.' };
+    if (FAILED_MODES.includes(run.mode) && can.includes('retry')) return pub.retry({ id, token });
+    if (INTERRUPTED_MODES.includes(run.mode) && CONTINUE_FOR[run.mode] && can.includes('continue')) return pub.carryOn({ id, token });
+    return { ok: false, status: 409, error: 'This one cannot be tried again from here: open its steps on your computer.' };
+  }
   /** The owner's Cancel on an entry not yet running: nothing was written, nothing is. */
   function cancel({ entry }) {
     const e = rec.entries.find(x => x.id === String(entry || ''));
@@ -516,12 +588,15 @@ export function createQueue(deps) {
   }
 
   // ---- what the owner's client sees -----------------------------------------------------------------------------------------------
+  // the post whose run the queue waits on (the pause names the entry, or, after a restart, only its run)
+  const pausedBy = e => !!(rec.state === 'paused_for_run' && rec.paused && (rec.paused.entry === e.id || (rec.paused.run && rec.paused.run === e.run_id)));
   function viewOf(e) {
     const at = order().indexOf(e);
     const ahead = at < 0 ? 0 : at + (runnerBusy() ? 1 : 0);
     return { id: e.id, state: e.state, presence: e.presence || 'away', page_url: e.page_url, page_title: e.page_title || '', thread_id: e.thread_id, label: e.label || '', kind: e.kind || 'new',
       pressed_at: e.pressed_at || '', at: e.at, ahead, run: e.run_id || '', started_by: e.started_by || '', why: e.why || '', replaced: e.replaced || 0,
-      result: e.result || null, failure: e.failure || null, paused_by: !!(rec.paused && rec.paused.entry === e.id), pressed_by: PRESSED_BY.includes(e.pressed_by) ? e.pressed_by : 'owner',
+      result: e.result || null, failure: e.failure || null, paused_by: pausedBy(e), pressed_by: PRESSED_BY.includes(e.pressed_by) ? e.pressed_by : 'owner',
+      verify_tries: e.verify_tries || 0, retry_at: e.state === 'reverifying' ? (e.retry_at || '') : '',
       replaced_by: e.replaced_by || '', cancelled_for: ENTRY_CANCEL_REASONS.includes(e.cancelled_for) ? e.cancelled_for : '' };
   }
   function view() {
@@ -531,6 +606,13 @@ export function createQueue(deps) {
 
   // ---- a companion restart: the run record was read first (an unfinished run is interrupted); bring each entry in line ------------
   try {
+    // (waiting to run its push again: still so while its run is the failed publish it waited on; else it follows its run, or has none)
+    for (const e of rec.entries.filter(x => x.state === 'reverifying')) {
+      const run = pub.book.run;
+      if (run && run.id === e.run_id && run.mode === 'failed_publish') continue;
+      if (run && run.id === e.run_id) reconcile(e);
+      if (e.state === 'reverifying') moveEntry(e, 'failed');
+    }
     for (const e of rec.entries.filter(x => x.state === 'running' || x.state === 'giving_up')) {
       const run = pub.book.run;
       if (run && run.id === e.run_id) {
@@ -541,7 +623,7 @@ export function createQueue(deps) {
       else moveEntry(e, 'failed');
     }
     if (rec.state === 'paused_for_run' && !(rec.paused && pub.book.run.id === rec.paused.run && RUN_LIVE.includes(pub.book.mode))) moveQueue('running');
-    if (rec.state === 'running' && RUN_LIVE.includes(pub.book.mode) && !rec.entries.some(x => x.run_id === pub.book.run.id && ['running', 'giving_up'].includes(x.state))) {
+    if (rec.state === 'running' && RUN_LIVE.includes(pub.book.mode) && !rec.entries.some(x => x.run_id === pub.book.run.id && ['running', 'reverifying', 'giving_up'].includes(x.state))) {
       // a failed run nobody in the queue is giving up: the queue waits for the owner on it, and says so
       if (FAILED_MODES.includes(pub.book.mode) || INTERRUPTED_MODES.includes(pub.book.mode) || pub.book.mode === 'abandon_failed') pauseFor('paused_for_run', { run: pub.book.run.id, say: '' });
     }
@@ -551,8 +633,9 @@ export function createQueue(deps) {
   }
   persist();
   fillWatch();
+  verifyWatch();
   soon();
 
   siteWatch();   // a queue that was waiting for the site when the companion stopped looks again
-  return { press, cancel, resume, view, onMove, pump, moveEntry, moveQueue, get record() { return rec; }, stop() { if (fillTimer) clearInterval(fillTimer); fillTimer = null; if (siteTimer) clearInterval(siteTimer); siteTimer = null; } };
+  return { press, cancel, resume, runAction, view, onMove, pump, moveEntry, moveQueue, get record() { return rec; }, stop() { if (fillTimer) clearInterval(fillTimer); fillTimer = null; if (verifyTimer) clearInterval(verifyTimer); verifyTimer = null; if (siteTimer) clearInterval(siteTimer); siteTimer = null; } };
 }

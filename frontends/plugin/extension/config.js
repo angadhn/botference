@@ -352,8 +352,8 @@
     return { notices: notices.slice(-10), fold };
   }
   // ---- the publish QUEUE, in the owner's words (blyg-queue.mjs on the companion) ---------------------------------------------------
-  const PUB_ENTRY_STATES = Object.freeze(['queued', 'filling', 'needs_look', 'running', 'giving_up', 'published', 'failed', 'cancelled']);
-  const PUB_UNDER_WAY = Object.freeze(['queued', 'filling', 'running', 'giving_up']);
+  const PUB_ENTRY_STATES = Object.freeze(['queued', 'filling', 'needs_look', 'running', 'reverifying', 'giving_up', 'published', 'failed', 'cancelled']);
+  const PUB_UNDER_WAY = Object.freeze(['queued', 'filling', 'running', 'reverifying', 'giving_up']);
   const PUB_CANCELLABLE = Object.freeze(['queued', 'filling', 'needs_look']);
   // the queue's own states (blyg-queue QUEUE_STATES), and the pauses the owner lifts with "Try the queue again"
   const PUB_QUEUE_STATES = Object.freeze(['running', 'paused_for_run', 'paused_for_site', 'paused_for_error', 'waiting_for_site']);
@@ -386,7 +386,7 @@
       if (q && q.state === 'waiting_for_site') return 'queued · waiting for another publish on your site';
       return (e.presence === 'away' || !e.presence ? 'queued · ' : 'queued for your look · ') + (e.ahead > 0 ? e.ahead + ' ahead' : 'next');
     }
-    return { filling: 'queued · waiting for the agent’s passage', needs_look: 'needs your look', running: 'publishing…', giving_up: 'did not go out: being taken back', published: 'published',
+    return { filling: 'queued · waiting for the agent’s passage', needs_look: 'needs your look', running: 'publishing…', reverifying: 'published, checking your site again…', giving_up: 'did not go out: being taken back', published: 'published',
       failed: 'failed: ' + pubEntrySay(e), cancelled: 'cancelled' }[e.state] || '';
   }
   /** What is told about a post in the queue, once (its `key`): { key, kind: 'live' | 'attention', sentence, link } or null. `run`: the

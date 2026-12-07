@@ -68,8 +68,8 @@ import * as preview from './preview.mjs';
 import * as scratch from './scratch.mjs';
 import { createRebuilder } from './rebuild.mjs';
 import * as publish from './publish.mjs';
-import { createPublisher, RUN_FINISHED } from './blyg-run.mjs';
-import { createQueue } from './blyg-queue.mjs';
+import { createPublisher, RUN_FINISHED, RUN_LIVE } from './blyg-run.mjs';
+import { createQueue, OPEN_STATES as OPEN_QUEUE_STATES } from './blyg-queue.mjs';
 import { createHubLink, HUB_LINK_REPLIES_FILE, HUB_COMPOSE_TITLE, composeUrlOf } from './hub-link.mjs';
 import { createClipper } from './clip.mjs';
 import { validateClippings, listClippings, findClipping, passageInClipping, passageOfClipping, clippingPublishable } from './clippings.mjs';
@@ -3362,7 +3362,10 @@ function hubLinkFileReply({ url, quote, comment, answer = null, text: given = ''
 // the owner's clippings setting, checked at each use (an invalid one reads as none)
 const clippingSettings = () => { const v = validateClippings(store.readConfig().clippings); return v.ok ? v.settings : null; };
 // (a publish of this page queued or running: its note may be mid-rewrite by our own run, which is not an outside change)
-const hubLinkPageBusy = url => blygQueue.view().entries.some(x => ['queued', 'filling', 'needs_look', 'running', 'giving_up'].includes(x.state) && store.normUrl(x.page_url) === store.normUrl(url));
+// (…or one that failed and holds the queue's pause: its run rewrote the note and nothing has recorded it yet, which is not an outside change either)
+const hubLinkPageBusy = url => blygQueue.view().entries.some(x => (OPEN_QUEUE_STATES.includes(x.state) || (x.state === 'failed' && x.paused_by)) && store.normUrl(x.page_url) === store.normUrl(url));
+// THE EARLIER POST, as the Hub is told it: the plugin's answer, or the new post being published right now (blyg-run earlierPublicOrPending)
+const hubLinkEarlier = (page, threadId = '') => blygPublish.earlierPublicOrPending({ page, threadId, busy: hubLinkPageBusy(page.url) });
 const hubLink = createHubLink({
   // speech for the Hub's reply box (hub-speech.mjs): contained ffmpeg and whisper-cli, jobs in memory only; off when a tool is missing
   speech: createSpeech({ log: line => console.log(`hub-link: ${line}`) }),
@@ -3420,7 +3423,7 @@ const hubLink = createHubLink({
     const c = s && findClipping(s, id);
     if (!c) return null;
     const p = store.readPage(c.facts.source);
-    const e = p ? blygPublish.earlierPublicOf({ page: p, outside: hubLinkPageBusy(p.url) ? 'offer' : 'refuse' }) : null;
+    const e = p ? hubLinkEarlier(p) : null;
     return e && e.post ? [e] : [];
   },
   // (`join: 'add'`, the post and its version: the plugin's own add-to-earlier path, exactly as the drawer's "Add to your earlier post")
@@ -3436,12 +3439,12 @@ const hubLink = createHubLink({
     const p = store.readPage(page);
     const item = p && p.blyg && p.blyg.status === 'blyg' ? p.blyg.item : null;
     if (!item || item.origin !== origin || item.id !== id) return [];
-    const e = blygPublish.earlierPublicOf({ page: p, outside: hubLinkPageBusy(p.url) ? 'offer' : 'refuse' });
+    const e = hubLinkEarlier(p);
     return e && e.post ? [e] : [];
   },
   earlierFor: ({ url, thread_id }) => {
     const p = store.readPage(url);
-    return p ? blygPublish.earlierPublicOf({ page: p, threadId: thread_id, outside: hubLinkPageBusy(p.url) ? 'offer' : 'refuse' }) : null;
+    return p ? hubLinkEarlier(p, thread_id) : null;
   },
   cancel: entry => blygQueue.cancel({ entry }),
   // a saved draft's passage asked again (as the drawer's refill), and a saved draft thrown away (as the drawer's delete of a thread)
@@ -3482,7 +3485,10 @@ const hubLink = createHubLink({
     }
     if (moved) { store.savePage(page); broadcast({ type: 'page', url: page.url }); }
   },
-  queue: () => { const run = blygPublish.current(); return { entries: blygQueue.view().entries, run: run ? { id: run.id, mode: run.mode, confirm: run.confirm } : null }; },
+  // (`state`: the queue's own, so a post waiting behind a paused one is told `held`; `can`: what the failed run offers the owner now)
+  queue: () => { const run = blygPublish.current(); const q = blygQueue.view(); return { state: q.state, entries: q.entries, run: run ? { id: run.id, mode: run.mode, confirm: run.confirm, can: run.can || [] } : null }; },
+  // the owner's Try again / Forget it on the post the queue is paused on: the run's own functions, through the queue
+  runAction: ({ entry, action }) => blygQueue.runAction({ entry, action }),
   readPage: url => store.readPage(url),
   log: line => console.log(`hub-link: ${line}`),
   // (tests only: PLUGIN_HUB_LINK_PER_MINUTE raises the request limit so a test can poll)

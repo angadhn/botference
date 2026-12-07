@@ -375,6 +375,13 @@ export function checkSentences(message, { note = '' } = {}) {
 }
 /** While `publish` runs: the part of it the owner is waiting on, from the lines it has printed (a fact shown, not a mode). */
 export const PUBLISH_PHASES = Object.freeze(['publish', 'wait']);
+/** THE SITE'S OWN RUN STATE a failed publish ended at: the last `State:` line the publish command printed (`verify_failed`, `deploy_failed`,
+ *  …), or '' (a fact read from the output, never a mode of ours: the run's mode stays failed_publish). */
+export const siteStateOf = output => { const m = /^State:\s*(\w+)\s*$/.exec(String(output || '').split('\n').filter(l => /^State:/.test(l)).pop() || ''); return m ? m[1] : ''; };
+/** The ONE site state the companion re-runs by itself (the queue's `reverifying`): the push went out and the site was uploaded; only the
+ *  check of the live files failed, which is often transient, and the site's `--push` is idempotent there (it verifies again). */
+export const VERIFY_FAILED_STATE = 'verify_failed';
+export const verifyOnlyFailed = run => !!run && run.mode === 'failed_publish' && run.site_state === VERIFY_FAILED_STATE;
 export const phaseOfLine = line => (/^Pushed main\b|waiting for the Netlify deploy|^Live and verified/i.test(String(line || '')) ? 'wait' : '');
 export const beforeApply = run => PRE_APPLY_MODES.includes(run.mode);
 // (abandon_failed keeps the mode it was abandoned from, `abandoned_from`, so "abandon again" knows whether anything was published)
@@ -447,7 +454,7 @@ export class RunBook {
     if (!canMove(from, to)) throw new IllegalMove(`publish run: cannot go from ${from} to ${to}`);
     const base = RUN_FINISHED.includes(from) ? {} : this.run;
     this.run = { ...base, ...facts, mode: to, at: this.now() };
-    if (!FAILED_MODES.includes(to)) delete this.run.failed_reason;
+    if (!FAILED_MODES.includes(to)) { delete this.run.failed_reason; delete this.run.site_state; }
     if (!INTERRUPTED_MODES.includes(to)) delete this.run.interrupted_why;
     if (to !== 'abandon_failed') delete this.run.abandon_failure;
     this.persist();
@@ -729,7 +736,7 @@ export function createPublisher(deps) {
     return { ok, record, reason, plain: ok ? '' : (r.timedOut ? '' : plainLineOf(r.output, { note: run.note_text || '' })) };
   }
   const pushStep = rec => { if (rec) book.run.steps = [...(book.run.steps || []), rec]; };
-  const failWith = (mode, s) => book.move(mode, { failed_reason: s.reason, failure_line: s.plain || '', steps: book.run.steps });
+  const failWith = (mode, s) => book.move(mode, { failed_reason: s.reason, failure_line: s.plain || '', site_state: s.record && s.record.step === 'publish' ? siteStateOf(s.record.output) : '', steps: book.run.steps });
 
   // ---- the picture of the draft (preview_url + headless render) ----------------------------------------------------------
   function previewTo(to) { previewMove(preview, to); }
@@ -1042,6 +1049,25 @@ export function createPublisher(deps) {
     const e = earlierPostFor(page, here, home.settings, why, { outside: outside === 'offer' ? 'offer' : 'refuse' });
     // (no post: null, or `{ refused: 'outside' }` when the one candidate's note was changed by hand)
     return e ? { post: e.post, title: e.title, version: e.version, address: e.address, permalink: e.permalink, date: e.date } : why.reason ? { refused: why.reason } : null;
+  }
+
+  /** THE EARLIER POST FOR THE HUB, INCLUDING ONE BEING PUBLISHED RIGHT NOW. The plugin's own answer (earlierPublicOf); and when there is none
+   *  because the earlier post is a NEW post whose run has not finished (its thread is not marked published yet; the run may even have failed
+   *  and be waiting for the owner), that post, named from the run: an addition is then queued behind it and made when its run ends (the
+   *  queue asks the plugin's own question again then), never turned into a separate post. `busy`: a publish of this page is queued, running
+   *  or waiting for the owner (the note may be mid-rewrite by our own run), as for earlierPublicOf's 'offer'. → the same shape, or null. */
+  function earlierPublicOrPending({ page, threadId = '', busy = false }) {
+    const e = earlierPublicOf({ page, threadId, outside: busy ? 'offer' : 'refuse' });
+    if (e && e.post) return e;
+    const run = book.run;
+    const home = settingsNow();
+    const norm = u => String(u || '').replace(/\/+$/, '');
+    if (!page || !home.ok || !EDIT_STEPS.every(k => home.settings.commands[k]) || isStandAlonePage(page)) return e;
+    if (!run || run.kind !== 'new' || !run.permalink || !RUN_LIVE.includes(book.mode) || norm(run.page_url) !== norm(page.url)) return e;
+    const here = threadId ? (page.threads || []).find(t => t && t.id === threadId) : null;
+    if (threadId && (!here || (run.thread_ids || []).includes(threadId))) return e;
+    if (here && (isPublishedThread(here) || !eligibleThread(here).ok)) return e;
+    return { post: String(run.permalink).split('/').filter(Boolean).pop() || '', title: String(run.title || ''), version: Number(run.version) || 1, address: '', permalink: String(run.permalink), date: '' };
   }
 
   // which threads "this and the ones above" takes: the owner's earlier unpublished eligible threads (with confirm 'never', only those
@@ -1478,7 +1504,7 @@ export function createPublisher(deps) {
   /** Stop whatever is running (the companion is shutting down). */
   function stopAll() { if (RUNNING_MODES.includes(book.mode) && stopHandle) { try { stopHandle(); } catch { /* gone */ } } }
 
-  return { book, log, start, earlierOf, earlierPublicOf, publishedMsgsOf, confirm, retry, carryOn, cancel, abandon, forget, current, previewOf, stopAll, STEPS };
+  return { book, log, start, earlierOf, earlierPublicOf, earlierPublicOrPending, publishedMsgsOf, confirm, retry, carryOn, cancel, abandon, forget, current, previewOf, stopAll, STEPS };
 }
 // A QUEUED PRESS WHOSE LOOK IS FORCED (LOOK_FORCED) is answered with the reason and nothing written (blyg-queue sets it aside).
 const parked = reason => ({ ok: false, status: 409, park: reason, about: 'entry', error: 'This post needs your look before it is published.' });

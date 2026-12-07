@@ -33,7 +33,8 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { writeJson, readJsonState, warnUnreadable } from './fsjson.mjs';
 import { createRequire } from 'node:module';
-import { ENTRY_STATES, OPEN_STATES } from './blyg-queue.mjs';
+import { ENTRY_STATES, OPEN_STATES, hubChoicesOf } from './blyg-queue.mjs';
+import { RUNNING_MODES } from './blyg-run.mjs';
 import { isPublishableMsg, PROMPT_MODES } from './blyg-note.mjs';
 import { audioTypeOf, sniffAudio, SPEECH_LIMITS } from './hub-speech.mjs';
 import { IMAGE_LIMITS, IMAGE_TYPE, startsLikeJpeg } from './hub-image.mjs';
@@ -138,6 +139,9 @@ export const HUB_LINK_ROUTES = Object.freeze({
   status: Object.freeze({ path: '/hub-link/status', does: 'the state of up to 20 replies by rid' }),
   publish: Object.freeze({ path: '/hub-link/publish', does: 'presses a saved reply into the publish queue' }),
   cancel: Object.freeze({ path: '/hub-link/cancel', does: 'takes a reply out of the queue while it has not started, or throws a saved draft away' }),
+  // the post the publish queue is paused on (blyg-queue runAction): the run's own retry and forget, only for the reply whose post it is
+  retry: Object.freeze({ path: '/hub-link/retry', does: 'tries again the post the queue is paused on (its failed publish step run again)' }),
+  forget: Object.freeze({ path: '/hub-link/forget', does: 'forgets the post the queue is paused on: the run ends here, nothing is run on the site, the queue carries on' }),
   redo: Object.freeze({ path: '/hub-link/redo', does: 'asks the agent again for one passage of a saved draft' }),
   // speech (hub-speech.mjs): the body of `transcribe` is the recording itself, not JSON, and its type and length are signed too
   // the owner's allow-listed clippings (clippings.mjs): the list, and one clipping's text
@@ -163,16 +167,19 @@ const ROUTE_BY_PATH = new Map(Object.entries(HUB_LINK_ROUTES).map(([name, r]) =>
  *    filling        pressed; its turn came while an agent's passage was still being written
  *    queued         pressed; waiting for the runner
  *    awaiting_look  pressed; waiting for the owner to look at it on the computer (a forced look, or confirm 'always')
- *    publishing     the runner has it
+ *    paused         its run failed where the site may have published, and the queue waits for the owner on it (`paused: { can }`: retry,
+ *                   forget, as its run offers them): nothing behind it starts until it is resolved
+ *    blocked         pressed; waiting behind a post the queue is paused on (it can be cancelled)
+ *    publishing     the runner has it (a push run again after a failed check of the live site is still this)
  *    published      live
  *    failed         not published (the entry failed, or it was set aside and is gone)
  *    cancelled      cancelled (from the Hub or the drawer), or the owner deleted the thread
  *  A status for a rid the companion has no record of answers `unknown` (not a state: there is nothing to be in). */
-export const HUB_LINK_STATES = Object.freeze(['refused', 'saved', 'filling', 'queued', 'awaiting_look', 'publishing', 'published', 'failed', 'cancelled']);
+export const HUB_LINK_STATES = Object.freeze(['refused', 'saved', 'filling', 'queued', 'blocked', 'awaiting_look', 'paused', 'publishing', 'published', 'failed', 'cancelled']);
 export const HUB_LINK_TERMINAL = Object.freeze(['refused', 'published', 'failed', 'cancelled']);
 /** The ONE mapping from a queue entry's state (blyg-queue ENTRY_STATES) to the Hub's. `running` is refined by the run (at a look). */
 export const ENTRY_TO_LINK = Object.freeze({ queued: 'queued', filling: 'filling', needs_look: 'awaiting_look', running: 'publishing',
-  giving_up: 'publishing', published: 'published', failed: 'failed', cancelled: 'cancelled' });
+  reverifying: 'publishing', giving_up: 'publishing', published: 'published', failed: 'failed', cancelled: 'cancelled' });
 for (const s of ENTRY_STATES) if (!ENTRY_TO_LINK[s]) throw new Error(`hub-link: no Hub state for the queue's ${s}`);
 
 /** A DRAFT'S AGENT PASSAGES, one value derived by fillOf from its gaps (never stored; the gaps' own modes are tkgaps GAP_MODES):
@@ -404,8 +411,14 @@ export function entryOf(record, entries) {
 /** An OPEN queue entry for a record's thread, whoever pressed it (the owner may press a Hub-filed draft in the drawer), or null. */
 export const openEntryFor = (record, entries) => (record && (entries || []).find(e => e && OPEN_STATES.includes(e.state)
   && e.page_url === record.page_url && e.thread_id === record.thread_id)) || null;
-const entryState = (e, run) => (e.state === 'running' && run && run.id && run.id === e.run && run.mode === 'planned' && run.confirm === 'always'
-  ? 'awaiting_look' : ENTRY_TO_LINK[e.state]);
+// (`paused_by`: the post the queue waits on: while its run is being tried again it is publishing; otherwise it waits for the owner. A queued
+// post is blocked while the queue is paused on a run.)
+const entryState = (e, run, queueState = '') => {
+  if (e.state === 'running' && run && run.id && run.id === e.run && run.mode === 'planned' && run.confirm === 'always') return 'awaiting_look';
+  if (e.state === 'failed' && e.paused_by) return run && run.id === e.run && RUNNING_MODES.includes(run.mode) ? 'publishing' : 'paused';
+  if (e.state === 'queued' && queueState === 'paused_for_run') return 'blocked';
+  return ENTRY_TO_LINK[e.state];
+};
 export function linkStateOf(record, page, queue) {
   if (!record) return 'unknown';
   if (record.step === 'withdrawn' || record.step === 'discarded') return 'cancelled';
@@ -415,13 +428,13 @@ export function linkStateOf(record, page, queue) {
   if (record.step === 'saved') {
     // (a draft pressed elsewhere, in the drawer, or by the Hub before a record write was lost: that entry is its state)
     const open = openEntryFor(record, queue && queue.entries);
-    if (open) return entryState(open, run);
+    if (open) return entryState(open, run, queue && queue.state);
     // (its filed message gone, or the owner's now: the computer ended it)
     return published ? 'published' : !filedMsgOf(record, thread) ? 'cancelled' : 'saved';
   }
   const e = entryOf(record, queue && queue.entries);
   if (!e) return published ? 'published' : !thread ? 'cancelled' : 'failed';
-  return entryState(e, run);
+  return entryState(e, run, queue && queue.state);
 }
 
 // ---- the records --------------------------------------------------------------------------------------------------------------------
@@ -589,6 +602,8 @@ export function createHubLink(deps) {
       v.address = String(r.address || p.permalink || '');
       v.version = Number(r.version || p.version) || 1;
     }
+    // (what the owner may do about it from here: the run's own choices that are safe remotely)
+    if (state === 'paused') v.paused = { can: hubChoicesOf(q.run && q.run.can) };
     if (state === 'failed' && e && e.failure && e.failure.say) v.say = scrubPaths(e.failure.say).slice(0, 400);
     // (a passage written from the owner's notes is always looked at on the computer first: the Hub cannot show that it was seen)
     if (state === 'awaiting_look' && e && e.why === 'notes-read') v.say = HUB_LINK_SAY['notes-read'];
@@ -674,6 +689,21 @@ export function createHubLink(deps) {
     slot.give();   // (the record counts itself from here)
     logState(rid, 'saved');
     if (data.intent === 'publish') await pressRecord(store.get(rid), key);
+    return { status: 200, body: { ok: true, ...viewOf(rid) } };
+  }
+
+  async function pausedAction(data, action) {
+    const rid = data.rid;
+    if (!ridOk(rid)) return { status: 400, body: { ok: false, error: 'rid required' } };
+    const rec = store.get(rid);
+    if (!rec) return { status: 404, body: { ok: false, error: 'unknown rid', rid, state: 'unknown' } };
+    const q = deps.queue();
+    const v = viewOf(rid, q);
+    const e = rec.step === 'pressed' ? entryOf(rec, q.entries) : openEntryFor(rec, q.entries) || null;
+    if (v.state !== 'paused' || !e) return { status: 409, body: { ok: false, error: 'not paused', ...v } };
+    const r = typeof deps.runAction === 'function' ? await deps.runAction({ entry: e.id, action }) : { ok: false, status: 409, error: 'not available' };
+    logState(rid, action, r && r.ok ? '' : 'refused');
+    if (!r || !r.ok) return { status: 409, body: { ok: false, error: 'it cannot be done from here', say: scrubPaths(String((r && r.error) || '')).slice(0, 300), ...viewOf(rid) } };
     return { status: 200, body: { ok: true, ...viewOf(rid) } };
   }
 
@@ -845,6 +875,11 @@ export function createHubLink(deps) {
       logState(rid, 'redo');
       return { status: 200, body: { ok: true, ...viewOf(rid) } };
     },
+
+    // THE POST THE QUEUE IS PAUSED ON: the owner's Try again, or Forget it (the run's own retry and forget through the queue); a reply that is
+    // not that post is answered as it is (409), nothing is done
+    async retry(data) { return pausedAction(data, 'retry'); },
+    async forget(data) { return pausedAction(data, 'forget'); },
 
     async cancel(data) {
       const rid = data.rid;

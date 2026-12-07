@@ -109,7 +109,7 @@ const rec = (extra = {}) => ({ rid: 'rid-00000001', step: 'pressed', page_url: '
 const page = (extra = {}) => ({ url: 'https://blyg.example.com/t/x/', threads: [{ id: 't1', msgs: [{ channel: 'hub-link' }], ...extra }] });
 
 test('linkStateOf: every queue state has its Hub state', () => {
-  const want = { queued: 'queued', filling: 'filling', needs_look: 'awaiting_look', running: 'publishing', giving_up: 'publishing', published: 'published', failed: 'failed', cancelled: 'cancelled' };
+  const want = { queued: 'queued', filling: 'filling', needs_look: 'awaiting_look', running: 'publishing', reverifying: 'publishing', giving_up: 'publishing', published: 'published', failed: 'failed', cancelled: 'cancelled' };
   assert.deepEqual(Object.keys(want).sort(), [...ENTRY_STATES].sort(), 'the table covers ENTRY_STATES exactly');
   for (const s of ENTRY_STATES) {
     const got = L.linkStateOf(rec(), page(), { entries: [{ id: 'e1', state: s, run: 'r1' }], run: { id: 'r1', mode: 'applying', confirm: 'never' } });
@@ -179,7 +179,7 @@ test('rid: 8 to 64 of letters, digits, - and _; a log tag is its first 8', () =>
 });
 
 test('every route is in one table, under /hub-link/', () => {
-  assert.deepEqual(Object.keys(L.HUB_LINK_ROUTES).sort(), ['cancel', 'clip', 'clip-job', 'clip-remove', 'clipping', 'clippings', 'earlier', 'image', 'ping', 'publish', 'redo', 'reply', 'status', 'transcribe', 'transcribe-claude', 'transcript']);
+  assert.deepEqual(Object.keys(L.HUB_LINK_ROUTES).sort(), ['cancel', 'clip', 'clip-job', 'clip-remove', 'clipping', 'clippings', 'earlier', 'forget', 'image', 'ping', 'publish', 'redo', 'reply', 'retry', 'status', 'transcribe', 'transcribe-claude', 'transcript']);
   for (const [name, r] of Object.entries(L.HUB_LINK_ROUTES)) assert.equal(r.path, `/hub-link/${name}`);
 });
 
