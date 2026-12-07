@@ -61,7 +61,7 @@
       return { text: t, from: -1, cls: gap-- > 0 ? 'changed' : 'added' };
     });
   }
-  /** Float32 blocks at `fromRate` → 16 kHz (box-filter averaging; keeps the remainder). */
+  /** Float32 blocks at fromRate → 16 kHz (box-filter averaging; keeps the remainder). */
   function resampler(fromRate) {
     const r = fromRate / RATE;
     let rest = new Float32Array(0);
@@ -202,7 +202,8 @@
 
   /**
    * One live dictation client.
-   * opts: { input (textarea), connect: async () => WebSocket url, workletUrl, onMode(mode), onChange(), toast(text), cohereMode }
+   * opts: { input (textarea), connect: async () => WebSocket url, workletUrl (omit: ScriptProcessorNode), onMode(mode), onChange(),
+   *         toast(text), cohereMode, injectCss (false: the page carries CohereLive.CSS itself, e.g. under a strict CSP) }
    */
   function createSession(opts) {
     const s = { mode: 'idle' };
@@ -261,14 +262,23 @@
         const got = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
         if (stale()) { for (const t of got.getTracks()) t.stop(); return false; }
         stream = got;
-        await ctx.audioWorklet.addModule(opts.workletUrl);
-        if (stale()) return false;
         resample = resampler(ctx.sampleRate);
         src = ctx.createMediaStreamSource(stream);
-        node = new AudioWorkletNode(ctx, 'dictation-pcm');
         mute = ctx.createGain(); mute.gain.value = 0;
+        let onBlock;
+        if (opts.workletUrl) {
+          // an AudioWorklet (dictation-pcm.js): 2048-sample blocks off the main thread
+          await ctx.audioWorklet.addModule(opts.workletUrl);
+          if (stale()) return false;
+          node = new AudioWorkletNode(ctx, 'dictation-pcm');
+          node.port.onmessage = e => onBlock(e);
+        } else {
+          // no module URL (a page whose CSP allows no worklet script): a ScriptProcessorNode, same 2048-sample blocks
+          node = ctx.createScriptProcessor(2048, 1, 1);
+          node.onaudioprocess = e => onBlock({ data: e.inputBuffer.getChannelData(0).slice().buffer });
+        }
         src.connect(node); node.connect(mute); mute.connect(ctx.destination);
-        node.port.onmessage = e => {
+        onBlock = e => {
           if (stale() || !(e.data instanceof ArrayBuffer)) return;
           const pcm = resample(new Float32Array(e.data));
           if (!pcm.length) return;
@@ -313,7 +323,7 @@
         if (socket && socket.readyState === 1) socket.send('{"op":"stop"}'); else return fail('live dictation connection closed');
         timer = setTimeout(() => { if (run === gen) fail('Cohere did not finish'); }, 30000);
       };
-      if (node) {
+      if (node && node.port) {
         let done = false;
         const go = () => { if (!done) { done = true; flush(); } };
         const prev = node.port.onmessage;
@@ -328,7 +338,7 @@
     return s;
   }
 
-  window.CohereLive = { tokenize, align, plan, resampler, createView, createSession, UI_MODES, joinText };
+  window.CohereLive = { tokenize, align, plan, resampler, createView, createSession, UI_MODES, joinText, CSS };
 
   /** Council: a "Cohere live" choice in the engine picker beside the mic (app.js offers it). */
   window.initCohereLive = function ({ mic, input, toast, picker, isWhisperBusy = () => false, onChange = () => { } }) {
