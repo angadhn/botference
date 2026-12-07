@@ -3853,7 +3853,7 @@
       : 'Enter for a new line · Shift+Enter or ⌘Enter to send';
   }
   function submit() {
-    if (claudeDictation?.active) return;
+    if (claudeDictation?.active || cohereLive?.active) return;
     const text = els.input.value.trim();
     // "/help" is for the reader, not the bots: it opens the popup and is
     // never sent. Anything attached stays attached for the next message.
@@ -3990,13 +3990,16 @@
   // while dictation is not idle:
   //   whisper  record a clip, POST it (the default; always offered)
   //   cohere   the same clip and POST with engine:'cohere' (offered when installed)
+  //   cohere-live  live over a websocket, text growing as you speak, run by
+  //            cohere-live.js (offered when the server can run it)
   //   claude   live over a websocket, run by claude-dictation.js (when advertised)
   // 'missing' in dict.avail is about the selected engine only.
-  const DICT_ENGINES = ['whisper', 'cohere', 'claude'];
-  const DICT_ENGINE_LABELS = { whisper: 'Whisper', cohere: 'Cohere (local)', claude: 'Claude live (test)' };
+  const DICT_ENGINES = ['whisper', 'cohere', 'cohere-live', 'claude'];
+  const DICT_ENGINE_LABELS = { whisper: 'Whisper', cohere: 'Cohere (local)', 'cohere-live': 'Cohere live', claude: 'Claude live (test)' };
   const DICT_ENGINE_KEY = 'botference.dictation-engine';
   const dict = { mode: 'idle', avail: 'unknown', engine: 'whisper', offered: ['whisper'], status: null, reason: '', rec: null, stream: null, chunks: [], timer: null, hint: '' };
   let claudeDictation = null;
+  let cohereLive = null;
   let dictPicker = null;
   function dictMime() {
     const MR = window.MediaRecorder;
@@ -4083,7 +4086,7 @@
   function dictJudge() {
     const j = dict.status;
     if (!j || dict.avail === 'unsupported') return;
-    if (dict.engine === 'cohere' || dict.engine === 'claude') setDictAvail('ready');
+    if (dict.engine === 'cohere' || dict.engine === 'cohere-live' || dict.engine === 'claude') setDictAvail('ready');
     else if (j.ok) setDictAvail('ready');
     else setDictAvail('missing', String(j.reason || ''));
   }
@@ -4091,6 +4094,7 @@
   function dictOffer(j) {
     const offered = ['whisper'];
     if (j.cohere && j.cohere.installed) offered.push('cohere');
+    if (j.cohere && j.cohere.installed && typeof j.cohere.live === 'string' && window.initCohereLive) offered.push('cohere-live');
     if (j.claude && j.claude.available && window.initClaudeDictation) offered.push('claude');
     dict.offered = offered;
     if (offered.length < 2) { if (dictPicker) { dictPicker.remove(); dictPicker = null; } return; }
@@ -4206,6 +4210,11 @@
         }
         dictJudge();
       }
+      if (!cohereLive && dictPicker && dict.offered.includes('cohere-live')) cohereLive = window.initCohereLive({
+        mic: els.mic, input: els.input, toast, picker: dictPicker,
+        isWhisperBusy: () => dict.mode !== 'idle',
+        onChange: () => { autosize(); syncSend(); refreshCompletions(); },
+      });
       if (!claudeDictation && dictPicker && dict.offered.includes('claude')) claudeDictation = window.initClaudeDictation({
         mic:els.mic, input:els.input, toast, picker:dictPicker,
         isWhisperBusy:()=>dict.mode!=='idle',

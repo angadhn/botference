@@ -38,7 +38,10 @@ import * as keys from '../shared/keys.mjs';
 import { isLocalDirect } from '../shared/local.mjs';
 import { formatDictation } from '../shared/dictation-cleanup.mjs';
 import { transcribeRequest, whisperStatus, resolveEngine } from '../shared/transcribe.mjs';
-import { cohereTranscribeRequest, cohereStatus, prewarmCohere } from '../shared/cohere-transcribe.mjs';
+import { cohereTranscribeRequest, cohereStatus, prewarmCohere, cohereBroker } from '../shared/cohere-transcribe.mjs';
+import { attachCohereLive, liveStatus } from '../shared/cohere-live.mjs';
+import { verifyTicket, createTicketBook, readTicketKey } from '../shared/live-ticket.mjs';
+import { secretsDir } from '../shared/secrets.mjs';
 import { claudeDictationStatus, attachClaudeDictation, claudeTranscribeRequest, noteTranscriptionUpload, transcriptionUploadStatus } from '../shared/claude-dictation.mjs';
 import * as projectNetwork from '../shared/project-network.mjs';
 import { Presence } from './presence.mjs';
@@ -178,6 +181,15 @@ function denied(req, res) {
     return;
   }
   res.writeHead(401, JSON_HEAD).end('{"ok":false,"error":"auth required"}');
+}
+// Live-dictation tickets from the owner's Hub (frontends/shared/live-ticket.mjs):
+// signature by the paired hub-link key, the Hub's Origin, expiry, single use.
+const liveTickets = createTicketBook();
+function liveTicketOk(ticket, origin) {
+  const v = verifyTicket(ticket, { key: readTicketKey(secretsDir()), origin });
+  if (!v.ok) { console.log(`[council] live ticket refused: ${v.why}`); return false; }
+  if (!liveTickets.spend(v.nonce, v.exp)) { console.log('[council] live ticket refused: spent'); return false; }
+  return true;
 }
 // rate-limited writes (gated hosted mode only): per-IP sliding minute window
 const RATE = new Map();
@@ -1266,7 +1278,7 @@ export function handler(req, res) {
     return;
   }
   if (req.method === 'GET' && transcriptionPath) {
-    res.writeHead(200, JSON_HEAD).end(JSON.stringify({ ok: true, ...whisperStatus(), claude:claudeDictationStatus(), cohere:cohereStatus(), last_upload:transcriptionUploadStatus() }));
+    res.writeHead(200, JSON_HEAD).end(JSON.stringify({ ok: true, ...whisperStatus(), claude:claudeDictationStatus(), cohere:{ ...cohereStatus(), live: liveStatus().mode }, last_upload:transcriptionUploadStatus() }));
     return;
   }
   // a checklist tick: the item's text and its new state, to the bridge, which
@@ -1411,9 +1423,22 @@ if (process.env.COUNCIL_NO_LISTEN !== '1') {
   // same auth gate as every request, same hello + history replay as /events
   attachWs(server, {
     path: '/ws',
-    authorize: authorized,
+    authorize: req => {
+      // A live-dictation ticket (the owner's Hub page, via the companion's
+      // /hub-link/live pipe; frontends/shared/live-ticket.mjs) opens Cohere
+      // live dictation and NOTHING else: never the event stream.
+      const q = new URL(req.url, 'http://localhost').searchParams;
+      if (q.has('ticket')) return q.get('dictation') === 'cohere' && liveTicketOk(q.get('ticket'), req.headers.origin);
+      return authorized(req);
+    },
     onOpen(ws, req) {
-      if (new URL(req.url, 'http://localhost').searchParams.get('dictation') === 'claude') {
+      const dictation = new URL(req.url, 'http://localhost').searchParams.get('dictation');
+      if (dictation === 'cohere') {
+        // Cohere live: the one worker that also serves POST /transcribe (cohere-transcribe.mjs COHERE_JOBS)
+        attachCohereLive(ws, { broker: cohereBroker() });
+        return;
+      }
+      if (dictation === 'claude') {
         // Same existing authenticated WS connection path; no extra tunnel or policy.
         attachClaudeDictation(ws);
         return;

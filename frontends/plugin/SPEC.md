@@ -15164,3 +15164,20 @@ from the post's element, `Anchor.buildTextIndex(holder)`) is highlighted with it
 own highlight reconciliation leaves it alone), and the notes are listed under the post with a link that opens the post's own page.
 Read-only; replying stays on the post's page. Per-post state is one named enum `POST_STATES` = none | loading | shown | failed in
 one field, moved only by `moveTo`, which refuses an illegal move. Tests: `hubnotes.test.mjs`.
+
+## Amendment (2026-12-07): live dictation for the Hub (`/hub-link/live`, `hub-live.mjs`, `shared/live-ticket.mjs`)
+The owner's Hub page may open ONE WebSocket, `wss://<this companion's public name>/hub-link/live?ticket=<ticket>`, for Cohere live
+dictation (`shared/cohere-live.mjs`; Council holds the one Cohere worker). It is an upgrade route, not a signed POST: a browser cannot put
+headers on a WebSocket and a Netlify function cannot carry one, so the Hub's own function (owner-only) mints a ticket and the page uses it.
+- The ticket (`live-ticket.mjs`): `lt1.<key id>.<exp>.<nonce>.<sig>`, HMAC-SHA256 with a key DERIVED from the hub-link secret
+  (`TICKET_KEY_LABEL`, never the secret itself, so a ticket and a signed link request can never stand for each other), binding key id,
+  expiry (60 s; more than 120 s ahead is refused) and the Hub's origin. No new secret.
+- Here (`hub-live.mjs`): off (404) without a paired key; the page's `Origin` must be the paired `hub_origin`; signature, key id and expiry
+  checked; 12 upgrades a minute. Only then is the socket piped to Council on 127.0.0.1 (`BOTFERENCE_COUNCIL_PORT`, default 4187) as
+  `/ws?dictation=cohere&ticket=…` with only the handshake headers and Origin (no cookie, no Cloudflare header). The log says which check
+  failed, never the ticket. `attachWs` leaves this path to it (`others`).
+- Council checks the ticket again and spends it (single use, in memory). A ticket opens Cohere live dictation and nothing else: never
+  Council's event stream.
+- `ping` answers `live: on|off` (on when Cohere is installed on this machine), as it answers `speech` and `images`.
+- No Cloudflare change: this host is not behind Access (the Council host is, and a cross-site WebSocket would not carry its cookie).
+- Tests: `hub-live.test.mjs` (tickets, the pipe), `cohere-live.test.mjs`, `tests/council-web.test.mjs` (Council's ticket gate).

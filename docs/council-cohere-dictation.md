@@ -63,3 +63,69 @@ is missing but Cohere is installed, Cohere is selected by default and the mic
 works; the "no model" notice appears only when the selected engine cannot run.
 On a narrow phone screen the picker shrinks (and uses 16 px text so iOS does
 not zoom).
+
+## Cohere live (text as you speak)
+
+A fourth choice in the picker, **Cohere live**, offered when Cohere is
+installed and the server is new enough (`GET /dictation/transcribe` has
+`cohere.live`). Tap the mic, speak; words appear in the composer while you
+speak, grey while they may still change and solid once committed; tap again to
+finish. The text stays editable and is never sent on its own. Esc (or a tap
+while it is still starting) cancels and puts the draft back; if the connection
+fails mid-way, the words already committed are kept. **Cohere (local)** (one
+clip, transcribed after you stop) is still there.
+
+How it works (the design of Simon Willison's cohere-transcribe-ui, Apache-2.0):
+
+- The page captures the mic (echo cancellation, noise suppression and
+  automatic gain on; the AudioContext is made in the tap, for iOS), resamples
+  to 16 kHz mono float32 and sends ~128 ms blocks over Council's existing
+  authenticated WebSocket, `/ws?dictation=cohere` (base64 in JSON text frames,
+  like Claude live; Council's socket reader takes text frames only).
+- `frontends/shared/cohere-live.mjs` runs an energy voice-activity detector on
+  30 ms frames and keeps the open utterance. Every 0.3 s of new audio (once it
+  holds 0.25 s of speech) it re-transcribes the WHOLE open utterance →
+  `partial`. After 1.0 s of silence it transcribes once more → `final`, and a
+  new utterance begins. At 20 s it force-commits the words that end before
+  (length − 2 s) using word timestamps and carries the rest over; the next
+  text starts lower-case if the committed part did not end a sentence. All
+  of these constants are in `LIVE`, one object.
+- The session (`LIVE_MODES`: waiting, starting, listening, finishing, done,
+  cancelled, failed) and the utterance (`UTTERANCE_MODES`: between, speaking,
+  continuing) each have one mode field and one mover that refuses illegal
+  moves; so does the page (`UI_MODES` in `assets/cohere-live.js`).
+- One live session at a time on the machine (the worker is one).
+
+### One worker for batch and live
+
+There is ONE Cohere worker (one copy of the model). The worker accepts a
+second request shape, `{"pcm": <base64 float32>, "timestamps": bool}`, beside
+`{"wav": path}`, and keeps no state. The broker gives each request a kind
+(`COHERE_JOBS`):
+
+- `batch` (a whole clip): refused at once with 503 `cohere_busy` if another
+  clip is running or waiting, or the worker is still starting (as before). If
+  live work holds the worker it waits at the front of the line, up to 5 s
+  (`BATCH_WAIT_MS`); a live request takes well under a second.
+- `final` (a live commit): waits at the back of the line; never dropped
+  (retried once, then the session fails and keeps what it had).
+- `partial`: runs only if the worker is free and nobody waits, else it is
+  skipped; the next partial covers the same words.
+
+So a batch clip sent during live dictation costs at most one live request's
+wait (measured: answered in 0.2 s mid-stream), and live text just pauses for
+that moment.
+
+### Measured (2026-12-07, Apple silicon, full model, MPS)
+
+A 44-second `say` clip streamed in real time through the live path
+(`node frontends/plugin/test/cohere-live-real.mjs clip.f32 --batch-at=8 --batch-wav=other.wav`):
+120 partials at 0.1–0.5 s each (growing with the utterance), finals 0.13–0.39 s
+after the 1 s pause, a forced commit at 20 s that lost and repeated nothing,
+`done` 0.18 s after stop, and a batch clip sent mid-stream answered in 0.2 s.
+The text matched the script word for word apart from punctuation.
+
+### The Hub
+
+The owner's Hub page uses the same live path through the companion:
+`frontends/plugin/SPEC.md`, amendment 2026-12-07 (`/hub-link/live`).

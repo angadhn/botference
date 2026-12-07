@@ -554,6 +554,8 @@ export function createHubLink(deps) {
   const speechGate = () => (deps.speech ? deps.speech.gate() : 'off');
   // pictures are offered when the site setting names an image folder (hub-image.mjs createImages); the route is 404 otherwise
   const imageGate = () => (deps.images ? deps.images.gate() : 'off');
+  // live dictation for the Hub (hub-live.mjs): on when Cohere is installed here (Council runs the worker)
+  const liveGate = () => (typeof deps.liveGate === 'function' ? deps.liveGate() : 'off');
   // the audio bodies being read before their signature can be checked (HUB_LINK_LIMITS.audioReading at once), and how long each may take
   const reading = { n: 0, image: 0 };   // (recordings and pictures are counted apart: a picture never takes a recording's slot, nor says audio)
   const audioReadMs = Number.isInteger(deps.audioReadMs) && deps.audioReadMs > 0 ? deps.audioReadMs : HUB_LINK_LIMITS.audioReadMs;
@@ -709,7 +711,7 @@ export function createHubLink(deps) {
 
   // (each answers { status, body }; a rid in flight is waited for, so two copies of one request do the work once)
   const routes = {
-    async ping(_data, key) { return { status: 200, body: { ok: true, version: HUB_LINK_VERSION, publish: key.publish, key_id: key.key_id, speech: speechGate(), images: imageGate() } }; },
+    async ping(_data, key) { return { status: 200, body: { ok: true, version: HUB_LINK_VERSION, publish: key.publish, key_id: key.key_id, speech: speechGate(), images: imageGate(), live: liveGate() } }; },
 
     // ---- speech: a job, answered at once; the recording is in the job only (hub-speech.mjs) ----
     async 'transcribe-claude'(audio, _key, container) {

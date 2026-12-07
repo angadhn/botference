@@ -658,7 +658,8 @@ not record but says what is missing in a short notice you can dismiss. To
 set it up, give your coding agent docs/dictation-setup.md.
 A second local engine, Cohere Transcribe 2, is a choice in the engine picker
 beside the mic once it is installed (Shortcuts use `"engine":"cohere"`; see
-docs/council-cohere-dictation.md).
+docs/council-cohere-dictation.md). Its "Cohere live" choice shows the words
+while you speak.
 
 It works from a phone over the tunnel, because the tunnel address is
 HTTPS and browsers only allow the microphone on HTTPS pages (and on

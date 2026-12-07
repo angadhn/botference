@@ -37,6 +37,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { attachWs } from '../review/ws.mjs';
+import { createHubLive, HUB_LIVE_PATH } from './hub-live.mjs';
+import { cohereStatus } from '../shared/cohere-transcribe.mjs';
 import * as store from './store.mjs';
 import { createChat, hasMention, priorMsgs, commentsDigest, routePrefix, stickyRoute } from './chat.mjs';
 import { createPool } from './pool.mjs';
@@ -3375,6 +3377,7 @@ const hubLink = createHubLink({
     // the text of every page record's threads (a saved Hub draft is one): a picture named only there is never cleaned up
     heldText: () => { let t = ''; const idx = store.readIndex(); for (const k of Object.keys(idx)) { const p = store.readPageByKey(k); if (p && Array.isArray(p.threads)) t += `${JSON.stringify(p.threads)}\n`; } return t; } }),
   keyDir: secretsDir(),
+  liveGate: () => (cohereStatus().installed ? 'on' : 'off'),
   repliesFile: path.join(store.DIR, HUB_LINK_REPLIES_FILE),
   bind: ({ post, quote }) => bindVerified({ page_url: post.page, id: post.id, origin: post.origin, quote, source: 'hub' }),
   fileReply: ({ bound, quote, comment }) => (bound.compose
@@ -7357,8 +7360,11 @@ if (process.env.PLUGIN_NO_LISTEN !== '1') {
   const server = http.createServer(safeHandler);
   process.on('uncaughtException', e => crashHandler('an uncaught exception', e, { listening: server.listening }));
   process.on('unhandledRejection', e => crashHandler('an unhandled rejection', e, { listening: server.listening }));
+  // the Hub's live dictation (hub-live.mjs): one ticketed socket piped to Council's Cohere worker
+  server.on('upgrade', createHubLive({ keyDir: secretsDir(), log: line => console.log(line) }));
   attachWs(server, {
     path: '/ws',
+    others: [HUB_LIVE_PATH],
     // a browser cannot set headers on an upgrade, so the shared password may
     // ride the query string (?auth=…&handle=…); cookies work too
     // a website's page can open a socket to the loopback too, and would hear

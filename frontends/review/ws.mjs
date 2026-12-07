@@ -118,8 +118,9 @@ function makeWs(socket) {
 
 // Attach a WS endpoint to an http.Server. authorize(req) runs against the
 // upgrade request (cookies/Authorization present as on any request);
-// onOpen(ws, req) receives the ready socket.
-export function attachWs(server, { path = '/ws', authorize = () => true, onOpen }) {
+// onOpen(ws, req) receives the ready socket. `others`: upgrade paths another
+// 'upgrade' listener on the same server owns (left untouched here, never destroyed).
+export function attachWs(server, { path = '/ws', authorize = () => true, onOpen, others = [] }) {
   server.on('upgrade', (req, socket, head) => {
     // An exception here is not caught by anything above it: it would end the whole process. A reset socket also raises 'error' on
     // the socket itself. So: an error listener first, and the whole upgrade inside a try; anything that throws ends THIS socket only.
@@ -128,6 +129,7 @@ export function attachWs(server, { path = '/ws', authorize = () => true, onOpen 
   });
   function upgrade(req, socket, head) {
     const url = (req.url || '').split('?')[0];
+    if (others.includes(url)) return;
     const key = req.headers['sec-websocket-key'];
     if (url !== path || !key || String(req.headers.upgrade || '').toLowerCase() !== 'websocket') {
       socket.destroy();

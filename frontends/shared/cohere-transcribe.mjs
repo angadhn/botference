@@ -11,13 +11,32 @@
 //             │            │         │
 //             └──▶ failed ◀┴─────────┘      (failed ──▶ starting | off)
 //
-// Concurrency: ONE request at a time. A request that arrives while another is
-// starting or running is refused at once with 503 `cohere_busy` (no queue: a
-// dictation that waited behind another would arrive late and out of order).
+// Concurrency: ONE request in the worker at a time, and ONE worker (one copy of
+// the 2B model) shared by batch clips and live dictation (cohere-live.mjs).
+// Each request is one of COHERE_JOBS, and the job decides what happens when
+// the worker is not free:
+//
+//   batch    a whole clip (POST /transcribe). Refused at once with 503
+//            `cohere_busy` if another batch clip is running or waiting, or the
+//            worker is still starting (no queue of clips: a dictation that
+//            waited behind another would arrive late and out of order). If
+//            the worker is busy with LIVE work it waits at the FRONT of the
+//            line for up to BATCH_WAIT_MS (a live request takes well under a
+//            second), then goes next.
+//   final    a live utterance being committed. Never dropped: it waits at the
+//            back of the line (behind a batch clip) for up to requestMs.
+//   partial  a live re-transcription of the open utterance. It runs only if
+//            the worker is ready and nobody is waiting; otherwise it is
+//            refused at once (`cohere_busy`) and the live session simply skips
+//            it: the next partial covers the same words. So live partials
+//            always yield to a batch clip and to a final.
+//
+// The line (`line`) is data, not a mode: a list of waiters, each granted the
+// worker by dispatch(), which moves the state to busy for it in the same tick.
 // Startup and each request have a timeout; on timeout, crash or a garbled
-// reply the worker is killed whole and the state becomes `failed`, so the next
-// request starts a fresh one. A `ready` worker idle for IDLE_MS is stopped
-// (state `off`) to give back ~9 GB of memory.
+// reply the worker is killed whole, the state becomes `failed`, waiters are
+// refused, and the next request starts a fresh one. A `ready` worker idle for
+// IDLE_MS is stopped (state `off`) to give back ~9 GB of memory.
 
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
@@ -28,6 +47,9 @@ import { MAX_AUDIO_BYTES, convertToWav } from './transcribe.mjs';
 
 export const COHERE_STATES = Object.freeze(['off', 'starting', 'ready', 'busy', 'failed']);
 export const COHERE_MODES = Object.freeze(['clean', 'verbatim']);
+export const COHERE_JOBS = Object.freeze(['batch', 'final', 'partial']);
+/** How long a batch clip waits for live work to get out of the way. */
+export const BATCH_WAIT_MS = 5000;
 const MOVES = Object.freeze({
   off: ['starting'],
   starting: ['ready', 'failed', 'off'],
@@ -57,19 +79,39 @@ class CohereError extends Error {
 
 export function createCohereBroker(config = cohereConfig()) {
   let state = 'off';        // the one mode field; changed only by move()
+  let job = null;           // which COHERE_JOBS kind holds the worker: set by move('busy', kind), cleared by every other move
   let child = null;         // the worker process, present in starting/ready/busy
   let pending = null;       // {resolve, reject} for the line being awaited
+  let starting = null;      // the start() promise, present only in `starting`
   let idleTimer = null;
   let carry = '';
+  const line = [];          // waiters: {kind, go, no, timer}; batch at the front, finals at the back
+  const batchWaitMs = config.batchWaitMs ?? BATCH_WAIT_MS;
 
-  function move(next) {
+  function move(next, kind = null) {
     if (!COHERE_STATES.includes(next)) throw new Error(`cohere: unknown state ${next}`);
     if (!MOVES[state].includes(next)) throw new Error(`cohere: illegal move ${state} -> ${next}`);
+    if (next === 'busy' && !COHERE_JOBS.includes(kind)) throw new Error('cohere: busy needs a job kind');
     state = next;
+    job = next === 'busy' ? kind : null;
+    if (next !== 'starting') starting = null;
     clearTimeout(idleTimer); idleTimer = null;
-    if (state === 'ready' && config.idleMs > 0) {
+    if (state === 'ready' && config.idleMs > 0 && !line.length) {
       idleTimer = setTimeout(() => stop(), config.idleMs);
       idleTimer.unref?.();
+    }
+    dispatch();
+  }
+
+  /** Hand the worker to the head of the line (ready), or refuse the line (failed/off). */
+  function dispatch() {
+    if (!line.length) return;
+    if (state === 'ready') {
+      const w = line.shift(); clearTimeout(w.timer);
+      move('busy', w.kind);
+      w.go();
+    } else if (state === 'failed' || state === 'off') {
+      for (const w of line.splice(0)) { clearTimeout(w.timer); w.no(new CohereError('cohere_failed', 'Cohere worker stopped')); }
     }
   }
 
@@ -107,42 +149,63 @@ export function createCohereBroker(config = cohereConfig()) {
     carry += chunk;
     let i;
     while ((i = carry.indexOf('\n')) >= 0) {
-      const line = carry.slice(0, i); carry = carry.slice(i + 1);
-      if (!line.trim()) continue;
+      const one = carry.slice(0, i); carry = carry.slice(i + 1);
+      if (!one.trim()) continue;
       let msg;
-      try { msg = JSON.parse(line); } catch { fail('cohere_failed', 'Cohere worker sent an unreadable reply'); return; }
+      try { msg = JSON.parse(one); } catch { fail('cohere_failed', 'Cohere worker sent an unreadable reply'); return; }
       const p = pending; pending = null;
       p?.resolve(msg);
     }
   }
 
-  async function start() {
+  function start() {
     move('starting');
-    const env = { HOME: os.homedir(), PATH: process.env.PATH || '', HF_HOME: config.hf, HF_HUB_OFFLINE: '1', TOKENIZERS_PARALLELISM: 'false', PYTORCH_ENABLE_MPS_FALLBACK: '1', PYTHONUNBUFFERED: '1' };
-    let c;
-    try { c = spawn(config.python, [config.worker], { env, stdio: ['pipe', 'pipe', 'ignore'] }); }
-    catch { fail('cohere_failed', 'Cohere worker could not start'); throw new CohereError('cohere_failed', 'Cohere worker could not start'); }
-    child = c;
-    c.stdout.setEncoding('utf8');
-    c.stdout.on('data', onData);
-    c.stdin.on('error', () => { });
-    c.on('error', () => { if (child === c) fail('cohere_failed', 'Cohere worker could not start'); });
-    c.on('exit', () => { if (child === c) fail('cohere_failed', 'Cohere worker stopped unexpectedly'); });
-    const first = await nextLine(config.startupMs);
-    if (!first || first.ready !== true) { fail('cohere_failed', 'Cohere worker did not become ready'); throw new CohereError('cohere_failed', 'Cohere worker did not become ready'); }
-    move('ready');
+    starting = (async () => {
+      const env = { HOME: os.homedir(), PATH: process.env.PATH || '', HF_HOME: config.hf, HF_HUB_OFFLINE: '1', TOKENIZERS_PARALLELISM: 'false', PYTORCH_ENABLE_MPS_FALLBACK: '1', PYTHONUNBUFFERED: '1' };
+      let c;
+      try { c = spawn(config.python, [config.worker], { env, stdio: ['pipe', 'pipe', 'ignore'] }); }
+      catch { fail('cohere_failed', 'Cohere worker could not start'); throw new CohereError('cohere_failed', 'Cohere worker could not start'); }
+      child = c;
+      c.stdout.setEncoding('utf8');
+      c.stdout.on('data', onData);
+      c.stdin.on('error', () => { });
+      c.on('error', () => { if (child === c) fail('cohere_failed', 'Cohere worker could not start'); });
+      c.on('exit', () => { if (child === c) fail('cohere_failed', 'Cohere worker stopped unexpectedly'); });
+      const first = await nextLine(config.startupMs);
+      if (!first || first.ready !== true) { fail('cohere_failed', 'Cohere worker did not become ready'); throw new CohereError('cohere_failed', 'Cohere worker did not become ready'); }
+      move('ready');
+    })();
+    return starting;
   }
 
-  /** One transcription of a ready-made 16 kHz mono WAV. Resolves the worker's
-   *  reply {ok, text} / {ok:false, code}; rejects CohereError. */
-  async function transcribe({ wav, mode = 'clean', language = 'en' }) {
-    if (!COHERE_MODES.includes(mode)) throw new CohereError('cohere_bad_mode', `cohere_mode must be one of ${COHERE_MODES.join(', ')}`);
+  /** Take the worker for one request of `kind` (COHERE_JOBS), by the rules at the top of this file.
+   *  Resolves once the state is busy for this caller; rejects CohereError. */
+  async function acquire(kind) {
+    if (state === 'ready' && !line.length) return move('busy', kind);
+    if (kind === 'partial') throw new CohereError('cohere_busy', 'Cohere is busy; this live update is skipped');
+    if (kind === 'batch' && (state === 'starting' || job === 'batch' || line.some(w => w.kind === 'batch')))
+      throw new CohereError('cohere_busy', 'Cohere is busy with another clip; try again in a moment');
+    if ((state === 'off' || state === 'failed') && !line.length) {
+      await start();
+      if (state === 'ready' && !line.length) return move('busy', kind);
+    }
+    await new Promise((go, no) => {
+      const w = { kind, go, no };
+      const waitMs = kind === 'batch' ? batchWaitMs : config.requestMs;
+      w.timer = setTimeout(() => {
+        const i = line.indexOf(w); if (i >= 0) line.splice(i, 1);
+        no(new CohereError('cohere_busy', 'Cohere is busy with live dictation; try again in a moment'));
+      }, waitMs);
+      if (kind === 'batch') line.unshift(w); else line.push(w);
+    });
+  }
+
+  /** One request through the worker; the worker's reply {ok, text, words?} / {ok:false, code}. */
+  async function run(kind, request) {
     if (!installed()) throw new CohereError('cohere_not_installed', 'Cohere Transcribe is not installed on this Mac (run scripts/setup-cohere-transcribe.sh)');
-    if (state === 'starting' || state === 'busy') throw new CohereError('cohere_busy', 'Cohere is busy with another clip; try again in a moment');
-    if (state === 'off' || state === 'failed') await start();
-    move('busy');
+    await acquire(kind);
     try {
-      child.stdin.write(JSON.stringify({ wav, mode, language: language || 'en' }) + '\n');
+      child.stdin.write(JSON.stringify(request) + '\n');
       const reply = await nextLine(config.requestMs);
       move('ready');
       return reply;
@@ -152,14 +215,33 @@ export function createCohereBroker(config = cohereConfig()) {
     }
   }
 
-  /** Load the model now (used to prewarm); a no-op unless off/failed. */
+  /** One transcription of a ready-made 16 kHz mono WAV (a batch clip). */
+  async function transcribe({ wav, mode = 'clean', language = 'en' }) {
+    if (!COHERE_MODES.includes(mode)) throw new CohereError('cohere_bad_mode', `cohere_mode must be one of ${COHERE_MODES.join(', ')}`);
+    return run('batch', { wav, mode, language: language || 'en' });
+  }
+
+  /** One live request: `pcm` is Float32Array (16 kHz mono); kind 'partial' or 'final'. */
+  async function transcribeLive({ pcm, kind, mode = 'clean', language = 'en', timestamps = false }) {
+    if (kind !== 'partial' && kind !== 'final') throw new Error('cohere: live kind is partial or final');
+    if (!COHERE_MODES.includes(mode)) throw new CohereError('cohere_bad_mode', `cohere_mode must be one of ${COHERE_MODES.join(', ')}`);
+    const b64 = Buffer.from(pcm.buffer, pcm.byteOffset, pcm.byteLength).toString('base64');
+    return run(kind, { pcm: b64, mode, language: language || 'en', timestamps: !!timestamps });
+  }
+
+  /** Load the model now (prewarm, or a live session about to start). Resolves the state once
+   *  it is no longer `starting`: a start already under way is waited for, not repeated. */
   async function warm() {
-    if (!installed() || (state !== 'off' && state !== 'failed')) return state;
-    try { await start(); } catch { }
+    if (!installed()) return state;
+    try {
+      if (state === 'starting') await starting;
+      else if (state === 'off' || state === 'failed') await start();
+    } catch { }
     return state;
   }
 
-  return { transcribe, warm, stop, installed, _move: move, get state() { return state; },
+  return { transcribe, transcribeLive, warm, stop, installed, _move: move, get state() { return state; }, get job() { return job; },
+    get waiting() { return line.map(w => w.kind); },
     status: () => ({ state, installed: installed(), modes: COHERE_MODES }) };
 }
 

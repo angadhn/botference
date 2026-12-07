@@ -113,7 +113,7 @@ await test('ping: the link version and the publish setting, nothing else', async
   const r = await send(S, 'ping', {});
   assert.equal(r.status, 200, r.body);
   assert.ok(['on', 'off'].includes(r.json.speech), 'whether speech is on (its tools are on this machine or not)');
-  assert.deepEqual(r.json, { ok: true, version: 'v1', publish: 'drafts-only', key_id: keyNow().key_id, speech: r.json.speech, images: 'off' });  // (no image folder in this rig's site setting)
+  assert.deepEqual(r.json, { ok: true, version: 'v1', publish: 'drafts-only', key_id: keyNow().key_id, speech: r.json.speech, images: 'off', live: r.json.live });  // (no image folder in this rig's site setting)
 });
 
 await test('EVERY ROUTE refuses: a wrong key, a stale timestamp, a replayed nonce, a body not the one signed, an Origin, a GET, a big body, no JSON type', async () => {

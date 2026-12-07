@@ -3046,7 +3046,7 @@ test('dictation: full Council page initializes Claude selector when advertised',
 // a fake page for the mic: GET /transcribe answers `status`, POST /transcribe
 // answers with `text`; MediaRecorder and getUserMedia are minimal fakes that
 // hand back one chunk of "audio" when stopped
-async function mkMicHarness(t, { status = { ok: true, model: 'm' }, text = 'hello there' } = {}) {
+async function mkMicHarness(t, { status = { ok: true, model: 'm' }, text = 'hello there', live = null } = {}) {
   const { GlobalWindow } = await import('happy-dom');
   const vm = await import('node:vm');
   const w = new GlobalWindow({ url: 'http://localhost/', width: 1280, height: 900 });
@@ -3088,6 +3088,8 @@ async function mkMicHarness(t, { status = { ok: true, model: 'm' }, text = 'hell
   };
   vm.createContext(w);
   vm.runInContext(fs.readFileSync(path.join(HOME, 'frontends', 'council', 'assets', 'claude-dictation.js'), 'utf8'), w);
+  vm.runInContext(fs.readFileSync(path.join(HOME, 'frontends', 'council', 'assets', 'cohere-live.js'), 'utf8'), w);
+  if (live) live(w);
   vm.runInContext(fs.readFileSync(path.join(HOME, 'frontends', 'council', 'assets', 'app.js'), 'utf8'), w);
   await new Promise(r => setTimeout(r, 20)); // the status GET settles
   return { w, doc, C: w.__council, posts, gets, rec };
@@ -3512,4 +3514,168 @@ test('dictation engines: Cohere is usable when Whisper is missing', SKIP_HD, asy
   assert.equal(h.C.dict.avail, 'ready');
   await recordOnce(h.doc);
   assert.equal(h.posts.find(p => p.url === '/dictation/transcribe').body.engine, 'cohere');
+});
+
+// ── Cohere live: alignment, the composer view, the session, and the engine choice ──
+test('cohere live: LCS alignment keeps unchanged words, marks replaced ones changed and new ones added', SKIP_HD, async t => {
+  const { w } = await mkMicHarness(t);
+  const L = w.CohereLive;
+  assert.deepEqual([...L.align(['the', 'quick', 'brown'], ['The', 'quick', 'brown', 'fox'])], [0, 1, 2, -1], 'case and punctuation do not break a match');
+  const p = L.plan(['I', 'scream', 'for', 'ice'], ['Ice', 'cream', 'for', 'ice', 'cream.']);
+  assert.deepEqual(p.map(x => [x.text, x.from, x.cls]), [['Ice', -1, 'changed'], ['cream', -1, 'changed'], ['for', 2, ''], ['ice', 3, ''], ['cream.', -1, 'added']]);
+  assert.deepEqual(L.plan([], ['a', 'b']).map(x => x.cls), ['added', 'added']);
+  assert.deepEqual(L.plan(['a', 'b'], []), []);
+  assert.deepEqual([...L.tokenize('  hello   world ')], ['hello', 'world']);
+  // the resampler: 48 kHz → 16 kHz keeps the remainder between blocks
+  const r = L.resampler(48000);
+  assert.equal(r(new Float32Array(2048)).length + r(new Float32Array(2048)).length, Math.floor(4096 / 3));
+});
+
+test('cohere live: the composer view draws committed text solid and live text grey, and keeps what was said', SKIP_HD, async t => {
+  const { w, doc } = await mkMicHarness(t);
+  const input = doc.getElementById('input');
+  input.value = 'Before after'; input.setSelectionRange(6, 6);
+  const v = w.CohereLive.createView(input);
+  v.start();
+  v.partial('hello');
+  assert.equal(input.value, 'Before hello after');
+  const mirror = doc.querySelector('.cl-mirror');
+  assert.ok(mirror, 'a mirror over the box while dictating');
+  assert.ok(input.classList.contains('cl-dictating'));
+  const live1 = mirror.querySelector('.cl-live .cl-tok');
+  v.partial('hello world');
+  assert.equal(mirror.querySelector('.cl-live .cl-tok'), live1, 'an unchanged word keeps its element');
+  assert.ok(mirror.querySelectorAll('.cl-live .cl-tok')[1].classList.contains('added'));
+  v.final('Hello world.');
+  assert.equal(mirror.querySelector('.cl-committed').textContent, 'Hello world.');
+  assert.equal(mirror.querySelectorAll('.cl-live .cl-tok').length, 0);
+  v.partial('more');
+  assert.equal(input.value, 'Before Hello world. more after');
+  assert.equal(v.end(), 'Hello world.');
+  assert.equal(input.value, 'Before Hello world. after', 'unfinished grey words are dropped, committed ones kept');
+  assert.equal(doc.querySelector('.cl-mirror'), null);
+  assert.equal(input.classList.contains('cl-dictating'), false);
+  const v2 = w.CohereLive.createView(input);
+  v2.start(); v2.final('gone'); v2.cancel();
+  assert.equal(input.value, 'Before Hello world. after', 'cancel puts the box back');
+});
+
+function liveFakes(w) {
+  const sockets = [], tracks = [];
+  w.AudioContext = class { constructor() { this.sampleRate = 48000; this.audioWorklet = { addModule: async () => { } }; this.destination = {}; }
+    resume() { return Promise.resolve(); } close() { return Promise.resolve(); }
+    createMediaStreamSource() { return { connect() { }, disconnect() { } }; }
+    createGain() { return { gain: { value: 1 }, connect() { }, disconnect() { } }; } };
+  w.AudioWorkletNode = class { constructor() { w.__node = this; this.port = { postMessage: m => { if (m === 'finish') { this.port.onmessage({ data: new Float32Array(300).buffer }); this.port.onmessage({ data: 'finished' }); } } }; } connect() { } disconnect() { } };
+  w.WebSocket = class { constructor(url) { this.url = url; this.readyState = 0; this.bufferedAmount = 0; this.sent = []; sockets.push(this); }
+    open() { this.readyState = 1; this.onopen && this.onopen(); }
+    send(t) { this.sent.push(JSON.parse(t)); } close() { this.readyState = 3; }
+    receive(m) { this.onmessage({ data: JSON.stringify(m) }); } };
+  Object.defineProperty(w.navigator, 'mediaDevices', { configurable: true, value: { getUserMedia: async c => { w.__gum = c; const tr = { stopped: false, stop() { this.stopped = true; } }; tracks.push(tr); return { getTracks: () => [tr] }; } } });
+  w.MediaRecorder = class { static isTypeSupported() { return true; } };
+  w.__live = { sockets, tracks, dict: () => sockets.filter(x => /dictation=cohere/.test(x.url)) };
+}
+const liveStatusBody = { ok: true, cohere: { state: 'ready', installed: true, live: 'idle' } };
+
+test('cohere live: offered only when the server says so; the choice is Cohere live beside batch Cohere', SKIP_HD, async t => {
+  const a = await mkMicHarness(t, { status: liveStatusBody, live: liveFakes });
+  assert.deepEqual([...a.doc.getElementById('dictation-engine').options].map(o => o.value), ['whisper', 'cohere', 'cohere-live']);
+  assert.equal(a.doc.getElementById('dictation-engine').options[2].textContent, 'Cohere live');
+  const b = await mkMicHarness(t, { status: { ok: true, cohere: { installed: true } }, live: liveFakes });
+  assert.deepEqual([...b.doc.getElementById('dictation-engine').options].map(o => o.value), ['whisper', 'cohere'], 'an older server without live');
+});
+
+test('cohere live: tap streams 16 kHz audio, text grows grey then solid, tap finishes, text stays editable and is never sent', SKIP_HD, async t => {
+  const h = await mkMicHarness(t, { status: liveStatusBody, live: liveFakes });
+  const { doc, w } = h;
+  const mic = doc.getElementById('mic'), input = doc.getElementById('input'), sel = doc.getElementById('dictation-engine');
+  sel.value = 'cohere-live'; sel.dispatchEvent(new w.Event('change'));
+  assert.equal(h.C.dict.engine, 'cohere-live');
+  input.value = ''; mic.click();
+  await until(() => w.__live.dict().length === 1);
+  const ws = w.__live.dict()[0];
+  assert.match(ws.url, /^ws:\/\/localhost\/ws\?dictation=cohere$/);
+  assert.equal(w.__gum.audio.echoCancellation, true);
+  assert.equal(input.readOnly, true);
+  assert.equal(sel.disabled, true, 'the engine cannot change mid-dictation');
+  w.__node.port.onmessage({ data: new Float32Array(2048).buffer });   // spoken before ready: held
+  ws.open();
+  assert.deepEqual(ws.sent[0], { op: 'start', sampleRate: 16000, mode: 'clean' });
+  ws.receive({ type: 'listening' });
+  assert.equal(ws.sent[1].op, 'audio', 'held audio goes out once listening');
+  assert.equal(Buffer.from(ws.sent[1].pcm, 'base64').length, Math.floor(2048 / 3) * 4, 'resampled to 16 kHz float32');
+  assert.ok(mic.classList.contains('recording'));
+  ws.receive({ type: 'partial', text: 'hello wor' });
+  assert.equal(input.value, 'hello wor');
+  assert.ok(doc.querySelector('.cl-mirror .cl-live'));
+  ws.receive({ type: 'final', text: 'Hello world.' });
+  ws.receive({ type: 'partial', text: '' });
+  input.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+  mic.click();
+  await until(() => ws.sent.some(m => m.op === 'stop'));
+  assert.equal(ws.sent.at(-2).op, 'audio', 'the last block goes before stop');
+  ws.receive({ type: 'final', text: 'And more' });
+  ws.receive({ type: 'done' });
+  assert.equal(input.value, 'Hello world. And more');
+  assert.equal(input.readOnly, false);
+  assert.equal(doc.querySelector('.cl-mirror'), null);
+  assert.equal(w.__live.tracks[0].stopped, true, 'the microphone is released');
+  assert.equal(sel.disabled, false);
+  assert.equal(h.posts.filter(p => p.url === '/input').length, 0, 'never sent on its own');
+});
+
+test('cohere live: Esc cancels and puts the draft back; an error keeps the committed words', SKIP_HD, async t => {
+  const h = await mkMicHarness(t, { status: liveStatusBody, live: liveFakes });
+  const { doc, w } = h;
+  const mic = doc.getElementById('mic'), input = doc.getElementById('input'), sel = doc.getElementById('dictation-engine');
+  sel.value = 'cohere-live'; sel.dispatchEvent(new w.Event('change'));
+  input.value = 'draft'; input.setSelectionRange(5, 5);
+  mic.click();
+  await until(() => w.__live.dict().length === 1);
+  let ws = w.__live.dict()[0]; ws.open(); ws.receive({ type: 'listening' });
+  ws.receive({ type: 'final', text: 'words' });
+  assert.equal(input.value, 'draft words');
+  doc.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+  assert.equal(input.value, 'draft');
+  assert.ok(ws.sent.some(m => m.op === 'cancel'));
+  assert.equal(input.readOnly, false);
+  mic.click();
+  await until(() => w.__live.dict().length === 2);
+  ws = w.__live.dict()[1]; ws.open(); ws.receive({ type: 'listening' });
+  ws.receive({ type: 'final', text: 'kept words' });
+  ws.receive({ type: 'error', error: 'Audio connection stalled' });
+  assert.equal(input.value, 'draft kept words');
+  assert.equal(input.readOnly, false);
+  const x = await mkMicHarness(t, { status: liveStatusBody, live: liveFakes });
+  const s2 = x.w.CohereLive.createSession({ input: x.doc.getElementById('input'), connect: async () => 'ws://x', workletUrl: '/w.js' });
+  assert.equal(s2.setMode('listening'), false, 'an illegal move is refused');
+  assert.equal(s2.mode, 'idle');
+});
+
+test('council /ws: a Hub live ticket opens Cohere live only — single use, Origin bound, never the event stream', async t => {
+  const crypto = await import('node:crypto');
+  const { mintTicket } = await import('../frontends/shared/live-ticket.mjs');
+  const { wsConnect } = await import('../frontends/plugin/test/ws-client.mjs');
+  const port = await freePort();
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'council-'));
+  const secrets = path.join(root, 'secrets'); fs.mkdirSync(secrets);
+  const key = { key_id: '0a1b2c3d', secret: crypto.randomBytes(32).toString('base64url'), hub_origin: 'https://hub.example', publish: 'drafts-only' };
+  fs.writeFileSync(path.join(secrets, 'hub-link.json'), JSON.stringify(key));
+  const s = await startServer({ hosted: true, env: { BOTFERENCE_SECRETS_DIR: secrets, BOTFERENCE_COHERE_HOME: path.join(root, 'no-cohere') } });
+  t.after(() => s.stop ? s.stop() : s.proc?.kill());
+  const p = s.port;
+  const ticket = mintTicket(key, key.hub_origin);
+  const ok = await wsConnect({ port: p, path: `/ws?dictation=cohere&ticket=${ticket}`, headers: { Origin: key.hub_origin } });
+  assert.equal(ok.status, 101);
+  ok.send(JSON.stringify({ op: 'start', sampleRate: 16000 }));
+  await until(() => ok.messages.length > 0, 5000);
+  assert.equal(ok.messages[0].type, 'error', 'no Cohere installed in this rig: a clear error, not a crash');
+  const again = await wsConnect({ port: p, path: `/ws?dictation=cohere&ticket=${ticket}`, headers: { Origin: key.hub_origin } });
+  assert.equal(again.status, 401, 'single use');
+  const wrongOrigin = await wsConnect({ port: p, path: `/ws?dictation=cohere&ticket=${mintTicket(key, key.hub_origin)}`, headers: { Origin: 'https://evil.example' } });
+  assert.equal(wrongOrigin.status, 401);
+  const events = await wsConnect({ port: p, path: `/ws?ticket=${mintTicket(key, key.hub_origin)}`, headers: { Origin: key.hub_origin } });
+  assert.equal(events.status, 401, 'a ticket never opens the event stream');
+  const noCookie = await wsConnect({ port: p, path: '/ws?dictation=cohere' });
+  assert.equal(noCookie.status, 401, 'without a ticket the usual cookie gate applies');
 });
