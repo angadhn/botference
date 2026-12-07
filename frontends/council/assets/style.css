@@ -693,6 +693,16 @@ main { position: relative }
   border: 2px solid transparent; border-top-color: currentColor; animation: spin .8s linear infinite }
 .composer-hint.live { color: var(--fg) }
 #mic.unavailable { opacity: .45 }
+/* engine picker beside the mic: shrinks before it pushes the send button off a phone */
+.dict-engine { flex: 0 1 auto; min-width: 0; max-width: 150px; background: transparent; color: var(--muted);
+  border: 1px solid var(--card-line); border-radius: 6px; padding: 4px; font: inherit; font-size: 12px;
+  text-overflow: ellipsis }
+.dict-engine:disabled { opacity: .5 }
+@media (max-width: 600px) {
+  /* 16px stops iOS zooming the page when the picker opens */
+  .dict-engine { max-width: 34vw; font-size: 16px; padding: 2px }
+  .composer-row { gap: .4rem }
+}
 .dict-notice { display: flex; gap: .5rem; align-items: flex-start; margin: 0 .9rem .25rem;
   font: .78rem/1.4 var(--sans); color: var(--muted) }
 .dict-notice[hidden] { display: none }
