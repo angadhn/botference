@@ -15249,3 +15249,21 @@ headers on a WebSocket and a Netlify function cannot carry one, so the Hub's own
 - `ping` answers `live: on|off` (on when Cohere is installed on this machine), as it answers `speech` and `images`.
 - No Cloudflare change: this host is not behind Access (the Council host is, and a cross-site WebSocket would not carry its cookie).
 - Tests: `hub-live.test.mjs` (tickets, the pipe), `cohere-live.test.mjs`, `tests/council-web.test.mjs` (Council's ticket gate).
+
+## Amendment (2026-12-08): the Library on the hub link (trial)
+
+The owner's hosted Hub reads the saved books and papers (page records of kind `book` or `pdf`, nothing else) one section at a time,
+over the signed hub link, so the same comments show in a browser or a phone as in the extension. `hub-library.mjs` is the whole of it.
+
+Routes (read only; each answer is bounded by `LIBRARY_LIMITS`; they have a request window of their own, `libraryPerMinute`):
+- `library {offset, limit}`: a page (at most 30) of `{key, title, author?, kind, open_threads, has_text}`, newest first.
+- `library-doc {key}`: the facts, the section list (`n`, `title`, `open` thread count), where the owner left off, unplaced threads.
+- `library-section {key, n}`: one section's text as lines with their offsets (a book figure is a line with its file name), the threads
+  placed in it by TEXT (anchor.js `locate`: quote, prefix, suffix, ordinal) with their messages, a thread whose passage is not found
+  listed as `anchored: false` for its section. A section's text is cut at a line at 90 KB.
+- `library-figure {key, file | page}`: one raster picture (png, jpg, gif, webp, by its bytes, at most 2 MiB), base64; never SVG.
+- `library-place {key, section, offset}`: where the owner is; kept in `library-places.json` (0600) beside the records.
+- `reply` with `library`, `section`, `start`, `quote`, `comment`, `intent: "draft"`: files a thread in the document's record with
+  the anchor fields the extension would cut for the same selection (`quote`, `prefix`, `suffix`; `page` for a PDF; `section`,
+  `chapter_no`, `chapter_href`, `ordinal`, `occurrences` for a book), its first message the owner's, typed on channel `hub-link`
+  (so `/tk` gaps are asked as for any Hub reply); an @-mention summons an agent as the extension's thread does. Never published.

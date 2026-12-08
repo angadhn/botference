@@ -70,6 +70,7 @@ export const HUB_LINK_LIMITS = Object.freeze({
   repliesPerHour: 20,
   publishesPerDay: 10,
   statusRids: 20,
+  libraryPerMinute: 150,
   // (the ONE length limit is bodyBytes, the encoded body: no separate character counts, so no script passes one and fails the other)
   withdrawnMax: 500,
   // a reply's text read back (`status {text:true}`): for at most this many rids at once, and the agent passages of one reply cut at
@@ -102,7 +103,7 @@ const POST_ID_RE = /^[0-9A-Za-z_-]{1,64}$/;
  *    compose   nothing: a stand-alone short post (`compose: true`), no quote, no sources, no mention. Its thread sits on ONE fixed private
  *              page record, "posts written from the Hub" (composeUrlOf: a constant address under the Hub's own origin from the pairing,
  *              never fetched, never published as a source or a link), so the thread, note and queue path is the one the others use. */
-export const HUB_LINK_TARGETS = Object.freeze(['post', 'clipping', 'compose']);
+export const HUB_LINK_TARGETS = Object.freeze(['post', 'clipping', 'compose', 'library']);
 /** The synthetic page record's address under the Hub's origin (an https origin: hubOriginOf). Nothing is ever fetched from it. */
 export const HUB_COMPOSE_PATH = '/blyg/hub/written-here';
 export const HUB_COMPOSE_TITLE = 'Posts written from the Hub';
@@ -117,6 +118,14 @@ export function targetOf(data) {
     if (data.compose !== true) return { error: 'compose must be true' };
     if (data.quote !== undefined) return { error: 'a stand-alone post has no quote' };
     if (data.add_to !== undefined) return { error: 'a stand-alone post is never added to an earlier one' };
+  }
+  // a comment on a saved book or paper (hub-library.mjs): its record's key, the section it is in, and where the selection began there
+  if (kind === 'library') {
+    if (!(typeof data.library === 'string' && /^[0-9a-f]{40}$/.test(data.library))) return { error: 'library must be a record key from library' };
+    if (!Number.isInteger(data.section) || data.section < 0 || data.section > 1_000_000) return { error: 'section must be a whole number' };
+    if (data.start !== undefined && !(Number.isInteger(data.start) && data.start >= 0 && data.start <= 10_000_000)) return { error: 'start must be a whole number' };
+    if (data.add_to !== undefined) return { error: 'a comment on a book or paper is never added to a post' };
+    if (data.intent !== 'draft') return { error: 'a comment on a book or paper is saved, never published: intent must be draft' };
   }
   return { kind };
 }
@@ -162,8 +171,16 @@ export const HUB_LINK_ROUTES = Object.freeze({
   posts: Object.freeze({ path: '/hub-link/posts', does: 'a page of the published posts, newest first: id, first words or title, date, address' }),
   post: Object.freeze({ path: '/hub-link/post', does: 'one published post for editing: its body, its title when it has one, and the hash of its note' }),
   edit: Object.freeze({ path: '/hub-link/edit', does: 'rewrites one published post\'s body (and one-line title) in its own note, if its hash is still the one given, and queues it to publish as a new version' }),
+  // "Library" (hub-library.mjs): the owner's saved books and papers, read one section at a time; read only, no reply record is touched
+  library: Object.freeze({ path: '/hub-link/library', does: 'a page of the saved books and papers (kind book or pdf only), newest first' }),
+  'library-doc': Object.freeze({ path: '/hub-link/library-doc', does: 'one saved book or paper: its facts, its sections and where the owner left off' }),
+  'library-section': Object.freeze({ path: '/hub-link/library-section', does: 'one section\'s text (a PDF page, a book chapter) with the threads placed in it' }),
+  'library-figure': Object.freeze({ path: '/hub-link/library-figure', does: 'one raster picture of a book (a figure) or of a PDF page, whole or refused, in base64' }),
+  'library-place': Object.freeze({ path: '/hub-link/library-place', does: 'keeps where the owner is in a book or paper (section and offset)' }),
   image: Object.freeze({ path: '/hub-link/image', does: 'saves a picture into the site\'s image folder (metadata taken out) and answers its address for the markdown', body: 'image' }),
 });
+/** The routes of the Library's reader: read only (a place is the one write, to its own file). */
+export const LIBRARY_ROUTE_NAMES = Object.freeze(['library', 'library-doc', 'library-section', 'library-figure', 'library-place']);
 const ROUTE_BY_PATH = new Map(Object.entries(HUB_LINK_ROUTES).map(([name, r]) => [r.path, name]));
 
 /** A reply's state as the Hub is told it, DERIVED by linkStateOf from the record, the page and the queue (never stored):
@@ -519,6 +536,8 @@ export const HUB_LINK_SAY = Object.freeze({
   'changed-on-computer': 'This draft was changed on your computer; discard it there.',
   'edited-on-computer': 'You changed this passage on your computer; write it again there.',
   'address-unconfirmed': 'This clipping’s address changed when a private part of it was taken out, so it is not published until you confirm the address on your computer (botference clippings check).',
+  'unknown-library': 'That book or paper is no longer in your library.',
+  'not-in-section': 'That passage is not in the saved text of this section.',
   'not-in-clipping': 'That passage isn’t in the clipping as kept on your computer.',
   'notes-read': 'A passage in this reply was written from your notes, so it waits for you to look at it on your computer before it is published.',
   'cannot-add': 'Your earlier reply can no longer be added to from here (it changed, or another reply went out since). Publish this one as a new post instead.',
@@ -565,6 +584,8 @@ export function createHubLink(deps) {
   const nonces = createNonceCache({ now: ms });
   // (deps.perMinute: the tests' server raises it, so polling a status is not limited; nothing else sets it)
   const perMinute = createWindow({ ms: 60 * 1000, max: Number.isInteger(deps.perMinute) && deps.perMinute > 0 ? deps.perMinute : HUB_LINK_LIMITS.requestsPerMinute, now: ms });
+  // (the Library's reading routes have a window of their own: a chapter's figures alone would use up the replies' 30 a minute)
+  const libraryWindow = createWindow({ ms: 60 * 1000, max: HUB_LINK_LIMITS.libraryPerMinute, now: ms });
   const store = createReplyStore({ file: deps.repliesFile, now: clock });
   const say = line => { try { (deps.log || (l => process.stderr.write(`hub-link: ${l}\n`)))(line); } catch { /* nowhere */ } };
   const inflight = new Map(); // rid → the promise of the request already acting on it (a second one waits for it)
@@ -708,9 +729,11 @@ export function createHubLink(deps) {
   async function fileOne(rid, data, key, kind, post, quote, comment, slot) {
     // (a clipping: the quote checked against the clipping's own plain text, and the page record for its source made or found)
     const b = kind === 'compose' ? deps.bindCompose({ origin: key.hub_origin })
+      : kind === 'library' ? (deps.bindLibrary ? deps.bindLibrary({ key: data.library, section: data.section, quote, start: data.start }) : { verdict: 'unverified', code: 'unknown-library' })
       : kind === 'clipping' ? deps.bindClipping({ id: data.clipping, quote })
       : await deps.bind({ post: { page: post.page.slice(0, 2048), origin: post.origin.slice(0, 2048), id: post.id.slice(0, 64) }, quote });
     if (b.verdict !== 'verified' && b.code === 'unknown-clipping') return { status: 404, body: { ok: false, error: 'unknown clipping' } };
+    if (b.verdict !== 'verified' && b.code === 'unknown-library') return { status: 404, body: { ok: false, error: 'unknown library' } };
     // (another request for this rid may have finished while this one was verifying: it is in flight-locked, but be sure)
     if (store.get(rid)) return { status: 200, body: { ok: true, ...viewOf(rid), repeated: true } };
     if (b.verdict !== 'verified') {
@@ -727,7 +750,7 @@ export function createHubLink(deps) {
     store.add({ rid, at: clock().toISOString(), intent: data.intent, page_url: filed.url, thread_id: filed.thread_id, entry_id: '', pressed_at: '', press_refused: '',
       msg_ts: String(filed.ts || ''), text_hash: textHashOf(comment), add_to: typeof data.add_to === 'string' ? data.add_to : '',
       target: kind, prompts: promptsAsked(data, { pressing: data.intent === 'publish' }).prompts || '',
-      ...(kind === 'compose' ? {} : kind === 'clipping' ? { clipping: String(b.clipping) } : { post: { origin: String(b.origin || ''), id: String(b.id || ''), version: Number(b.version) || 0 } }) });
+      ...(kind === 'compose' ? {} : kind === 'library' ? { library: String(data.library) } : kind === 'clipping' ? { clipping: String(b.clipping) } : { post: { origin: String(b.origin || ''), id: String(b.id || ''), version: Number(b.version) || 0 } }) });
     slot.give();   // (the record counts itself from here)
     logState(rid, 'saved');
     if (data.intent === 'publish') await pressRecord(store.get(rid), key);
@@ -835,6 +858,39 @@ export function createHubLink(deps) {
       const v = deps.speech.view(id);
       if (!v) return { status: 404, body: { ok: false, error: 'unknown job' } };
       return { status: 200, body: { ok: true, ...v } };
+    },
+
+    // ---- "Library": saved books and papers (hub-library.mjs), read only; no reply record is touched ----
+    async library(data) {
+      if (!deps.library) return { status: 404, body: { ok: false, error: 'not found' } };
+      const offset = data.offset === undefined ? 0 : data.offset, limit = data.limit === undefined ? 30 : data.limit;
+      if (!Number.isInteger(offset) || offset < 0 || !Number.isInteger(limit) || limit < 1) return { status: 400, body: { ok: false, error: 'offset and limit must be whole numbers' } };
+      return { status: 200, body: { ok: true, ...deps.library.list({ offset, limit }) } };
+    },
+    async 'library-doc'(data) {
+      if (!deps.library) return { status: 404, body: { ok: false, error: 'not found' } };
+      if (!(typeof data.key === 'string' && /^[0-9a-f]{40}$/.test(data.key))) return { status: 400, body: { ok: false, error: 'key must be a record key from library' } };
+      const r = deps.library.doc(data.key);
+      return r.code ? { status: 404, body: { ok: false, error: r.code, say: HUB_LINK_SAY['unknown-library'] } } : { status: 200, body: { ok: true, ...r } };
+    },
+    async 'library-section'(data) {
+      if (!deps.library) return { status: 404, body: { ok: false, error: 'not found' } };
+      if (!(typeof data.key === 'string' && /^[0-9a-f]{40}$/.test(data.key)) || !Number.isInteger(data.n) || data.n < 0) return { status: 400, body: { ok: false, error: 'key and n required' } };
+      const r = deps.library.section(data.key, data.n);
+      return r.code ? { status: 404, body: { ok: false, error: r.code, say: HUB_LINK_SAY['unknown-library'] } } : { status: 200, body: { ok: true, ...r } };
+    },
+    async 'library-figure'(data) {
+      if (!deps.library) return { status: 404, body: { ok: false, error: 'not found' } };
+      if (!(typeof data.key === 'string' && /^[0-9a-f]{40}$/.test(data.key))) return { status: 400, body: { ok: false, error: 'key required' } };
+      if ((data.file === undefined) === (data.page === undefined)) return { status: 400, body: { ok: false, error: 'exactly one of file or page' } };
+      const r = deps.library.figure(data.key, data.file !== undefined ? { file: data.file } : { page: data.page });
+      return r.code ? { status: r.code === 'too-large' ? 413 : 404, body: { ok: false, error: r.code } } : { status: 200, body: { ok: true, type: r.type, bytes: r.bytes, b64: r.b64 } };
+    },
+    async 'library-place'(data) {
+      if (!deps.library) return { status: 404, body: { ok: false, error: 'not found' } };
+      if (!(typeof data.key === 'string' && /^[0-9a-f]{40}$/.test(data.key))) return { status: 400, body: { ok: false, error: 'key required' } };
+      const r = deps.library.setPlace(data.key, { section: data.section, offset: data.offset });
+      return r.code ? { status: r.code === 'unknown' ? 404 : 400, body: { ok: false, error: r.code } } : { status: 200, body: { ok: true } };
     },
 
     // ---- "Published": the owner's posts (hub-posts.mjs), read only; no record is touched ----
@@ -1078,7 +1134,7 @@ export function createHubLink(deps) {
     if (got.body.length !== declared || bodyHashOf(got.body) !== named) { say('refused body-not-as-signed'); return answer(res, 401, { ok: false, error: 'refused' }); }
     // (speech or images off: said only to a caller that signed)
     if (!spec.on()) return answer(res, 404, { ok: false, error: 'not found' });
-    if (!perMinute.take()) { say('limited requests-per-minute'); return answer(res, 429, { ok: false, error: 'limit', limit: 'requests-per-minute' }); }
+    if (!(LIBRARY_ROUTE_NAMES.includes(name) ? libraryWindow : perMinute).take()) { say('limited requests-per-minute'); return answer(res, 429, { ok: false, error: 'limit', limit: 'requests-per-minute' }); }
     if (spec.sniff(got.body) !== container) { say(`refused ${spec.kind}-bytes`); return answer(res, 415, { ok: false, error: spec.notSay, say: HUB_LINK_SAY[spec.notSay] }); }
     try {
       const r = await routes[name](got.body, key, container);
@@ -1114,7 +1170,7 @@ export function createHubLink(deps) {
     if (!data || typeof data !== 'object' || Array.isArray(data)) return answer(res, 400, { ok: false, error: 'not a JSON object' });
     // (status too: with the records unreadable nothing true can be said about any rid, and `unknown` would be read as "not published";
     // speech touches no record)
-    if (!['ping', 'transcript', 'earlier', 'clippings', 'clipping', 'clip', 'clip-job', 'clip-remove', 'posts', 'post'].includes(name) && store.state !== 'ok') { say('refused records-unreadable'); return answer(res, 503, { ok: false, error: 'the hub link records on the computer are unreadable' }); }
+    if (!['ping', 'transcript', 'earlier', 'clippings', 'clipping', 'clip', 'clip-job', 'clip-remove', 'posts', 'post', ...LIBRARY_ROUTE_NAMES].includes(name) && store.state !== 'ok') { say('refused records-unreadable'); return answer(res, 503, { ok: false, error: 'the hub link records on the computer are unreadable' }); }
     const rid = ridOk(data.rid) ? data.rid : '';
     try {
       // one request per rid at a time: a copy arriving while the first works waits for it, then answers from the record

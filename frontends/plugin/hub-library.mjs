@@ -1,0 +1,325 @@
+// hub-library.mjs — the Library reader's side of the hub link: the owner's saved books and papers (page records of kind `book` or `pdf`),
+// read one section at a time, their threads placed in the text, and a new comment anchored exactly as the extension anchors one.
+//
+// WHAT IS READ. Only what the companion already keeps for the extension: the record (title, author, kind, threads), the snapshot
+// (`snapshots/<key>.html`, one <section> per PDF page headed "Page N" or per book chapter headed "Section N: title"), a book's figures
+// (`<key>-figs/`) and a PDF's saved page pictures (`<key>-pN.png|jpg`). Nothing is fetched, nothing is copied anywhere else: a section's
+// text goes out of this module only into the answer of ONE signed request, in pieces no larger than LIBRARY_LIMITS says.
+//
+// WHERE A READING PLACE LIVES. One small file beside the records (`library-places.json`, 0600): { <page key>: { section, offset, at } }.
+// The extension keeps no place on the companion (its reader remembers a place in the browser only), and writing it into the page record
+// would bump the record's `updated_at` (every list's order) and rewrite the index on every scroll. It is the companion's, so it follows
+// the owner to every device that reads through the Hub.
+//
+// HOW A COMMENT IS ANCHORED. The extension cuts the anchor from the text of the whole document as the browser has it
+// (content.js commitSelection: Anchor.buildAnchor over the document's text, Anchor.occurrenceAt for a document with no pages, the page
+// number of a PDF, the chapter of a book). This module does the same, with the extension's own anchor.js, over the same text as the
+// snapshot has it (every section's lines joined by a line break, a section after another), so a thread made here is found there by
+// the extension's own `locate`. A section's offsets are those of its own text; `start` is where the selection began in it.
+import fs from 'node:fs';
+import path from 'node:path';
+import { createRequire } from 'node:module';
+import { writeJson, readJson } from './fsjson.mjs';
+
+const Anchor = createRequire(import.meta.url)('./extension/anchor.js');
+
+/** What a record may be to be in the Library: books and papers only (never an article, a Google Doc or the library conversation). */
+export const LIBRARY_KINDS = Object.freeze(['book', 'pdf']);
+/** Every size, one list. A section's text, a thread's words, a list page, a figure: each answer is cut or refused at these. */
+export const LIBRARY_LIMITS = Object.freeze({
+  page: 30,                 // records in one list answer
+  titleChars: 200, authorChars: 200,
+  sectionsMax: 3000,        // sections named in one document answer
+  sectionTitleChars: 120,
+  sectionTextBytes: 90 * 1024,   // one section's text in one answer (a chapter longer than this is cut at a line, and says so)
+  threadsMax: 60, msgsMax: 30, msgChars: 6000, quoteChars: 600,
+  threadsBytes: 140 * 1024,      // every thread of one section answer, as JSON (the link's whole answer is read back to 320 KB)
+  figuresMax: 40,
+  figureBytes: 2 * 1024 * 1024,  // a picture sent whole or not at all (the companion's own book-figure limit)
+  queryChars: 80
+});
+/** A reading place's limits. */
+export const PLACE_MAX_OFFSET = 10_000_000;
+export const KEY_RE = /^[0-9a-f]{40}$/;
+export const FIG_FILE_RE = /^fig-[0-9a-f]{12}\.(?:png|jpg|gif|webp)$/;
+const FIG_LINE_RE = /^\[figure ([0-9a-f]{40}-figs\/fig-[0-9a-f]{12}\.(?:png|jpg|gif|webp))(?:: ([\s\S]*))?\]$/;
+const MIME = Object.freeze({ png: 'image/png', jpg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp' });
+
+const ENT = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ' };
+const unescapeText = s => String(s).replace(/&(#x[0-9a-f]+|#\d+|[a-z]+);/gi, (m, e) => {
+  if (e[0] === '#') {
+    const code = e[1].toLowerCase() === 'x' ? parseInt(e.slice(2), 16) : parseInt(e.slice(1), 10);
+    return Number.isInteger(code) && code > 0 && code < 0x110000 ? String.fromCodePoint(code) : '';
+  }
+  return Object.hasOwn(ENT, e.toLowerCase()) ? ENT[e.toLowerCase()] : m;
+});
+const line = (s, n) => String(s ?? '').replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, n);
+
+/**
+ * The saved text, as sections: [{ n (the number in the heading: a PDF page, a book's place in reading order), title, lines }].
+ * A line that names a figure of this document is { fig: '<key>-figs/<file>', alt } instead of a string. A closing "Truncated" notice
+ * (the saved copy of a long book was cut) is `notice` on the result, never a section.
+ */
+export function parseSections(html) {
+  const out = [];
+  let notice = '';
+  const re = /<section>\s*<h2>([\s\S]*?)<\/h2>\s*<p>([\s\S]*?)<\/p>\s*<\/section>/g;
+  let m;
+  while ((m = re.exec(String(html || '')))) {
+    const head = unescapeText(m[1].replace(/<[^>]*>/g, '')).trim();
+    const body = m[2].split(/<br\s*\/?>/i).map(l => unescapeText(l.replace(/<[^>]*>/g, '')).replace(/\s+/g, ' ').trim()).filter(Boolean);
+    if (head === 'Truncated') { notice = body.join(' ').slice(0, 300); continue; }
+    const page = /^Page (\d{1,6})$/.exec(head);
+    const sec = /^Section (\d{1,6}): ([\s\S]*)$/.exec(head);
+    const n = page ? Number(page[1]) : sec ? Number(sec[1]) : out.length + 1;
+    const title = line(sec ? sec[2] : head, LIBRARY_LIMITS.sectionTitleChars) || `Section ${n}`;
+    const lines = body.map(l => {
+      const f = FIG_LINE_RE.exec(l);
+      return f ? { fig: f[1], alt: line(f[2] || '', 200) } : l;
+    });
+    out.push({ n, title, lines });
+  }
+  return { sections: out, notice };
+}
+
+/** One section's text for anchoring: its text lines (figure lines are not text) joined by a line break. */
+export const rawOf = sec => sec.lines.filter(l => typeof l === 'string').join('\n');
+
+/** The whole document's text as the anchor is cut from it: every section's raw, one after another with a line break between. */
+export function indexOfSections(sections) {
+  let raw = '';
+  const at = [];
+  for (const s of sections) {
+    const r = rawOf(s);
+    if (raw) raw += '\n';
+    at.push({ n: s.n, start: raw.length, end: raw.length + r.length });
+    raw += r;
+  }
+  return { raw, at };
+}
+
+/**
+ * deps: { store (the companion's store.mjs namespace), blocksOf(msg) → { blocks, cut } (hub-link.mjs), dir (the data folder, for the
+ * places file), now() }.
+ */
+export function createLibrary({ store, blocksOf = () => ({ blocks: [], cut: false }), dir = store.DIR, now = () => new Date() }) {
+  const placesFile = path.join(dir, 'library-places.json');
+  // the parsed snapshot of one document, kept while its file is as it was (companion memory only)
+  const parsed = new Map();
+  function docOf(key) {
+    const info = store.snapshotInfo(key);
+    if (!info) return { sections: [], notice: '', raw: '', at: [] };
+    const sig = `${info.bytes}:${info.captured_at}`;
+    const hit = parsed.get(key);
+    if (hit && hit.sig === sig) return hit.doc;
+    const p = parseSections(store.readSnapshot(key));
+    const doc = { ...p, ...indexOfSections(p.sections) };
+    parsed.set(key, { sig, doc });
+    if (parsed.size > 6) parsed.delete(parsed.keys().next().value);
+    return doc;
+  }
+  const textSections = doc => doc.sections.filter(s => s.lines.some(l => typeof l === 'string'));
+  const pageOf = key => (KEY_RE.test(String(key)) ? store.readPageByKey(key) : null);
+  const kindOk = page => !!page && LIBRARY_KINDS.includes(store.kindOf(page)) && !page.hub && !store.isLibrary(page.url);
+  const isOpen = t => t && !store.isResolved(t) && !t.deleted;
+
+  // ---- the list ----
+  function list({ offset = 0, limit = LIBRARY_LIMITS.page } = {}) {
+    const idx = store.readIndex();
+    const rows = Object.entries(idx)
+      .filter(([, v]) => v && LIBRARY_KINDS.includes(v.kind) && !v.owner_only && v.url !== store.LIBRARY_URL)
+      .sort((a, b) => String(b[1].updated_at || '').localeCompare(String(a[1].updated_at || '')));
+    const n = Math.max(1, Math.min(Number(limit) || LIBRARY_LIMITS.page, LIBRARY_LIMITS.page));
+    const from = Math.max(0, Number(offset) || 0);
+    const shown = rows.slice(from, from + n).map(([key, v]) => {
+      const page = store.readPageByKey(key);
+      const open = page ? (page.threads || []).filter(isOpen).length : 0;
+      return { key, title: line(v.title, LIBRARY_LIMITS.titleChars) || '(untitled)', ...(v.author ? { author: line(v.author, LIBRARY_LIMITS.authorChars) } : {}), kind: v.kind,
+        open_threads: open, has_text: store.hasSnapshot(key) && textSections(docOf(key)).length > 0, updated_at: String(v.updated_at || '') };
+    });
+    return { total: rows.length, next: from + n < rows.length ? from + n : null, books: shown };
+  }
+
+  // ---- placing threads in the text ----
+  // The section a thread was made in, as the record says: a PDF's page, a book's chapter number, else its chapter title.
+  function hintOf(thread, doc, kind) {
+    const secs = doc.sections;
+    if (kind === 'pdf' && Number(thread.page) > 0) return secs.find(s => s.n === Number(thread.page)) || null;
+    if (kind === 'book') {
+      if (Number(thread.chapter_no) > 0) { const s = secs.find(x => x.n === Number(thread.chapter_no)); if (s) return s; }
+      if (thread.section) return secs.find(s => Anchor.normalize(s.title) === Anchor.normalize(thread.section)) || null;
+    }
+    return null;
+  }
+  /** → { sec (the section it is in, or the one it was hinted to), start, end (in that section's text) } | { sec, unanchored: true } | { sec: null, unanchored: true } */
+  function place(thread, doc, kind) {
+    const anchor = { quote: thread.quote, prefix: thread.prefix, suffix: thread.suffix, ordinal: thread.ordinal, occurrences: thread.occurrences };
+    if (!Anchor.normalize(thread.quote || '')) return { sec: hintOf(thread, doc, kind), unanchored: true };
+    const hint = hintOf(thread, doc, kind);
+    if (hint) {
+      const r = Anchor.locate(rawOf(hint), anchor);
+      if (r.ok) return { sec: hint, start: r.start, end: r.end };
+    }
+    // (not where it says, or it says nowhere: the whole text, as the extension does)
+    const r = Anchor.locate(doc.raw, anchor);
+    if (r.ok) {
+      const slot = doc.at.find(a => r.start >= a.start && r.start <= a.end) || null;
+      const sec = slot ? doc.sections.find(s => s.n === slot.n) : null;
+      if (sec && slot) return { sec, start: Math.max(0, r.start - slot.start), end: Math.min(slot.end, r.end) - slot.start };
+    }
+    return { sec: hint, unanchored: true };
+  }
+  const agentAuthor = a => /^(claude|codex)\b/i.test(String(a || '').trim());
+  function threadView(t, where) {
+    const msgs = (t.msgs || []).filter(m => m && m.kind !== 'tools').slice(-LIBRARY_LIMITS.msgsMax).map(m => {
+      const text = String(m.text || '').slice(0, LIBRARY_LIMITS.msgChars);
+      const hasGaps = Array.isArray(m.gaps) && m.gaps.some(g => g && g.mode !== 'removed');
+      const blocks = hasGaps ? blocksOf(m).blocks : null;
+      return { by: agentAuthor(m.author) ? 'agent' : 'owner', author: line(m.author, 40), ts: String(m.ts || ''), text, ...(blocks && blocks.length ? { blocks } : {}) };
+    });
+    return { id: String(t.id), status: store.isResolved(t) ? 'resolved' : 'open', quote: String(t.quote || '').slice(0, LIBRARY_LIMITS.quoteChars),
+      anchored: !where.unanchored, ...(where.unanchored ? {} : { start: where.start, end: where.end }), msgs };
+  }
+  function placements(page, doc, kind) {
+    return (page.threads || []).filter(t => t && (t.msgs || []).length).map(t => ({ t, where: place(t, doc, kind) }));
+  }
+
+  // ---- one document ----
+  function doc(key) {
+    const page = pageOf(key);
+    if (!kindOk(page)) return { code: 'unknown' };
+    const kind = store.kindOf(page);
+    const d = docOf(key);
+    const secs = textSections(d);
+    const places = readJson(placesFile, {}) || {};
+    const placed = placements(page, d, kind);
+    const counts = {};
+    let unplaced = 0;
+    for (const { t, where } of placed) {
+      if (!isOpen(t)) continue;
+      if (where.sec) counts[where.sec.n] = (counts[where.sec.n] || 0) + 1; else unplaced += 1;
+    }
+    const pics = kind === 'pdf' ? store.pageImagesOf(key) : [];
+    return { key, kind, title: line(page.title, LIBRARY_LIMITS.titleChars) || '(untitled)',
+      ...(page.article_meta && page.article_meta.author ? { author: line(page.article_meta.author, LIBRARY_LIMITS.authorChars) } : {}),
+      has_text: secs.length > 0, notice: d.notice,
+      sections: secs.slice(0, LIBRARY_LIMITS.sectionsMax).map(s => ({ n: s.n, title: s.title, ...(counts[s.n] ? { open: counts[s.n] } : {}) })),
+      sections_cut: secs.length > LIBRARY_LIMITS.sectionsMax, unplaced, pictures: pics.length,
+      place: places[key] && Number.isInteger(places[key].section) ? { section: places[key].section, offset: places[key].offset | 0 } : null,
+      title_known: Boolean(page.title) };
+  }
+
+  // ---- one section ----
+  function section(key, n) {
+    const page = pageOf(key);
+    if (!kindOk(page)) return { code: 'unknown' };
+    const kind = store.kindOf(page);
+    const d = docOf(key);
+    const secs = textSections(d);
+    const at = secs.findIndex(s => s.n === Number(n));
+    if (at < 0) return { code: 'no-such-section' };
+    const s = secs[at];
+    // the section's lines, cut at a line when over the limit; each text line's offset in the section's own text
+    const lines = [];
+    let used = 0, off = 0, cut = false, figs = 0;
+    for (const l of s.lines) {
+      if (typeof l !== 'string') {
+        if (figs >= LIBRARY_LIMITS.figuresMax) continue;
+        figs += 1; lines.push({ fig: l.fig.slice(l.fig.indexOf('/') + 1), alt: l.alt }); continue;
+      }
+      const cost = Buffer.byteLength(l) + 1;
+      if (used + cost > LIBRARY_LIMITS.sectionTextBytes) { cut = true; break; }
+      lines.push({ t: l, o: off });
+      used += cost; off += l.length + 1;
+    }
+    const placed = placements(page, d, kind).filter(({ where }) => where.sec && where.sec.n === s.n);
+    const threads = [];
+    let tbytes = 0, threadsCut = placed.length > LIBRARY_LIMITS.threadsMax;
+    for (const { t, where } of placed.slice(0, LIBRARY_LIMITS.threadsMax)) {
+      const v = threadView(t, where);
+      const size = Buffer.byteLength(JSON.stringify(v));
+      if (tbytes + size > LIBRARY_LIMITS.threadsBytes) { threadsCut = true; break; }
+      tbytes += size; threads.push(v);
+    }
+    const picture = kind === 'pdf' ? (store.findPageImage(key, s.n) ? path.extname(store.findPageImage(key, s.n)).slice(1) : '') : '';
+    return { key, n: s.n, title: s.title, lines, cut, prev: at > 0 ? secs[at - 1].n : null, next: at + 1 < secs.length ? secs[at + 1].n : null,
+      ...(picture ? { picture } : {}), threads, ...(threadsCut ? { threads_cut: true } : {}) };
+  }
+
+  // ---- a picture: a book's figure or a PDF's page picture, whole or refused ----
+  function figure(key, { file, page: pageNo } = {}) {
+    const rec = pageOf(key);
+    if (!kindOk(rec)) return { code: 'unknown' };
+    let f;
+    if (file !== undefined) {
+      if (store.kindOf(rec) !== 'book' || !FIG_FILE_RE.test(String(file))) return { code: 'unknown' };
+      f = path.join(store.bookFigDir(key), String(file));
+    } else {
+      if (store.kindOf(rec) !== 'pdf' || !Number.isInteger(pageNo) || pageNo < 1) return { code: 'unknown' };
+      f = store.findPageImage(key, pageNo);
+      if (!f) return { code: 'unknown' };
+    }
+    let st;
+    try { st = fs.statSync(f); } catch { return { code: 'unknown' }; }
+    if (!st.isFile()) return { code: 'unknown' };
+    if (st.size > LIBRARY_LIMITS.figureBytes) return { code: 'too-large' };
+    const buf = fs.readFileSync(f);
+    const ext = store.sniffFigure(buf);
+    if (!ext) return { code: 'not-raster' };   // never SVG, never anything a browser could run
+    return { type: MIME[ext], bytes: buf.length, b64: buf.toString('base64') };
+  }
+
+  // ---- the reading place ----
+  function setPlace(key, { section: n, offset }) {
+    const page = pageOf(key);
+    if (!kindOk(page)) return { code: 'unknown' };
+    if (!Number.isInteger(n) || n < 0 || n > 1_000_000 || !Number.isInteger(offset) || offset < 0 || offset > PLACE_MAX_OFFSET) return { code: 'bad-place' };
+    const all = readJson(placesFile, {}) || {};
+    const idx = store.readIndex();
+    for (const k of Object.keys(all)) if (!idx[k]) delete all[k];
+    all[key] = { section: n, offset, at: now().toISOString() };
+    writeJson(placesFile, all, { mode: 0o600 });
+    return { ok: true };
+  }
+
+  // ---- a new comment: the anchor the extension would have cut ----
+  /**
+   * `section` n and the `quote` as selected, `start` the offset in that section's text where the selection began (a hint that picks
+   * between copies of the same words). → { ok: true, url, anchor: addThread's fields, text (the section's, for the agent's turn) }
+   *   | { ok: false, code: 'unknown' | 'no-such-section' | 'not-found' }
+   */
+  function bind(key, { section: n, quote, start }) {
+    const page = pageOf(key);
+    if (!kindOk(page)) return { ok: false, code: 'unknown' };
+    const kind = store.kindOf(page);
+    const d = docOf(key);
+    const slot = d.at.find(a => a.n === Number(n));
+    const sec = d.sections.find(s => s.n === Number(n));
+    if (!slot || !sec) return { ok: false, code: 'no-such-section' };
+    const spans = Anchor.findSpans(rawOf(sec), quote);
+    if (!spans.length) return { ok: false, code: 'not-found' };
+    const want = Number.isInteger(start) ? start : 0;
+    const span = spans.reduce((best, s) => (Math.abs(s.start - want) < Math.abs(best.start - want) ? s : best), spans[0]);
+    const gs = slot.start + span.start, ge = slot.start + span.end;
+    const a = Anchor.buildAnchor(d.raw, gs, ge);
+    if (!a.quote) return { ok: false, code: 'not-found' };
+    const anchor = { quote: a.quote, prefix: a.prefix, suffix: a.suffix };
+    if (kind === 'pdf') anchor.page_number = sec.n;
+    else {
+      // a document with no pages: the chapter (its title, its number in reading order, and its spine href when another thread of the
+      // chapter has one), and which copy of the words this is where they repeat
+      anchor.section = sec.title;
+      anchor.chapter_no = sec.n;
+      const sib = (page.threads || []).find(t => t && Number(t.chapter_no) === sec.n && t.chapter_href);
+      if (sib) anchor.chapter_href = sib.chapter_href;
+      // (a copy cut short of the end of the book counts only the copies it has: the extension counts all of them, so claim nothing)
+      if (!d.notice) {
+        const occ = Anchor.occurrenceAt(d.raw, a.quote, gs);
+        anchor.ordinal = occ.ordinal; anchor.occurrences = occ.occurrences;
+      }
+    }
+    return { ok: true, url: page.url, anchor, text: rawOf(sec) };
+  }
+
+  return { list, doc, section, figure, setPlace, bind, docOf };
+}

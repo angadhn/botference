@@ -73,7 +73,8 @@ import * as publish from './publish.mjs';
 import { createPublisher, RUN_FINISHED, RUN_LIVE } from './blyg-run.mjs';
 import { createQueue, OPEN_STATES as OPEN_QUEUE_STATES } from './blyg-queue.mjs';
 import { listPosts, readPost } from './hub-posts.mjs';
-import { createHubLink, HUB_LINK_REPLIES_FILE, HUB_COMPOSE_TITLE, composeUrlOf } from './hub-link.mjs';
+import { createHubLink, HUB_LINK_REPLIES_FILE, HUB_COMPOSE_TITLE, composeUrlOf, blocksOf as hubBlocksOf } from './hub-link.mjs';
+import { createLibrary } from './hub-library.mjs';
 import { createClipper } from './clip.mjs';
 import { validateClippings, listClippings, findClipping, passageInClipping, passageOfClipping, clippingPublishable } from './clippings.mjs';
 import { createSpeech } from './hub-speech.mjs';
@@ -3362,6 +3363,28 @@ function hubLinkFileReply({ url, quote, comment, answer = null, text: given = ''
   noteDecisions(page);
   return { url: page.url, thread_id: thread.id, ts: msg.ts };
 }
+// A COMMENT ON A SAVED BOOK OR PAPER (hub-library.mjs bind): the thread the extension's own POST /thread would have made for the same
+// selection: the same record, the same anchor fields (`quote`, `prefix`, `suffix`, and `page` for a PDF or `section`, `chapter_no`,
+// `chapter_href`, `ordinal`, `occurrences` for a book: store.addThread), its first message the owner's, typed on channel 'hub-link'
+// (so its /tk gaps are asked exactly as for a reply), and, when its words address an agent (@claude, @codex), summoned as the
+// extension's thread is (summon: the same queue, the same envelope with the library block).
+function hubLinkFileLibrary({ url, anchor, comment, text = '' }) {
+  const page = store.readPage(url);
+  if (!page || !mayRead(page, true)) return { code: 'not-writable' };
+  const route = addressOf('new', comment, undefined, []);
+  const thread = store.addThread(page, { ...anchor, text: comment, author: store.readConfig().author || 'owner', route });
+  thread.via = 'hub-link';
+  const msg = thread.msgs[0];
+  msg.provenance = OWNER_TYPED; msg.channel = 'hub-link';
+  const fresh = attachGaps(null, msg);
+  store.savePage(page);
+  broadcast({ type: 'page', url: page.url });
+  startGaps(page, thread.id, msg, fresh);
+  noteDecisions(page);
+  summon(page, thread.id, comment, { articleText: String(text).slice(0, 20000), routeHint: route }, { owner: true, handle: store.readConfig().author || 'owner' })
+    .catch(e => console.warn(`[hub-library] summon: ${String((e && e.message) || e).slice(0, 120)}`));
+  return { url: page.url, thread_id: thread.id, ts: msg.ts };
+}
 // the owner's clippings setting, checked at each use (an invalid one reads as none)
 const clippingSettings = () => { const v = validateClippings(store.readConfig().clippings); return v.ok ? v.settings : null; };
 // (a publish of this page queued or running: its note may be mid-rewrite by our own run, which is not an outside change)
@@ -3382,8 +3405,15 @@ const hubPosts = {
     } });
   },
 };
+const hubLibrary = createLibrary({ store, blocksOf: hubBlocksOf });
 const hubLink = createHubLink({
   posts: hubPosts,
+  library: hubLibrary,
+  bindLibrary: ({ key, section, quote, start }) => {
+    const b = hubLibrary.bind(key, { section, quote, start });
+    return b.ok ? { verdict: 'verified', url: b.url, library: key, anchor: b.anchor, text: b.text }
+      : { verdict: 'unverified', code: b.code === 'not-found' || b.code === 'no-such-section' ? 'not-in-section' : 'unknown-library' };
+  },
   pressNote: ({ note }) => blygQueue.pressNote({ note }),
   // speech for the Hub's reply box (hub-speech.mjs): contained ffmpeg and whisper-cli, jobs in memory only; off when a tool is missing
   speech: createSpeech({ log: line => console.log(`hub-link: ${line}`) }),
@@ -3396,7 +3426,9 @@ const hubLink = createHubLink({
   liveGate: () => (cohereStatus().installed ? 'on' : 'off'),
   repliesFile: path.join(store.DIR, HUB_LINK_REPLIES_FILE),
   bind: ({ post, quote }) => bindVerified({ page_url: post.page, id: post.id, origin: post.origin, quote, source: 'hub' }),
-  fileReply: ({ bound, quote, comment }) => (bound.compose
+  fileReply: ({ bound, quote, comment }) => (bound.library
+    ? hubLinkFileLibrary({ url: bound.url, anchor: bound.anchor, comment, text: bound.text })
+    : bound.compose
     ? hubLinkFileReply({ url: bound.url, quote: '', comment, compose: true })
     : bound.clipping
       ? hubLinkFileReply({ url: bound.url, quote, comment, text: bound.text, passage: passageOfClipping(quote) })
