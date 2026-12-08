@@ -1,0 +1,168 @@
+// tk-figures.mjs — WHAT A DRAFT'S AGENT MAY WRITE (capability sets `web+figures`, `web+notes+figures`; tk-read.mjs TK_CAPS), and the
+// checks that make it true. Asked for ONLY by `botference fill-gap` when its caller names the folders (never a drawer, reading-room,
+// hub-link or Discuss gap: tkCapsFor refuses it there).
+//
+// THE LAYOUT IS THE BLOG'S OWN (one essay is a hub; its code, plots and pictures sit on its periphery, each under the folder named for
+// the essay):
+//   _code/<name>/          the source that makes a figure
+//   assets/plots/<name>/   the figure itself: a self-contained interactive page
+//   assets/imgs/<name>/    pictures
+// The caller names those three folders (absolute paths in ITS checkout, the same <name> under each of the three trees). The agent may
+// create and edit files in exactly those three folders, flat (no sub-folders), each kind of folder with its own extensions, and may
+// READ the three trees (public site files: how the other figures here are made). It has no shell: it runs nothing, so a script it
+// writes is source, not executed (see SPEC: an agent's program cannot be confined from the network and the home folder inside the
+// one OS wrapper a run is held in, and a wrapper cannot nest in another on macOS).
+//
+// WHAT IS ENFORCED HERE, IN CODE, and not by the prompt: the extensions, the size of a file, the number of files, flat names, a path
+// that resolves inside its folder (no `..`, no link out), and the content of what is a page or a picture (html and svg: no remote
+// address, no script that reaches out, no form, no navigation). `scanFigures` is run by the caller after the agent returns and removes
+// (or restores) anything outside these limits.
+import fs from 'node:fs';
+import path from 'node:path';
+import crypto from 'node:crypto';
+
+// THE THREE KINDS of folder, one named list; `tree` is where each sits in the blog, `exts` what may be written there.
+export const FIGURE_KINDS = Object.freeze(['code', 'plots', 'imgs']);
+export const FIGURE_TREES = Object.freeze({ code: '_code', plots: 'assets/plots', imgs: 'assets/imgs' });
+export const FIGURE_EXTS = Object.freeze({
+  code: Object.freeze(['.py', '.js', '.json', '.csv']),
+  plots: Object.freeze(['.html', '.json', '.csv']),
+  imgs: Object.freeze(['.svg']),   // (an agent writes text: a bitmap is not something it can make)
+});
+export const FIGURE_LIMITS = Object.freeze({ fileBytes: 256 * 1024, files: 8, nameChars: 80 });
+export const FIGURE_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+const FILE_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
+const SAFE_PATH = /^\/[A-Za-z0-9 ._@+,()'&~/-]+$/;
+const real = p => { try { return fs.realpathSync.native(p); } catch { return ''; } };
+
+/**
+ * The request's grant, checked: `raw` = { name, dirs: { code, plots, imgs } } (absolute paths). → { ok: true, grant } | { ok: false, error }.
+ * grant = { name, base, dirs: [{ kind, dir (real path), exts }], trees: [real path of each of the three trees] }. The folders are made
+ * when absent; each must then really be where its tree says (a tree that is a link elsewhere is refused).
+ */
+export function checkGrant(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return { ok: false, error: 'figures must be { name, dirs }' };
+  const { name, dirs } = raw;
+  if (typeof name !== 'string' || !FIGURE_NAME_RE.test(name)) return { ok: false, error: 'figures.name is not a folder name' };
+  if (!dirs || typeof dirs !== 'object') return { ok: false, error: 'figures.dirs must name the three folders' };
+  const out = [];
+  let base = '';
+  for (const kind of FIGURE_KINDS) {
+    const d = dirs[kind];
+    const tail = `/${FIGURE_TREES[kind]}/${name}`;
+    if (typeof d !== 'string' || !path.isAbsolute(d) || !SAFE_PATH.test(d) || !d.endsWith(tail) || d.split('/').includes('..')) {
+      return { ok: false, error: `figures.dirs.${kind} must be an absolute path ending ${tail}` };
+    }
+    const b = d.slice(0, d.length - tail.length);
+    if (base && b !== base) return { ok: false, error: 'the three folders must be in one checkout' };
+    base = b;
+    out.push({ kind, want: d });
+  }
+  const realBase = real(base);
+  if (!realBase || !fs.statSync(realBase).isDirectory()) return { ok: false, error: 'figures: the checkout folder does not exist' };
+  const made = [];
+  for (const o of out) {
+    try { fs.mkdirSync(o.want, { recursive: true }); } catch { return { ok: false, error: `figures: could not make ${o.kind} folder` }; }
+    const r = real(o.want);
+    if (r !== path.join(realBase, FIGURE_TREES[o.kind], name)) return { ok: false, error: `figures: the ${o.kind} folder is not where the checkout keeps it (a link?)` };
+    made.push({ kind: o.kind, dir: r, exts: FIGURE_EXTS[o.kind] });
+  }
+  return { ok: true, grant: { name, base: realBase, dirs: made, trees: FIGURE_KINDS.map(k => path.join(realBase, FIGURE_TREES[k])) } };
+}
+
+// ---- what a page or a picture may hold (the frame it is shown in is sandboxed, script only; this keeps the file itself honest) ----
+// Refused: a remote address anywhere a browser would fetch (src, href, srcset, url(), @import, `//host`), a script that reaches out or
+// moves the reader (fetch, XMLHttpRequest, WebSocket, EventSource, sendBeacon, import(), importScripts, window.open, top/parent
+// navigation, location assignment, document.cookie, localStorage, form submission), <form>, <meta http-equiv>, <base>, <object>,
+// <embed>, <iframe>, <link>, and in a picture any script, event attribute or foreignObject. Whitespace and case do not matter.
+const PAGE_BAD = [
+  [/<\s*(?:form|base|object|embed|iframe|frame|frameset|link|applet)\b/i, 'a tag that loads or submits something'],
+  [/<\s*meta\b[^>]*http-equiv/i, 'a meta refresh'],
+  [/\b(?:fetch|XMLHttpRequest|WebSocket|EventSource|sendBeacon|importScripts)\b/, 'a network call'],
+  [/\bimport\s*\(/, 'a dynamic import'],
+  [/\b(?:window\s*\.\s*)?open\s*\(/, 'window.open'],
+  [/\b(?:top|parent)\s*\.\s*(?:location|document)|\b(?:window\s*\.\s*)?location\s*(?:\.\s*(?:href|assign|replace)\s*)?(?:=(?!=)|\()/, 'navigation'],
+  [/\bdocument\s*\.\s*cookie\b|\b(?:local|session)Storage\b|\bindexedDB\b/, 'storage'],
+  [/javascript\s*:/i, 'a javascript: address'],
+  [/\bimport\s+[^;\n]*\sfrom\s+["']/, 'a module import'],
+];
+const SVG_BAD = [
+  [/<\s*(?:script|foreignObject|iframe|embed|object|style\b[^>]*@import)/i, 'script or embedded content'],
+  [/\son[a-z]+\s*=/i, 'an event attribute'],
+  [/javascript\s*:/i, 'a javascript: address'],
+];
+/** → '' when `text` may be kept as a file of `ext`, else one plain phrase saying why not. */
+export function contentProblem(ext, text) {
+  const t = String(text);
+  if (t.includes('\0')) return 'a binary file';
+  if (ext === '.html' || ext === '.svg') {
+    for (const [re, why] of ext === '.svg' ? SVG_BAD : PAGE_BAD) if (re.test(t)) return why;
+    // (an address inside a string or a comment is harmless text; one in an attribute or url() is not. The XML namespace of an svg is no fetch.)
+    const attr = [...t.matchAll(/\b(?:src|href|srcset|action|formaction|poster|data|xlink:href)\s*=\s*["']?\s*([^"'\s>]+)/gi)].map(m => m[1])
+      .concat([...t.matchAll(/url\(\s*["']?([^"')]+)/gi)].map(m => m[1]), [...t.matchAll(/@import\s+["']?([^"';\s]+)/gi)].map(m => m[1]));
+    for (const a of attr) if (/^(?:[a-z][a-z0-9+.-]*:)?\/\//i.test(a) || /^(?:https?|ftp|wss?):/i.test(a)) return 'a remote address';
+  }
+  return '';
+}
+
+/** `file` (a name) in a folder of `kind`: '' when fine, else why not. `bytes`: its size. */
+export function nameProblem(kind, file) {
+  if (!FILE_RE.test(file) || file.length > FIGURE_LIMITS.nameChars) return 'its name is not a plain file name';
+  const ext = path.extname(file).toLowerCase();
+  if (!FIGURE_EXTS[kind].includes(ext)) return `a ${kind} folder takes ${FIGURE_EXTS[kind].join(', ')} only`;
+  return '';
+}
+
+const digest = buf => crypto.createHash('sha256').update(buf).digest('hex');
+/** The contents of the grant's folders: path (relative to the checkout) → { buf } for plain files; anything else (a folder, a link) → { odd: true }. */
+export function snapshotFigures(grant) {
+  const out = new Map();
+  for (const d of grant.dirs) {
+    let names = [];
+    try { names = fs.readdirSync(d.dir); } catch { names = []; }
+    for (const n of names) {
+      const full = path.join(d.dir, n);
+      const rel = path.relative(grant.base, full);
+      let st;
+      try { st = fs.lstatSync(full); } catch { continue; }
+      out.set(rel, st.isFile() ? { kind: d.kind, buf: fs.readFileSync(full) } : { kind: d.kind, odd: true });
+    }
+  }
+  return out;
+}
+
+/**
+ * AFTER THE AGENT RETURNS: compare the folders with `before` (a snapshotFigures), keep what is within the limits and take back the
+ * rest: a new file outside them is deleted, an old file the agent damaged is restored to what it was. At most FIGURE_LIMITS.files
+ * files may be created or changed (in path order; the rest are taken back). → { kept: [{ path, change: 'created'|'changed', bytes }],
+ * removed: [{ path, why }] }.
+ */
+export function scanFigures(grant, before) {
+  const after = snapshotFigures(grant);
+  const kept = [];
+  const removed = [];
+  const undo = (rel, why) => {
+    const full = path.join(grant.base, rel);
+    const old = before.get(rel);
+    try { fs.rmSync(full, { recursive: true, force: true }); } catch { /* gone */ }
+    if (old && !old.odd) { try { fs.writeFileSync(full, old.buf); } catch { /* the folder is gone */ } }
+    removed.push({ path: rel, why });
+  };
+  for (const rel of [...after.keys()].sort()) {
+    const now = after.get(rel);
+    const old = before.get(rel);
+    if (old && !old.odd && !now.odd && digest(old.buf) === digest(now.buf)) continue;   // not touched
+    const file = path.basename(rel);
+    let why = '';
+    if (now.odd) why = 'not a plain file';
+    else if (nameProblem(now.kind, file)) why = nameProblem(now.kind, file);
+    else if (now.buf.length > FIGURE_LIMITS.fileBytes) why = `larger than ${FIGURE_LIMITS.fileBytes} bytes`;
+    else if (kept.length >= FIGURE_LIMITS.files) why = `more than ${FIGURE_LIMITS.files} files`;
+    else why = contentProblem(path.extname(file).toLowerCase(), now.buf.toString('utf8'));
+    if (why) { undo(rel, why); continue; }
+    kept.push({ path: rel, change: old ? 'changed' : 'created', bytes: now.buf.length });
+  }
+  // (a file that was there and is gone: the agent deleted it; put it back: nothing here is ever deleted by an agent)
+  for (const [rel, old] of before) if (!after.has(rel) && !old.odd) { try { fs.writeFileSync(path.join(grant.base, rel), old.buf); } catch { /* */ } removed.push({ path: rel, why: 'deleted by the agent; restored' }); }
+  return { kept, removed };
+}

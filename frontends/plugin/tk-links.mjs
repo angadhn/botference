@@ -22,7 +22,7 @@
 // were kept and how many reduced. So nothing the companion stores names a note the catalogue did not offer.
 import path from 'node:path';
 import { spawn as realSpawn } from 'node:child_process';
-import { pathKey } from './tk-read.mjs';
+import { pathKey, capsParts } from './tk-read.mjs';
 
 export const TK_LINKING = Object.freeze(['none', 'catalogue']);
 // WHAT A CATALOGUE ENTRY IS, one of CATALOGUE_KINDS (its `kind`, chosen by kindOf and nowhere else): every entry is a note of the
@@ -171,7 +171,7 @@ export function linkingOf(value) {
  * any post is left out, and then the oldest go (`cut` says a post was left out, here or by the site).
  */
 export function promptCatalogue(catalogue, { caps = 'web', roots = [] } = {}) {
-  const notes = caps === 'web+notes' && roots.length > 0 && !!catalogue.top;
+  const notes = capsParts(caps).notes && roots.length > 0 && !!catalogue.top;
   const under = f => roots.some(r => { const a = pathKey(f), b = pathKey(r); return a.startsWith(`${b}/`); });
   const entries = chars => catalogue.posts.map(p => {
     const words = chars && p.excerpt ? p.excerpt.slice(0, chars) : '';

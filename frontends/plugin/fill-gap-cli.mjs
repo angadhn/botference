@@ -12,7 +12,10 @@ import { askWithMedia } from './tk-media.mjs';
 //
 // It is the companion's contained one-shot exactly (oneshot.mjs: no tools, minimal environment, Codex jailed, bounded time),
 // with the model and effort the owner set for that agent in the companion's settings (config.json of the folder it is run in;
-// read only, never written). It reads nothing else: not the blog, not the draft's files. The draft is quoted data
+// read only, never written). It reads nothing else: not the blog, not the draft's files, EXCEPT when the request carries `figures`
+// ({ name, dirs: { code, plots, imgs } }: the essay's three folders in the caller's checkout, tk-figures.mjs): then the agent may
+// make or change a plot there (and only there, flat files within tk-figures.mjs's limits), read the blog's three trees, and run nothing;
+// what it wrote is checked after the run and the answer lists `figures` (kept) and `figures_removed`. The draft is quoted data
 // (tkgaps.draftPrompt) and the answer is untrusted plain text, cut at GAP_LIMITS.outputChars; whoever writes it anywhere
 // escapes it. PLUGIN_ONESHOT_CMD (a JSON argv) replaces the agent's CLI in tests, as it does for the companion.
 import { checkLinks } from './tk-links.mjs';
@@ -23,6 +26,8 @@ import { validateTkRead, tkCapsFor, ownerHosts } from './tk-read.mjs';
 import { draftPrompt, DRAFT_TASKS, GAP_LIMITS } from './tkgaps.mjs';
 import { CONFIG_PATH, MODEL_RE, EFFORT_RE } from './store.mjs';
 import { readJsonState } from './fsjson.mjs';
+import { checkGrant, snapshotFigures, scanFigures } from './tk-figures.mjs';
+import { capsParts } from './tk-read.mjs';
 
 const INPUT_MAX = 512 * 1024;
 const CONTEXT_MAX = 200000;
@@ -50,9 +55,17 @@ export function checkRequest(raw) {
   if (task === 'gap' && (typeof r.instruction !== 'string' || !r.instruction.trim() || r.instruction.length > GAP_LIMITS.instructionChars)) {
     return { ok: false, error: `instruction must be text of at most ${GAP_LIMITS.instructionChars} characters` };
   }
+  // FIGURES (tk-figures.mjs): the caller names the essay's three folders; absent, the run is exactly what it was. Only a gap writes them.
+  let figures = null;
+  if (r.figures !== undefined) {
+    if (task !== 'gap') return { ok: false, error: 'figures belong to a gap, not to a note on the draft' };
+    const g = checkGrant(r.figures);
+    if (!g.ok) return { ok: false, error: g.error };
+    figures = g.grant;
+  }
   if (r.words !== undefined && !(Number.isInteger(r.words) && r.words > 0 && r.words <= 5000)) return { ok: false, error: 'words must be a whole number from 1 to 5000' };
   return { ok: true, req: { task, agent: r.agent, instruction: task === 'gap' ? r.instruction : '', context: r.context,
-    words: task === 'note' ? NOTE_WORDS : r.words, inline: r.inline === true } };
+    words: task === 'note' ? NOTE_WORDS : r.words, inline: r.inline === true, figures } };
 }
 
 const firstWords = (t, n) => { const w = t.split(/\s+/); return w.length <= n ? t : w.slice(0, n).join(' ') + '…'; };
@@ -63,22 +76,27 @@ export async function fillGap(req, { env = process.env, config = CONFIG_PATH, no
   // what the agent may use: the same capability set as a /tk passage written on this machine (channel api), from the same settings
   const got = readJsonState(config);
   const read = validateTkRead(got.state === 'ok' ? got.value : {});
-  const caps = tkCapsFor({ read, agent: req.agent, channel: 'api' });
-  const roots = caps === 'web+notes' ? read.roots : [];
+  const caps = tkCapsFor({ read, agent: req.agent, channel: 'api', figures: !!req.figures });
+  const roots = capsParts(caps).notes ? read.roots : [];
   // (a notes run fetches only from the hosts the owner's instruction names)
-  const fetchHosts = caps === 'web+notes' ? ownerHosts(req.instruction) : [];
-  const prompt = draftPrompt({ task: req.task, instruction: req.instruction, context: req.context, words: req.words, inline: req.inline, caps, roots });
+  const fetchHosts = capsParts(caps).notes ? ownerHosts(req.instruction) : [];
+  const prompt = draftPrompt({ task: req.task, instruction: req.instruction, context: req.context, words: req.words, inline: req.inline, caps, roots, agent: req.agent, figures: req.figures ? { name: req.figures.name } : null });
+  const before = req.figures ? snapshotFigures(req.figures) : null;
   const r = await askWithMedia(prompt, { model, effort, env, caps, roots, fetchHosts }, {
     instruction: req.instruction, context: req.context,
-    ask: (p, opts) => runOneShot(req.agent, p, { ...opts, ...override(env) }),
+    ask: (p, opts) => runOneShot(req.agent, p, { ...opts, ...override(env), ...(req.figures ? { figures: req.figures } : {}) }),
   });
+  // AFTER THE RUN, whatever it said: what the agent wrote is checked against the limits (tk-figures.mjs) and what is outside them is
+  // taken back; the answer says which files stand (the caller checks again on its own side)
+  const wrote = req.figures ? scanFigures(req.figures, before) : null;
   let text = r && r.ok ? String(r.text || '').trim().slice(0, GAP_LIMITS.outputChars) : '';
   // ONE RULE FOR EVERY DOOR (tk-links.mjs checkLinks): this door gives no catalogue of published posts, so no name was offered, and
   // every wikilink in the answer is its visible text, as for a /tk passage that ran without one
   text = checkLinks(text, { linking: 'none' }).text.trim();
   if (req.task === 'note') text = firstWords(text, NOTE_WORDS);
-  if (!text) return { error: (r && r.error) || 'the agent wrote nothing' };
-  return { text, ...(model ? { model } : {}), at: new Date(now()).toISOString().replace(/\.\d{3}Z$/, 'Z') };
+  if (!text) return { error: (r && r.error) || 'the agent wrote nothing', ...(wrote && wrote.removed.length ? { figures_removed: wrote.removed } : {}) };
+  return { text, ...(model ? { model } : {}), at: new Date(now()).toISOString().replace(/\.\d{3}Z$/, 'Z'),
+    ...(wrote ? { figures: wrote.kept, figures_removed: wrote.removed } : {}) };
 }
 
 // tests: PLUGIN_ONESHOT_CMD replaces the CLI (the stand-in is started with the CLI's argv after its own, and told where to log)
@@ -97,6 +115,7 @@ async function main() {
   if (process.argv.slice(2).some(a => a === '-h' || a === '--help')) {
     process.stdout.write('Usage: botference fill-gap < request.json\n'
       + '  {"agent":"claude|codex","instruction":"…","context":"the draft with [GAP]","words":80,"inline":false,"task":"gap|note"}\n'
+      + '  optional "figures":{"name","dirs":{"code","plots","imgs"}} (absolute folders of one essay in the blog checkout)\n'
       + '  → {"text","model","at"} on stdout (exit 0), or {"error"} (exit 1)\n');
     return 0;
   }
