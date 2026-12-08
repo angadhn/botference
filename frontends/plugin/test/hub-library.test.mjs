@@ -195,8 +195,12 @@ test('a figure: a raster picture whole, or refused (name, type, size)', () => {
 
 test('the reading place: kept in its own file, per document, validated; pruned with the records', () => {
   const l = lib();
-  assert.deepEqual(l.setPlace(bookKey, { section: 2, offset: 40 }), { ok: true });
-  assert.deepEqual(l.doc(bookKey).place, { section: 2, offset: 40 });
+  const r = l.setPlace(bookKey, { section: 2, offset: 40 });
+  assert.equal(r.ok, true);
+  const pl = l.doc(bookKey).place;
+  assert.deepEqual([pl.section, pl.offset, pl.label], [2, 40, 'ch. 2, The Moth & the Wall']);
+  assert.match(pl.at, /^\d{4}-\d\d-\d\dT/);
+  assert.equal(l.list().books.find(b => b.key === bookKey).place, 'ch. 2, The Moth & the Wall', 'the list row says where the reader is');
   assert.equal(l.doc(pdfKey).place, null);
   assert.equal(l.setPlace(bookKey, { section: -1, offset: 0 }).code, 'bad-place');
   assert.equal(l.setPlace(bookKey, { section: 1, offset: 1e12 }).code, 'bad-place');
@@ -208,6 +212,48 @@ test('the reading place: kept in its own file, per document, validated; pruned w
   const before = store.readIndex()[bookKey].updated_at;
   l.setPlace(bookKey, { section: 3, offset: 0 });
   assert.equal(store.readIndex()[bookKey].updated_at, before);
+});
+
+test('one shared place: the Hub writes an offset, the extension a fraction; each gets the other worked out; the newest write wins; bad writes are refused', () => {
+  let t = 1000;
+  const l = L.createLibrary({ store, blocksOf: () => ({ blocks: [], cut: false }), now: () => new Date(2026, 11, 8, 12, 0, t++) });
+  const len = 'The moth left at dawn.\nNothing else moved in the house.\nThe wall was cold & the lamp was out.'.length;
+  const a = l.setPlace(bookKey, { section: 2, frac: 0.5 });
+  assert.equal(a.ok, true); assert.equal(a.place.offset, Math.round(0.5 * len)); assert.equal(a.place.frac, 0.5);
+  const b = l.setPlace(bookKey, { section: 2, offset: 23 });
+  assert.equal(b.place.offset, 23); assert.ok(b.place.frac > 0.2 && b.place.frac < 0.4);
+  assert.ok(b.place.at > a.place.at, 'the later write is the stored one');
+  assert.deepEqual(l.getPlace(bookKey), { section: 2, offset: 23, frac: b.place.frac, label: 'ch. 2, The Moth & the Wall', at: b.place.at });
+  assert.equal(l.setPlace(bookKey, { section: 2 }).code, 'bad-place');
+  assert.equal(l.setPlace(bookKey, { section: 2, offset: 1, frac: 0.1 }).code, 'bad-place');
+  assert.equal(l.setPlace(bookKey, { section: 2, frac: 1.5 }).code, 'bad-place');
+  assert.equal(l.setPlace(bookKey, { section: 2, frac: '0.5' }).code, 'bad-place');
+  assert.equal(l.getPlace(store.pageKey(ART_URL)).code, 'unknown');
+  assert.equal(l.setPlace(pdfKey, { section: 2, offset: 0 }).place.label, 'p. 2');
+});
+
+test('bookmarks: added with a snippet cut here, listed in reading order, renamed, removed; named limits; an add with the same id is a retry; own file, 0600', () => {
+  const l = lib();
+  assert.deepEqual(l.bookmarksOf(bookKey), []);
+  const a = l.bookmark(bookKey, { op: 'add', id: 'bm0001', section: 2, offset: 23, label: ' my   spot ' });
+  assert.equal(a.ok, true);
+  assert.deepEqual(a.bookmarks.map(x => [x.id, x.section, x.offset, x.snippet, x.label]), [['bm0001', 2, 23, 'Nothing else moved in the house. The wall was cold & the lamp was out.', 'my spot']]);
+  const b = l.bookmark(bookKey, { op: 'add', section: 1, offset: 0 });
+  assert.equal(b.bookmarks.length, 2); assert.equal(b.bookmarks[0].section, 1, 'reading order');
+  assert.equal(l.bookmark(bookKey, { op: 'add', id: 'bm0001', section: 2, offset: 23 }).bookmarks.length, 2, 'the same id again replaces, never doubles');
+  assert.equal(l.bookmark(bookKey, { op: 'rename', id: 'bm0001', label: 'Renamed' }).bookmarks.find(x => x.id === 'bm0001').label, 'Renamed');
+  assert.equal(l.doc(bookKey).bookmarks.length, 2, 'the document carries them');
+  assert.equal(l.bookmark(bookKey, { op: 'remove', id: 'bm0001' }).bookmarks.length, 1);
+  assert.equal(l.bookmark(bookKey, { op: 'remove', id: 'bm0001' }).code, 'no-such-bookmark');
+  for (const bad of [{ op: 'add', section: 9, offset: 0 }, { op: 'add', section: 1, offset: -1 }, { op: 'add', id: 'BAD ID', section: 1, offset: 0 }, { op: 'add', section: 1, offset: 0, label: 'x'.repeat(L.BOOKMARK_LIMITS.labelChars + 1) }, { op: 'nope' }]) assert.ok(l.bookmark(bookKey, bad).code, JSON.stringify(bad));
+  assert.equal(l.bookmark(store.pageKey(ART_URL), { op: 'add', section: 1, offset: 0 }).code, 'unknown');
+  for (let i = 0; i < L.BOOKMARK_LIMITS.perDocument; i++) l.bookmark(pdfKey, { op: 'add', id: `b${String(i).padStart(5, '0')}`, section: 1, offset: i % 5 });
+  assert.equal(l.bookmark(pdfKey, { op: 'add', id: 'overflow1', section: 1, offset: 0 }).code, 'too-many');
+  assert.equal(l.bookmarksOf(pdfKey).length, L.BOOKMARK_LIMITS.perDocument);
+  assert.equal(fs.statSync(path.join(store.DIR, 'library-bookmarks.json')).mode & 0o777, 0o600);
+  const before = store.readIndex()[bookKey].updated_at;
+  l.bookmark(bookKey, { op: 'add', section: 1, offset: 5 });
+  assert.equal(store.readIndex()[bookKey].updated_at, before, 'the record is untouched');
 });
 
 test('the shelf: reading unless put elsewhere; one function, one list; its own file; the list filters and pages per shelf; the record is untouched', () => {

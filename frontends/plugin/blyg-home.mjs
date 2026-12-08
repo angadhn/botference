@@ -138,6 +138,28 @@ export function previewUrlFor(template, { permalink = '', slug = '', id = '' } =
   } catch { return ''; }
 }
 
+// `drafts_url` (optional): the address of the owner's drafts preview AS THEIR OWN DEVICES REACH IT (a phone, not this computer): the Hub's "Open my
+// notes" link is built from it and from nothing else. A template like preview_url (`{permalink}`, `{slug}`, `{id}`), but https only and never a
+// loopback, private or local-network host: `preview_url` is the companion's own renderer's address and is often one of those. Nothing is
+// assumed here about the host; the owner names it.
+export const DRAFTS_URL_KEY = 'drafts_url';
+const privateHost = h => /^(localhost|.*\.localhost|.*\.local|.*\.internal|.*\.lan)$/i.test(h) || /^\[?(::1?|f[cd][0-9a-f]{2}:|fe80:)/i.test(h)
+  || /^(0|10|127)\./.test(h) || /^169\.254\./.test(h) || /^192\.168\./.test(h) || /^172\.(1[6-9]|2\d|3[01])\./.test(h) || !/[.:]/.test(h);
+export function draftsUrlProblem(t) {
+  if (t === undefined || t === null || t === '') return '';
+  const base = previewUrlProblem(t);
+  if (base) return base.replace(/^preview_url/, 'drafts_url');
+  let u;
+  try { u = new URL(t.replace(/\{permalink\}/g, '/b/x').replace(/\{slug\}/g, 'x').replace(/\{id\}/g, 'x')); } catch { return 'drafts_url is not an address'; }
+  if (u.protocol !== 'https:') return 'drafts_url must be an https address';
+  if (privateHost(u.hostname)) return 'drafts_url must be an address your phone can reach, not a local or private one (that is what preview_url is for)';
+  return '';
+}
+/** The drafts address for one note, or '' (no setting, a refused one, or parts that are not plain). */
+export function draftsUrlFor(template, parts) {
+  return template && !draftsUrlProblem(template) ? previewUrlFor(template, parts) : '';
+}
+
 const posix = p => p.split(path.sep).join('/');
 const within = (root, p) => { const r = path.relative(root, p); return r === '' || (!r.startsWith('..') && !path.isAbsolute(r)); };
 const realOrNull = p => { try { return fs.realpathSync(p); } catch { return null; } };
@@ -265,6 +287,8 @@ export function validateHome(raw, { env = process.env } = {}) {
   if (cmds.link_targets !== undefined && cmds.link_targets !== null) { const a = checkArgv('link_targets', cmds.link_targets, top || process.cwd(), errors, { needNote: false }); if (a) commands.link_targets = a; }
   const preview = r.preview_url === undefined || r.preview_url === null ? '' : r.preview_url;
   { const p = previewUrlProblem(preview); if (p) errors.push(p); }
+  const drafts = r.drafts_url === undefined || r.drafts_url === null ? '' : r.drafts_url;
+  { const p = draftsUrlProblem(drafts); if (p) errors.push(p); }
   // `preview_selector`: the element of the preview page that IS the post (the picture is cropped to it); default `article`
   const selector = r.preview_selector === undefined || r.preview_selector === null || r.preview_selector === '' ? 'article' : r.preview_selector;
   if (typeof selector !== 'string' || selector.length > 120 || !/^[A-Za-z0-9 .#_>:()\[\]="'-]+$/.test(selector)) errors.push('preview_selector must be a CSS selector of at most 120 characters (for example “article”)');
@@ -280,7 +304,7 @@ export function validateHome(raw, { env = process.env } = {}) {
   const img = checkImageFolder(imageRaw, top);
   if (!img.ok) errors.push(img.error);
   if (errors.length) return { ok: false, errors, settings: null };
-  return { ok: true, errors: [], settings: { image_folder: img.folder, image_url: img.url, folder, top, filename, template, escape, timezone, env_pass: pass, commands, confirm, plan_guard: guardRaw.slice(), published_marker: marker, preview_url: preview, preview_selector: selector, preview_theme_attribute: themeAttr, changelog_model: clModel } };
+  return { ok: true, errors: [], settings: { image_folder: img.folder, image_url: img.url, folder, top, filename, template, escape, timezone, env_pass: pass, commands, confirm, plan_guard: guardRaw.slice(), published_marker: marker, preview_url: preview, preview_selector: selector, preview_theme_attribute: themeAttr, changelog_model: clModel, drafts_url: drafts } };
 }
 
 /** The model asked for a new version's changelog line unless the setting names another (blyg-run CHANGELOG_FROM). */
@@ -288,7 +312,7 @@ export const DEFAULT_CHANGELOG_MODEL = 'claude-haiku-5-5';
 /** What is stored: only the fields the owner set, not the derived paths. */
 export const storable = raw => {
   const r = raw && typeof raw === 'object' ? raw : {};
-  const out = { folder: r.folder, filename: r.filename, template: r.template, escape: r.escape, timezone: r.timezone, env_pass: r.env_pass, commands: r.commands, confirm: r.confirm, plan_guard: r.plan_guard, published_marker: r.published_marker, preview_url: r.preview_url, preview_selector: r.preview_selector, preview_theme_attribute: r.preview_theme_attribute, changelog_model: r.changelog_model, image_folder: r.image_folder };
+  const out = { folder: r.folder, filename: r.filename, template: r.template, escape: r.escape, timezone: r.timezone, env_pass: r.env_pass, commands: r.commands, confirm: r.confirm, plan_guard: r.plan_guard, published_marker: r.published_marker, preview_url: r.preview_url, drafts_url: r.drafts_url, preview_selector: r.preview_selector, preview_theme_attribute: r.preview_theme_attribute, changelog_model: r.changelog_model, image_folder: r.image_folder };
   for (const k of Object.keys(out)) if (out[k] === undefined) delete out[k];
   return out;
 };

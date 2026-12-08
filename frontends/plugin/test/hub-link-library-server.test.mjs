@@ -101,9 +101,30 @@ await test('library-doc and library-section: one section at a time; the figure l
 
 await test('library-place: kept, read back with the document, bad ones refused', async () => {
   assert.equal((await send('library-place', { key: bookKey, section: 2, offset: 12 })).status, 200);
-  assert.deepEqual((await send('library-doc', { key: bookKey })).json.place, { section: 2, offset: 12 });
+  { const pl = (await send('library-doc', { key: bookKey })).json.place; assert.deepEqual([pl.section, pl.offset, pl.label], [2, 12, 'ch. 2, The Wall']); }
   assert.equal((await send('library-place', { key: bookKey, section: 2, offset: -1 })).status, 400);
   assert.equal((await send('library-place', { key: '0'.repeat(40), section: 1, offset: 0 })).status, 404);
+});
+
+
+await test('library-bookmark: add, rename, remove through the signed route; the document and the places carry them; bad ones refused', async () => {
+  const a = await send('library-bookmark', { key: bookKey, op: 'add', id: 'bmtest01', section: 1, offset: 0, label: 'start' });
+  assert.equal(a.status, 200); assert.equal(a.json.bookmarks.length, 1); assert.match(a.json.bookmarks[0].snippet, /^The lamp was lit/);
+  assert.equal((await send('library-doc', { key: bookKey })).json.bookmarks.length, 1);
+  assert.equal((await send('library-bookmark', { key: bookKey, op: 'rename', id: 'bmtest01', label: 'chapter one' })).json.bookmarks[0].label, 'chapter one');
+  assert.equal((await send('library-bookmark', { key: bookKey, op: 'remove', id: 'bmtest01' })).json.bookmarks.length, 0);
+  for (const [body, status] of [[{ key: bookKey, op: 'nope' }, 400], [{ key: bookKey, op: 'add', section: 1, offset: -3 }, 400], [{ key: '0'.repeat(40), op: 'add', section: 1, offset: 0 }, 404], [{ key: bookKey, op: 'remove', id: 'gone0001' }, 404], [{ op: 'add' }, 400]])
+    assert.equal((await send('library-bookmark', body)).status, status, JSON.stringify(body));
+});
+await test('the extension\'s shared place: owner routes GET/POST /library-place; a fraction in, the Hub\'s offset out; the newest write is what a list and a document say', async () => {
+  const w = (await POST(S, '/library-place', { url: BOOK_URL, section: 1, frac: 0.5 })).json;
+  assert.equal(w.place.section, 1); assert.ok(w.place.offset > 0);
+  const g = (await GET(S, `/library-place?url=${encodeURIComponent(BOOK_URL)}`)).json;
+  assert.deepEqual(g.place, w.place);
+  assert.equal((await send('library-doc', { key: bookKey })).json.place.at, w.place.at);
+  assert.match((await send('library', {})).json.books.find(b => b.key === bookKey).place, /^ch\. 1/);
+  assert.equal((await GET(S, `/library-place?url=${encodeURIComponent('bfp-book://isbn/9999999999')}`)).status, 404);
+  assert.equal((await POST(S, '/library-place', { url: BOOK_URL, section: 1, frac: 7 })).status, 400);
 });
 
 await test('library-shelf: set, filtered list, shown in the document; bad shelf, bad key, article refused', async () => {

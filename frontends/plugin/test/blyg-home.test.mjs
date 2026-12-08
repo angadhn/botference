@@ -181,3 +181,21 @@ test('{changelog} is expanded only as a whole argument', () => {
   const out = H.expandArgv(['scripts/x', '--generated-note', '{changelog}', '--note={changelog}', 'x{changelog}y', '{note}'], { rel: '_notes/a.md', abs: '/t/_notes/a.md', changelog: 'Edited the comment; rm -rf /' });
   assert.deepEqual(out, ['scripts/x', '--generated-note', 'Edited the comment; rm -rf /', '--note={changelog}', 'x{changelog}y', '_notes/a.md']);
 });
+
+test('drafts_url: the address the owner\'s devices reach the drafts at: https, a placeholder, never local or private; it is stored, and preview_url is untouched', () => {
+  const d = tmp();
+  execFileSync('git', ['init', '-q', d]);
+  fs.mkdirSync(path.join(d, '_notes'));
+  const prog = process.execPath;
+  const base = { folder: path.join(d, '_notes'), preview_url: 'http://127.0.0.1:4000{permalink}', commands: { plan: [prog, '{note}'], apply: [prog, '{note}'], publish: [prog, '{note}'] } };
+  const good = H.validateHome({ ...base, drafts_url: 'https://drafts.example.test{permalink}' });
+  assert.ok(good.ok, good.errors && good.errors.join());
+  assert.equal(good.settings.drafts_url, 'https://drafts.example.test{permalink}');
+  assert.equal(good.settings.preview_url, 'http://127.0.0.1:4000{permalink}');
+  assert.equal(H.validateHome(base).settings.drafts_url, '');
+  assert.equal(H.storable({ ...base, drafts_url: 'https://drafts.example.test{permalink}' }).drafts_url, 'https://drafts.example.test{permalink}');
+  for (const bad of ['http://drafts.example.test{permalink}', 'https://127.0.0.1{permalink}', 'https://10.0.0.5{permalink}', 'https://drafts.example.test/']) {
+    const r = H.validateHome({ ...base, drafts_url: bad });
+    assert.ok(!r.ok && /drafts_url/.test(r.errors.join()), bad);
+  }
+});

@@ -11,6 +11,18 @@
 // would bump the record's `updated_at` (every list's order) and rewrite the index on every scroll. It is the companion's, so it follows
 // the owner to every device that reads through the Hub.
 //
+// ONE PLACE, SHARED. The same file is the place the extension's book reader reads on open and writes as the reader moves (owner routes GET/POST
+// /library-place, server.mjs), so a book is left off at the same spot on every device. An entry is { section, offset, frac, label, at }: the
+// Hub writes an `offset` (characters into the section's text), the extension a `frac` (0..1 down the chapter); setPlace stores both, deriving the
+// other from the section's text, and stamps `at` with ITS OWN clock. The newest write wins by construction (one entry per document, overwritten);
+// which of two places a reader opens at is decided in ONE function on the reading side (epub.js placeWins). `label` is the words the Library list
+// shows ("ch. 4, The kinetics" / "p. 7"), written with the place so a list never opens a document to say it.
+//
+// WHERE BOOKMARKS LIVE. `library-bookmarks.json` (0600), its own file: a place is rewritten on every scroll, a bookmark only when the owner
+// adds, renames or removes one. { <page key>: [ { id, section, offset, snippet, label, at } ] }, in reading order, at most
+// BOOKMARK_LIMITS.perDocument a document. `snippet` is the words at that spot, cut on the computer from the saved text (never taken from the
+// request), so a bookmark can be shown and found again by its words when the text has moved. Dropped with the index like the others.
+//
 // WHERE A SHELF LIVES. A document is on one of two shelves, one field with one named list (SHELVES): `reading` or `not-reading`. A document with no
 // stored shelf is `reading`. It is kept in its OWN small file beside the records (`library-shelves.json`, 0600), holding only the documents
 // put on the other shelf: { <page key>: 'not-reading' }. Not on the page record: the extension rewrites records wholesale (and a write there
@@ -26,6 +38,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { createRequire } from 'node:module';
+import crypto from 'node:crypto';
 import { writeJson, readJson } from './fsjson.mjs';
 
 const Anchor = createRequire(import.meta.url)('./extension/anchor.js');
@@ -48,6 +61,10 @@ export const LIBRARY_LIMITS = Object.freeze({
   figureBytes: 2 * 1024 * 1024,  // a picture sent whole or not at all (the companion's own book-figure limit)
   queryChars: 80
 });
+/** Bookmarks' limits, one list. */
+export const BOOKMARK_LIMITS = Object.freeze({ perDocument: 100, labelChars: 80, snippetChars: 120 });
+export const BOOKMARK_OPS = Object.freeze(['add', 'rename', 'remove']);
+const BOOKMARK_ID = /^[a-z0-9]{6,20}$/;
 /** A reading place's limits. */
 export const PLACE_MAX_OFFSET = 10_000_000;
 export const KEY_RE = /^[0-9a-f]{40}$/;
@@ -115,6 +132,7 @@ export function indexOfSections(sections) {
 export function createLibrary({ store, blocksOf = () => ({ blocks: [], cut: false }), dir = store.DIR, now = () => new Date() }) {
   const placesFile = path.join(dir, 'library-places.json');
   const shelvesFile = path.join(dir, 'library-shelves.json');
+  const bookmarksFile = path.join(dir, 'library-bookmarks.json');
   const shelfOf = (key, all = readJson(shelvesFile, {}) || {}) => (all[key] === 'not-reading' ? 'not-reading' : DEFAULT_SHELF);
   // the parsed snapshot of one document, kept while its file is as it was (companion memory only)
   const parsed = new Map();
@@ -145,11 +163,12 @@ export function createLibrary({ store, blocksOf = () => ({ blocks: [], cut: fals
       .sort((a, b) => String(b[1].updated_at || '').localeCompare(String(a[1].updated_at || '')));
     const n = Math.max(1, Math.min(Number(limit) || LIBRARY_LIMITS.page, LIBRARY_LIMITS.page));
     const from = Math.max(0, Number(offset) || 0);
+    const places = readJson(placesFile, {}) || {};
     const shown = rows.slice(from, from + n).map(([key, v]) => {
       const page = store.readPageByKey(key);
       const open = page ? (page.threads || []).filter(isOpen).length : 0;
       return { key, title: line(v.title, LIBRARY_LIMITS.titleChars) || '(untitled)', ...(v.author ? { author: line(v.author, LIBRARY_LIMITS.authorChars) } : {}), kind: v.kind,
-        shelf: shelfOf(key, shelves), open_threads: open, has_text: store.hasSnapshot(key) && textSections(docOf(key)).length > 0, updated_at: String(v.updated_at || '') };
+        shelf: shelfOf(key, shelves), ...(places[key] && places[key].label ? { place: line(places[key].label, 90) } : {}), open_threads: open, has_text: store.hasSnapshot(key) && textSections(docOf(key)).length > 0, updated_at: String(v.updated_at || '') };
     });
     return { total: rows.length, next: from + n < rows.length ? from + n : null, books: shown };
   }
@@ -220,7 +239,8 @@ export function createLibrary({ store, blocksOf = () => ({ blocks: [], cut: fals
       has_text: secs.length > 0, notice: d.notice,
       sections: secs.slice(0, LIBRARY_LIMITS.sectionsMax).map(s => ({ n: s.n, title: s.title, ...(counts[s.n] ? { open: counts[s.n] } : {}) })),
       sections_cut: secs.length > LIBRARY_LIMITS.sectionsMax, unplaced, pictures: pics.length,
-      place: places[key] && Number.isInteger(places[key].section) ? { section: places[key].section, offset: places[key].offset | 0 } : null,
+      place: places[key] && Number.isInteger(places[key].section) ? { section: places[key].section, offset: places[key].offset | 0, label: line(places[key].label, 90), at: String(places[key].at || '') } : null,
+      bookmarks: bookmarksOf(key),
       shelf, title_known: Boolean(page.title) };
   }
 
@@ -285,16 +305,69 @@ export function createLibrary({ store, blocksOf = () => ({ blocks: [], cut: fals
   }
 
   // ---- the reading place ----
-  function setPlace(key, { section: n, offset }) {
+  const placeLabel = (kind, sec) => (kind === 'pdf' ? `p. ${sec.n}` : `ch. ${sec.n}${sec.title ? `, ${line(sec.title, 50)}` : ''}`);
+  /** → { section, offset, frac, label, at } | null: where the owner left off (the shared place). */
+  function getPlace(key) {
     const page = pageOf(key);
     if (!kindOk(page)) return { code: 'unknown' };
-    if (!Number.isInteger(n) || n < 0 || n > 1_000_000 || !Number.isInteger(offset) || offset < 0 || offset > PLACE_MAX_OFFSET) return { code: 'bad-place' };
+    const p = (readJson(placesFile, {}) || {})[key];
+    return p && Number.isInteger(p.section) ? { section: p.section, offset: p.offset | 0, frac: Number(p.frac) || 0, label: line(p.label, 90), at: String(p.at || '') } : null;
+  }
+  /** `offset` (the Hub: characters into the section's text) or `frac` (the extension: 0..1 down the chapter): the other is worked out here. */
+  function setPlace(key, { section: n, offset, frac }) {
+    const page = pageOf(key);
+    if (!kindOk(page)) return { code: 'unknown' };
+    const haveOff = offset !== undefined, haveFrac = frac !== undefined;
+    if (haveOff === haveFrac) return { code: 'bad-place' };
+    if (!Number.isInteger(n) || n < 0 || n > 1_000_000) return { code: 'bad-place' };
+    if (haveOff && (!Number.isInteger(offset) || offset < 0 || offset > PLACE_MAX_OFFSET)) return { code: 'bad-place' };
+    if (haveFrac && !(typeof frac === 'number' && frac >= 0 && frac <= 1)) return { code: 'bad-place' };
+    const sec = textSections(docOf(key)).find(s => s.n === n);
+    const len = sec ? rawOf(sec).length : 0;
+    const off = haveOff ? offset : Math.min(len, Math.round(frac * len));
+    const fr = haveFrac ? frac : (len ? Math.min(1, off / len) : 0);
     const all = readJson(placesFile, {}) || {};
     const idx = store.readIndex();
     for (const k of Object.keys(all)) if (!idx[k]) delete all[k];
-    all[key] = { section: n, offset, at: now().toISOString() };
+    all[key] = { section: n, offset: off, frac: Math.round(fr * 10000) / 10000, label: sec ? placeLabel(store.kindOf(page), sec) : '', at: now().toISOString() };
     writeJson(placesFile, all, { mode: 0o600 });
-    return { ok: true };
+    return { ok: true, place: { section: n, offset: off, frac: all[key].frac, label: all[key].label, at: all[key].at } };
+  }
+
+  // ---- bookmarks ----
+  function bookmarksOf(key) {
+    const list = (readJson(bookmarksFile, {}) || {})[key];
+    return Array.isArray(list) ? list.map(b => ({ id: b.id, section: b.section, offset: b.offset, snippet: b.snippet, label: b.label, at: b.at })) : [];
+  }
+  /** op `add` {id?, section, offset, label?} | `rename` {id, label} | `remove` {id}. → { ok, bookmarks } | { code }. An add with an id already there replaces it (a retry). */
+  function bookmark(key, { op, id, section: n, offset, label }) {
+    const page = pageOf(key);
+    if (!kindOk(page)) return { code: 'unknown' };
+    if (!BOOKMARK_OPS.includes(op)) return { code: 'bad-op' };
+    const lab = label === undefined ? '' : line(label, BOOKMARK_LIMITS.labelChars + 1);
+    if (lab.length > BOOKMARK_LIMITS.labelChars) return { code: 'label-too-long' };
+    const all = readJson(bookmarksFile, {}) || {};
+    const idx = store.readIndex();
+    for (const k of Object.keys(all)) if (!idx[k]) delete all[k];
+    const list = Array.isArray(all[key]) ? all[key] : [];
+    if (op === 'add') {
+      if (!Number.isInteger(n) || n < 0 || n > 1_000_000 || !Number.isInteger(offset) || offset < 0 || offset > PLACE_MAX_OFFSET) return { code: 'bad-place' };
+      if (id !== undefined && !BOOKMARK_ID.test(String(id))) return { code: 'bad-id' };
+      const sec = textSections(docOf(key)).find(s => s.n === n);
+      if (!sec) return { code: 'no-such-section' };
+      const bid = id === undefined ? crypto.randomBytes(5).toString('hex') : String(id);
+      const rest = list.filter(b => b.id !== bid);
+      if (rest.length >= BOOKMARK_LIMITS.perDocument) return { code: 'too-many' };
+      rest.push({ id: bid, section: n, offset, snippet: line(rawOf(sec).slice(offset, offset + 400), BOOKMARK_LIMITS.snippetChars), label: lab, at: now().toISOString() });
+      all[key] = rest;
+    } else {
+      if (!BOOKMARK_ID.test(String(id)) || !list.some(b => b.id === id)) return { code: 'no-such-bookmark' };
+      all[key] = op === 'remove' ? list.filter(b => b.id !== id) : list.map(b => (b.id === id ? { ...b, label: lab } : b));
+    }
+    all[key].sort((a, b) => a.section - b.section || a.offset - b.offset);
+    if (!all[key].length) delete all[key];
+    writeJson(bookmarksFile, all, { mode: 0o600 });
+    return { ok: true, bookmarks: bookmarksOf(key) };
   }
 
   // ---- the shelf ----
@@ -349,5 +422,5 @@ export function createLibrary({ store, blocksOf = () => ({ blocks: [], cut: fals
     return { ok: true, url: page.url, anchor, text: rawOf(sec) };
   }
 
-  return { list, doc, section, figure, setPlace, setShelf, shelfOf, bind, docOf };
+  return { list, doc, section, figure, getPlace, setPlace, bookmark, bookmarksOf, setShelf, shelfOf, bind, docOf };
 }

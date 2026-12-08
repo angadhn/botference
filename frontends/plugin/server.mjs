@@ -5630,6 +5630,24 @@ export function handler(req, res) {
   if (req.method === 'GET' && url === '/index') {
     return res.writeHead(200, JSON_HEAD).end(JSON.stringify(visibleIndex(req)));
   }
+  // --- the shared reading place of a saved book (hub-library.mjs: ONE place, read and written by the Hub and by the extension's book reader) ---
+  // Owner-only: it is the reader's own position. GET → { place: {section, offset, frac, label, at} | null }; POST { url, section, frac } (the extension's
+  // unit is the fraction down the chapter; the computer works out the Hub's offset and stamps the write time itself).
+  if (req.method === 'GET' && url === '/library-place') {
+    if (notOwner(req, res)) return;
+    const u = queryUrl(req.url);
+    if (!u) return fail(res, 400, 'url required');
+    const r = hubLibrary.getPlace(store.pageKey(u));
+    return r && r.code ? fail(res, 404, 'unknown page') : ok(res, { place: r });
+  }
+  if (req.method === 'POST' && url === '/library-place') {
+    if (notOwner(req, res)) return;
+    return readBody(req, res, data => {
+      if (!data.url) return fail(res, 400, 'url required');
+      const r = hubLibrary.setPlace(store.pageKey(String(data.url)), { section: data.section, frac: data.frac });
+      return r.code ? fail(res, r.code === 'unknown' ? 404 : 400, r.code) : ok(res, { place: r.place });
+    });
+  }
   if (req.method === 'GET' && url === '/page') {
     const u = queryUrl(req.url);
     if (!u) return fail(res, 400, 'url required');

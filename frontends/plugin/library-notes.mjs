@@ -32,7 +32,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { writeJson, readJson } from './fsjson.mjs';
-import { validateHome, filenameFor, previewUrlFor, minimalEnv } from './blyg-home.mjs';
+import { validateHome, filenameFor, draftsUrlFor, minimalEnv } from './blyg-home.mjs';
 import { DEFAULT_TEMPLATE, DEFAULT_PROMPTS, ESCAPES, DEFAULT_ESCAPE, blygKeyLines, renderFront, ownText, quoteBlock, isPublishableMsg, slugOf, uniqueSlug, newBlygId, dayOf, yamlString, clean } from './blyg-note.mjs';
 
 /** Whether a comment goes into the document's note: ONE field, one named list, changed only by setAdd. `unasked`: the owner has not said. */
@@ -161,7 +161,7 @@ export function createLibraryNotes({ store, home = () => { const v = validateHom
     if (!S) return { available: false };
     const r = rec(read(), key, page);
     const has = exists(S, r);
-    const url = has && S.preview_url && r.id ? previewUrlFor(S.preview_url, { permalink: `/b/${r.id}`, slug: path.basename(r.file, '.md'), id: r.id }) : '';
+    const url = has && S.drafts_url && r.id ? draftsUrlFor(S.drafts_url, { permalink: `/b/${r.id}`, slug: path.basename(r.file, '.md'), id: r.id }) : '';
     // (once the note exists, the option is on unless the owner said off; before, it is asked)
     const add = r.add === 'unasked' && has ? 'on' : r.add;
     return { available: true, kind: store.kindOf(page), title: r.title, add, exists: has, file: has ? path.basename(r.file) : '', ...(url ? { url } : {}), entries: r.entries.length, pending: r.pending.length };
