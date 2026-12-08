@@ -187,7 +187,7 @@ export function codexJail({ env = process.env, work, out, platform = process.pla
         ...(/^\/(Users|Volumes)\//.test(node) ? [`(allow file-read* (subpath ${q(path.dirname(path.dirname(node)))}))`,
           `(allow file-read-metadata ${ancestorsOf(node).map(a => `(literal ${q(a)})`).join(' ')})`] : []),
         `(allow process-exec (literal ${q(node)}))`] : []),
-      ...(exec ? [execJailRules(exec).start] : []),
+      ...(exec ? [execJailRules(exec).start, ...approvedRunRules(realNative(home))] : []),
       `(allow process-exec (literal ${q(realNative(host))}))`,
       '(deny file-write*)',
       '(allow file-write* (subpath (param "CLI_HOME")) (subpath (param "WORK")) (subpath (param "OUT")) (literal "/dev/null") (literal "/dev/tty") (literal "/dev/dtracehelper"))',
@@ -743,6 +743,17 @@ const reEsc = p => p.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 /** What an approved run's programs are told: where the plotting library may keep its cache, and not to write bytecode. */
 export function execEnv(exec, tmp) {
   return { MPLCONFIGDIR: path.join(tmp, 'mpl'), PYTHONDONTWRITEBYTECODE: '1', PYTHONNOUSERSITE: '1' };
+}
+// WHAT AN APPROVED RUN MAY READ, REACH AND WRITE: ONE description, the same for both agents (the owner's rule: both get the same access;
+// neither gets a narrower default). Claude's wrapper starts from `(allow default)`, so it already is this; Codex's starts from the tight
+// profile of a tool-less run (oneshot-codex.sb), so codexJail ADDS exactly this (approvedRunRules) in an approved run and in no other.
+// The private places (CLAUDE_PRIVATE_PLACES) are denied last in both, less each CLI's own state folder; writes are the three folders.
+// The real-seatbelt tests (test/tk-exec.test.mjs) assert the same read and network results for both.
+export const APPROVED_RUN_ACCESS = Object.freeze({ network: 'any host and port', reads: 'the home folder but its private places', writes: 'the three figure folders' });
+export function approvedRunRules(home) {
+  return ['; an approved run: ' + APPROVED_RUN_ACCESS.network + ' (the profile above allowed port 443 only), and ' + APPROVED_RUN_ACCESS.reads,
+    '(allow network-outbound)',
+    `(allow file-read* (subpath ${q(home)}))`];
 }
 /** The wrapper rules an APPROVED RUN adds (tk-exec.mjs): → { start, reads }. `start`: the only programs it may start besides the CLI: a shell
  *  (the CLIs' command tools run through one; with nothing else startable, it can use only its own built-in commands), the plots interpreter

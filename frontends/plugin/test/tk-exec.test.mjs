@@ -157,6 +157,38 @@ for (const which of ['claude', 'codex']) {
   });
 }
 
+test('approved run, both agents the SAME: any outbound port, home files that are not private are read, private places and writes stay shut', live, async () => {
+  const { createServer } = await import('node:net');
+  const srv = createServer(c => c.end('hi')); await new Promise(r => srv.listen(0, '127.0.0.1', r));
+  const port = srv.address().port;
+  const probe = path.join(os.homedir(), `.bf-exec-probe-${process.pid}`);
+  fs.writeFileSync(probe, 'readable');
+  try {
+    const result = {};
+    for (const which of ['claude', 'codex']) {
+      const s = site(); const w = jailed(which, s);
+      const py = `'${real.bin}'`;
+      const one = code => { const r = w.run(`${py} -c "${code}"`); return r.status === 0 ? r.stdout.trim() : 'refused'; };
+      result[which] = {
+        port: one(`import socket; socket.create_connection(('127.0.0.1', ${port}), timeout=5).close(); print('connects')`),
+        home: one(`print(open('${probe}').read())`),
+        ssh: one(`import os; print(os.listdir(os.path.expanduser('~/.ssh')))`),
+        botference: one(`import os; print(os.listdir(os.path.expanduser('~/.botference')))`),
+        write: one(`open(os.path.expanduser('~/.bf-exec-w'), 'w').write('x')`.replace('open', 'import os; open')),
+      };
+    }
+    assert.deepEqual(result.claude, result.codex, 'one description of what an approved run may reach');
+    assert.equal(result.codex.port, 'connects'); assert.equal(result.codex.home, 'readable');
+    for (const k of ['ssh', 'botference', 'write']) assert.equal(result.codex[k], 'refused', k);
+    // and a run that is NOT approved keeps Codex's tight profile (port 443 only, no home reads)
+    const s = site(); const work = tmp('bf-w-'); const out = tmp('bf-o-'); const helper = path.join(work, 'h'); fs.writeFileSync(helper, '');
+    const g = s.g; const j = O.codexJail({ env: { HOME: os.homedir() }, work, out, bin: '/usr/bin/true', helper, run: 'figures', reader: process.execPath, figures: { trees: g.trees, dirs: g.dirs.map(d => d.dir) } });
+    const r = spawnSync(j.argv[0], [...j.argv.slice(1, -1), '/bin/cat', probe], { encoding: 'utf8' });
+    assert.notEqual(r.status, 0);
+    assert.doesNotMatch(j.argv[2], /an approved run/);
+  } finally { srv.close(); fs.rmSync(probe, { force: true }); }
+});
+
 test('what a run changed outside the three folders is found by a before and after of the checkout (and what it made inside is not a stray)', () => {
   const s = site();
   const before = X.dirtyMap(s.base);
