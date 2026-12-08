@@ -226,8 +226,8 @@ const blockquote = q => String(q || '').split('\n')
 // Where the passage came from, when the document has somewhere to come from:
 // a PDF's page number, or the heading it sat under and which copy of the
 // words it was. Rides inside the blockquote as its attribution line.
-// A BOOK cites itself: title, author, chapter — "— Superintelligence, Nick
-// Bostrom, 1. Past developments". `cite` is {title, author} from bookCiteOf;
+// A BOOK cites itself: title, author, chapter — "— The Quiet Orchard, Ada
+// Rowan, Roots". `cite` is {title, author} from bookCiteOf;
 // the chapter is the thread's own (its `section`, the drawer's "§" line).
 export const bookCiteOf = page => {
   if (!page || page.kind !== 'book') return null;
