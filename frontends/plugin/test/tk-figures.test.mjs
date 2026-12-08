@@ -10,7 +10,8 @@ import * as F from '../tk-figures.mjs';
 import * as W from '../tk-figures-writer.mjs';
 import * as O from '../oneshot.mjs';
 import * as T from '../tk-read.mjs';
-import { figuresGuidance, draftPrompt } from '../tkgaps.mjs';
+import { figuresGuidance, draftPrompt, gapPrompt, gapMove, askForGap } from '../tkgaps.mjs';
+import { blygKeyLines } from '../blyg-note.mjs';
 
 const made = [];
 process.on('exit', () => { for (const d of made) fs.rmSync(d, { recursive: true, force: true }); });
@@ -144,7 +145,8 @@ test('the capability list: figures are their own names, read from one function; 
   assert.equal(T.tkCapsFor({ read, agent: 'claude', channel: 'api' }), 'web');
   assert.equal(T.tkCapsFor({ read, agent: 'claude', channel: 'api', figures: true }), 'web+figures');
   assert.equal(T.tkCapsFor({ read: { roots: ['/x'], hubLinkNotes: 'off' }, agent: 'codex', channel: 'api', figures: true }), 'web+notes+figures');
-  assert.equal(T.tkCapsFor({ read, agent: 'claude', channel: 'hub-link', figures: true }), 'web', 'the hub link is not a figures door yet');
+  assert.equal(T.tkCapsFor({ read, agent: 'claude', channel: 'hub-link', figures: true }), 'web+figures', 'the owner\'s Hub (its key holder is the owner)');
+  assert.equal(T.tkCapsFor({ read, agent: 'claude', channel: 'hub-link' }), 'web', 'and only when the caller asks');
   assert.equal(T.tkCapsFor({ read, agent: 'claude', channel: 'nonsense', figures: true }), 'web');
   for (const c of T.TK_CAPS) assert.equal(O.timeLimitFor(c), T.TK_CAPS_TIME_MS[c]);
 });
@@ -261,4 +263,52 @@ test('the prompt: figures guidance only with the capability, naming the layout; 
   assert.ok(base.includes('cannot write, edit or create any file'));
   assert.ok(!withF.includes('cannot write, edit or create any file'));
   assert.match(figuresGuidance('codex', { name: 'demo' }), /write_figure/);
+});
+
+// ---- Discuss and the Hub: the same capability, one implementation ----
+test('essayNameFor: kept name first, else the title, never a folder that holds files; a number is added', () => {
+  const taken = new Set(['my-plot']);
+  assert.equal(F.essayNameFor({ stored: 'kept-name', title: 'Other', taken: n => taken.has(n) }), 'kept-name');
+  assert.equal(F.essayNameFor({ title: 'My Plot!', taken: n => taken.has(n) }), 'my-plot-2');
+  assert.equal(F.essayNameFor({ title: 'Ünïcode Title', taken: () => false }), 'unicode-title');
+  assert.equal(F.essayNameFor({ title: '', taken: () => false }), 'figures');
+  assert.equal(F.essayNameFor({ stored: '../evil', title: 'x', taken: () => false }), 'x', 'a stored name that is no folder name is not used');
+  const b = blog();
+  fs.mkdirSync(b.dirs.plots, { recursive: true }); fs.writeFileSync(path.join(b.dirs.plots, 'a.html'), '<p>');
+  assert.equal(F.figureNameTaken(b.base, 'demo'), true);
+  assert.equal(F.figureNameTaken(b.base, 'nothing'), false);
+  assert.deepEqual(Object.keys(F.figureDirs(b.base, 'demo')), ['code', 'plots', 'imgs']);
+});
+
+test('a Discuss gap: the prompt carries the guidance only with figures; the answer lists what stands and the gap records it', async () => {
+  const b = blog('talk');
+  const grant = grantOf(b);
+  const withF = gapPrompt({ instruction: 'plot x', comment: 'c [GAP]', caps: 'web+figures', figures: { name: 'talk' }, style: '' });
+  assert.ok(withF.includes('FIGURES.') && withF.includes('assets/plots/talk/'));
+  assert.ok(!gapPrompt({ instruction: 'plot x', comment: 'c [GAP]', caps: 'web', style: '' }).includes('FIGURES.'));
+  const gap = { id: 'g1', agent: 'claude', instruction: 'plot x', mode: 'pending' };
+  const ask = async () => {
+    fs.writeFileSync(path.join(b.dirs.plots, 'p.html'), '<html><script>1</script></html>');
+    fs.writeFileSync(path.join(b.dirs.plots, 'bad.html'), '<script src="https://x.example/a.js"></script>');
+    return { ok: true, text: 'See the figure.' };
+  };
+  const r = await askForGap({ gap, msgText: 'hello\n/tk-claude plot x\n', page: { url: 'https://x.example/', title: 'T' }, agent: 'claude', ask, caps: 'web+figures', figures: grant });
+  assert.equal(r.mode, 'filled-by-agent');
+  assert.deepEqual(r.figures.map(f => f.path), ['assets/plots/talk/p.html']);
+  assert.equal(fs.existsSync(path.join(b.dirs.plots, 'bad.html')), false);
+  gapMove(gap, 'filled-by-agent', { text: r.text, agent: 'claude', at: r.at, figures: r.figures });
+  assert.deepEqual(gap.figures, [{ path: 'assets/plots/talk/p.html', change: 'created', bytes: 31 }]);
+  const again = { id: 'g2', agent: 'claude', instruction: 'x', mode: 'filled-by-agent', text: 't', figures: [{ path: 'a', change: 'created', bytes: 1 }] };
+  gapMove(again, 'pending');
+  assert.ok(!('figures' in again), 'asking again clears them');
+  // no figures asked: nothing scanned, nothing recorded
+  const plain = await askForGap({ gap, msgText: 'hello\n/tk-claude plot x\n', page: { url: 'https://x.example/', title: 'T' }, agent: 'claude', ask: async () => ({ ok: true, text: 'Plain.' }), caps: 'web' });
+  assert.ok(!('figures' in plain));
+});
+
+test('the note records the figures its passages made as blyg_figures, and only valid paths', () => {
+  const lines = blygKeyLines({ generated: [{ at: '2026-01-01T00:00:00Z', figures: ['assets/plots/talk/p.html', '_code/talk/p.js', '../../etc/passwd', 'assets/plots/x/y/z.html', 'index.html'] }, { figures: ['assets/plots/talk/p.html'] }] });
+  const at = lines.indexOf('blyg_figures:');
+  assert.deepEqual(lines.slice(at + 1), ['  - "assets/plots/talk/p.html"', '  - "_code/talk/p.js"']);
+  assert.ok(!blygKeyLines({ generated: [{ at: '2026-01-01T00:00:00Z' }] }).includes('blyg_figures:'));
 });

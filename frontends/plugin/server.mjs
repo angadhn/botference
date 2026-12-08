@@ -48,7 +48,8 @@ import { quoteStyleOf, commentOrderOf, agentStyleOf, calloutTypeOf, RESPONSE_MOD
 import { gapAgentOf, gapStyleOf, gapExportOf, OWNER_TYPED, ownerTyped, buildGaps, MSG_CHANNELS, askForGap, gapMove, canGapMove,
   GAP_LIMITS, forGuest } from './tkgaps.mjs';
 import { runOneShot, codexJail, claudeJail, CLAUDE_FETCH_RULES_VERSION } from './oneshot.mjs';
-import { validateTkRead, tkCapsFor, ownerHosts } from './tk-read.mjs';
+import { validateTkRead, tkCapsFor, ownerHosts, capsParts, FIGURE_CHANNELS } from './tk-read.mjs';
+import { checkGrant, figureDirs, figureNameTaken, essayNameFor } from './tk-figures.mjs';
 import { loadCatalogue } from './tk-links.mjs';
 import { spawn as spawnChild, execFileSync } from 'node:child_process';
 import { loadHostedAuth, createAccess, AccessConfigError, connectionRecord, connectionLive, verdictOfRequest } from './access.mjs';
@@ -2271,12 +2272,12 @@ function tidyComment(page, { text, thread, quote, page_number, mark, model }) {
 // (tests: a JSON argv array) replaces the bot's CLI, as PLUGIN_BRIDGE_CMD
 // replaces the bridge.
 // (`caps`, `roots`: what the passage's agent may use, tk-read.mjs tkCapsFor; its time limit follows from the set, oneshot timeLimitFor)
-function askGap(page, prompt, { agent = 'claude', caps = 'none', roots = [], fetchHosts = [], timeoutMs } = {}) {
+function askGap(page, prompt, { agent = 'claude', caps = 'none', roots = [], fetchHosts = [], timeoutMs, figures = null } = {}) {
   if (NO_AGENTS) return Promise.resolve({ ok: false, error: AGENTS_OFF_REASON });
   // the model and effort the owner set for that agent in the companion's own settings (the chat's /model and /effort); the model is
   // not invented when none is set, the effort is medium then
   const { model, effort } = agentSetting(agent);
-  return runOneShot(agent, prompt, { model, effort, caps, roots, fetchHosts, timeoutMs, ...oneshotOverride() });
+  return runOneShot(agent, prompt, { model, effort, caps, roots, fetchHosts, timeoutMs, ...(figures ? { figures } : {}), ...oneshotOverride() });
 }
 // (tests: PLUGIN_ONESHOT_CMD replaces the CLI; the stand-in is told where to log, which is the one name added to the child's minimal
 // environment, and the jail is made with the CLI's name, since the stand-in runs in its place)
@@ -3232,6 +3233,7 @@ async function fillEach(url, target, ts, ids, token) {
     const agent = gap.agent === 'codex' ? 'codex' : 'claude';
     const budget = gapBudget(url);
     let r;
+    let fig = null;
     if (budget.left <= 0) r = { mode: 'failed', reason: `the hourly limit of ${GAP_LIMITS.perPageHour} agent passages for this page is reached; try again later` };
     else {
       budget.spend();
@@ -3240,7 +3242,10 @@ async function fillEach(url, target, ts, ids, token) {
       // WHAT THE PASSAGE'S AGENT MAY USE: one choice, from the settings, the agent and WHO WROTE THIS INSTRUCTION (the gap's `from`,
       // set when the instruction was born: never the message's last save; none → the web only) (tk-read.mjs)
       const read = validateTkRead(store.readConfig());
-      const caps = tkCapsFor({ read, agent, channel: gap.from });
+      // FIGURES (tk-figures.mjs): an owner-typed line of a door in FIGURE_CHANNELS (never `api`: a tool's line) may make a plot, but only
+      // where "Where my blyg lives" is valid, in the three folders of THAT SITE CHECKOUT, under the one name this conversation keeps
+      fig = FIGURE_CHANNELS.includes(gap.from) && gap.from !== 'api' ? figuresGrantFor(page, target, (page.custom_title || page.title) || '') : null;
+      const caps = tkCapsFor({ read, agent, channel: gap.from, figures: !!fig });
       // (a notes run fetches only from the hosts named in THIS INSTRUCTION's own words, tk-read.mjs ownerHosts: never the rest of the
       // message, which on a Hub-filed thread the key holder wrote, even once the owner has reworded the instruction)
       // THE OWNER'S PUBLISHED POSTS it may link to (tk-links.mjs): the site's own catalogue command, when "Where my blyg lives" names
@@ -3249,8 +3254,8 @@ async function fillEach(url, target, ts, ids, token) {
       const site = store.readConfig().blyg_home;
       const catalogue = site && site.commands && site.commands.link_targets
         ? await loadCatalogue({ home: validateHome(site), envFor: pass => minimalEnv(pass) }) : null;
-      r = await askForGap({ gap, msgText: msg.text, quote: thread ? thread.quote : '', page, agent, caps, roots: caps === 'web+notes' ? read.roots : [],
-        fetchHosts: caps === 'web+notes' ? ownerHosts(gap.instruction) : [], catalogue,
+      r = await askForGap({ gap, msgText: msg.text, quote: thread ? thread.quote : '', page, agent, caps, roots: capsParts(caps).notes ? read.roots : [],
+        fetchHosts: capsParts(caps).notes ? ownerHosts(gap.instruction) : [], catalogue, ...(fig ? { figures: fig.grant } : {}),
         post: item ? { id: item.id, version: item.version, origin: item.origin } : null,
         ask: (prompt, o) => askGap(page, prompt, o) });
     }
@@ -3261,11 +3266,26 @@ async function fillEach(url, target, ts, ids, token) {
     const g2 = m2 && (m2.gaps || []).find(g => g.id === id);
     fillDrop(fillKey(url, target, ts, id), token);
     if (!g2 || g2.mode !== 'pending' || g2.instruction !== gap.instruction) continue;
-    if (r.mode === 'filled-by-agent') gapMove(g2, 'filled-by-agent', { text: r.text, agent, model: r.model || '', at: r.at, used: r.used || '', sources: r.sources || null, links: r.links || null });
+    if (r.mode === 'filled-by-agent') {
+      gapMove(g2, 'filled-by-agent', { text: r.text, agent, model: r.model || '', at: r.at, used: r.used || '', sources: r.sources || null, links: r.links || null, figures: r.figures || null });
+      // (the folder name this conversation uses, kept once a plot is made, so the next plot and the note use the same one)
+      if (fig && r.figures && r.figures.length) latest.figures_names = { ...(latest.figures_names || {}), [target || store.PAGE_CHAT]: fig.name };
+    }
     else gapMove(g2, 'failed', { reason: r.reason });
     store.savePage(latest);
     broadcast({ type: 'page', url: latest.url });
   }
+}
+// THE THREE FIGURE FOLDERS for a conversation of `page` (tk-figures.mjs essayNameFor: the name kept on the page record, else made from
+// the title), in the site's checkout when its setting is valid; null when there is no site, and the gap is then text only as it was
+function figuresGrantFor(page, target, title) {
+  const home = validateHome(store.readConfig().blyg_home);
+  const root = home.ok && home.settings && home.settings.top;
+  if (!root) return null;
+  const names = page.figures_names && typeof page.figures_names === 'object' ? page.figures_names : {};
+  const name = essayNameFor({ stored: names[target || store.PAGE_CHAT], title, taken: n => figureNameTaken(root, n) });
+  const g = checkGrant({ name, dirs: figureDirs(root, name) });
+  return g.ok ? { grant: g.grant, name } : null;
 }
 // after a write: ask for what is pending (not awaited)
 function startGaps(page, target, msg, ids) {

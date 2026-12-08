@@ -81,8 +81,9 @@ export function tkCapsFor({ read, agent, channel, figures = false }) {
   if (!figures || !FIGURE_CHANNELS.includes(channel)) return base;
   return base === 'web+notes' ? 'web+notes+figures' : 'web+figures';
 }
-// the doors whose owner-typed line may write figures: the blog's build tool (api, fill-gap), the drawer (Discuss), the companion's own pages
-export const FIGURE_CHANNELS = Object.freeze(['api', 'drawer', 'reading-room']);
+// the doors whose owner-typed line may write figures: the blog's build tool (api, fill-gap), the drawer (Discuss), the companion's own pages,
+// and the owner's Hub through the hub link (its key holder is the owner). A guest's line is never one of these (its `from` is not)
+export const FIGURE_CHANNELS = Object.freeze(['api', 'drawer', 'reading-room', 'hub-link']);
 function notesCapsFor({ read, agent, channel }) {
   const roots = (read && read.roots) || [];
   if (!roots.length || !NOTES_AGENTS.includes(agent)) return 'web';

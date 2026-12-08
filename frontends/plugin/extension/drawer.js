@@ -3769,6 +3769,14 @@ ${bubbleShellHtml()}`;
     const GAP_ACT_TIPS = { refill: 'ask the agent to write it again', edit: 'change the words by hand (still shown as the agent\'s draft)',
       adopt: 'accept this text as it stands: it still publishes marked as written with an AI', remove: 'take this passage out' };
     const gapKeyOf = (target, r, g) => target + '|' + r.ts + '|' + g.id;
+    // A PLOT IN A PASSAGE (tk-figures.mjs): the passage embeds it as a standalone <iframe> of the site's own /assets/plots/ file. This panel
+    // never frames it (the file is the agent's, on the owner's disk, and the panel sits in a page of someone else's): the line is shown as
+    // one plain sentence naming the file, and the figure is drawn in the preview of the post and on the published page, in the site's
+    // sandboxed, script-only frame. Anything else that looks like HTML stays text, as every message does.
+    function figureLines(text) {
+      return text.replace(/^[ \t]*<iframe\s[^\n]*?src="\/assets\/plots\/([A-Za-z0-9._\/-]+)"[^\n]*<\/iframe>[ \t]*$/gim,
+        (m, file) => '*[Interactive figure: ' + file + ' (drawn in the preview of the post and on the published page, not in this panel)]*');
+    }
     function setGapEdit(key) { D.gapEdit = key || null; render(); return true; }
     function gapBlockHtml(target, r, g) {
       if (g.mode === 'removed') return '';
@@ -3785,7 +3793,7 @@ ${bubbleShellHtml()}`;
           + `<button class="rebtn" data-act="gap-cancel" type="button">cancel</button></div>`
         : g.mode === 'pending' ? '<div class="gaptext wait">the agent is writing this passage…</div>'
         : g.mode === 'failed' ? `<div class="gaptext reason">${esc(String(g.reason || 'not written'))}</div>`
-        : `<div class="ctext md gaptext" data-md="${esc(mdSlot(String(g.text || '')))}"></div>`;
+        : `<div class="ctext md gaptext" data-md="${esc(mdSlot(figureLines(String(g.text || ''))))}"></div>`;
       const acts = editing ? '' : (GAP_ACTS[g.mode] || []).map(a =>
         `<button class="rebtn gapbtn" data-act="gap" data-op="${a}" data-gap-key="${esc(key)}" data-target="${esc(target)}" data-ts="${esc(r.ts)}" data-gap="${esc(g.id)}" type="button" title="${esc(GAP_ACT_TIPS[a])}">${GAP_ACT_WORDS[a]}</button>`).join('');
       return `<div class="gapblock ${esc(g.mode)}" data-gap="${esc(g.id)}">`

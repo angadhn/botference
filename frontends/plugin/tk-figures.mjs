@@ -166,3 +166,28 @@ export function scanFigures(grant, before) {
   for (const [rel, old] of before) if (!after.has(rel) && !old.odd) { try { fs.writeFileSync(path.join(grant.base, rel), old.buf); } catch { /* */ } removed.push({ path: rel, why: 'deleted by the agent; restored' }); }
   return { kept, removed };
 }
+
+// ---- THE ESSAY'S FOLDER NAME for a message that has no note yet (Discuss, the Hub) -----------------------------------------------------
+// ONE function. The name is made once, from the page's title (or a plain word), kept on the page's record for that conversation, and
+// REUSED by every later plot in it; the note that "Publish as blyg" writes carries the figures' addresses as the agent wrote them (and
+// lists the files in its front matter), so nothing is renamed and the address in the passage stays right. A new name never takes a
+// folder that already holds files in any of the three trees (`taken(name)`): a number is added.
+const plainSlug = t => String(t == null ? '' : t).normalize('NFKD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40).replace(/-+$/g, '');
+export function essayNameFor({ stored = '', title = '', taken = () => false } = {}) {
+  if (typeof stored === 'string' && FIGURE_NAME_RE.test(stored)) return stored;
+  const base = plainSlug(title) || 'figures';
+  for (let i = 1; i < 1000; i++) {
+    const name = i === 1 ? base : `${base}-${i}`;
+    if (FIGURE_NAME_RE.test(name) && !taken(name)) return name;
+  }
+  return `${base}-${Date.now().toString(36)}`;
+}
+/** The three folders of `name` in the site checkout at `root`: { code, plots, imgs } (absolute; checkGrant makes them). */
+export const figureDirs = (root, name) => Object.fromEntries(FIGURE_KINDS.map(k => [k, path.join(root, FIGURE_TREES[k], name)]));
+/** Does any of the three folders of `name` under `root` hold something? (a new name never takes it) */
+export function figureNameTaken(root, name) {
+  return FIGURE_KINDS.some(k => { try { return fs.readdirSync(path.join(root, FIGURE_TREES[k], name)).length > 0; } catch { return false; } });
+}
+
+/** A figure path as a note records it (`blyg_figures`): one of the three trees, the essay's folder, a plain file name. */
+export const FIGURE_PATH_RE = new RegExp(`^(?:${FIGURE_KINDS.map(k => FIGURE_TREES[k].replace(/[.*+?^${}()|[\]\\/]/g, '\\$&')).join('|')})/[A-Za-z0-9][A-Za-z0-9._-]{0,63}/[A-Za-z0-9][A-Za-z0-9._-]*$`);

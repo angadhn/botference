@@ -13,7 +13,16 @@ process.stdin.on('end', () => {
   // a test that wants the "agent" to have written files: a JSON list of {path, content?, link?} in "$ONESHOT_LOG.write" (a link is a symlink to it)
   try {
     for (const w of JSON.parse(fs.readFileSync(`${process.env.ONESHOT_LOG}.write`, 'utf8'))) {
-      try { if (w.link) fs.symlinkSync(w.link, w.path); else fs.writeFileSync(w.path, w.content || ''); } catch { /* refused by the wrapper: the test sees it */ }
+      try {
+        // {root, tree, file, content}: the essay's folder name is the one the prompt names (".../assets/plots/<name>/"), as a real agent reads it
+        if (w.root) {
+          const name = /assets\/plots\/([A-Za-z0-9._-]+)\//.exec(input);
+          if (!name) continue;
+          const dir = `${w.root}/${w.tree}/${name[1]}`;
+          fs.mkdirSync(dir, { recursive: true });
+          fs.writeFileSync(`${dir}/${w.file}`, w.content || '');
+        } else if (w.link) fs.symlinkSync(w.link, w.path); else fs.writeFileSync(w.path, w.content || '');
+      } catch { /* refused by the wrapper: the test sees it */ }
     }
   } catch { /* none */ }
   // (a test that wants another answer writes it to "$ONESHOT_LOG.answer")
