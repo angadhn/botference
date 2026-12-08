@@ -27,7 +27,8 @@ test('the constants: three kinds, their trees and extensions; nothing executable
   assert.deepEqual(F.FIGURE_KINDS, ['code', 'plots', 'imgs']);
   assert.deepEqual(F.FIGURE_TREES, { code: '_code', plots: 'assets/plots', imgs: 'assets/imgs' });
   assert.deepEqual(F.FIGURE_EXTS.plots, ['.html', '.json', '.csv']);
-  assert.deepEqual(F.FIGURE_EXTS.imgs, ['.svg']);
+  assert.deepEqual(F.FIGURE_EXTS.imgs, ['.svg', '.png', '.jpg', '.webp']);
+  assert.deepEqual(F.FIGURE_RUN_EXTS, ['.png', '.jpg', '.webp', '.ipynb'], 'what only a run makes');
   assert.ok(F.FIGURE_LIMITS.fileBytes > 0 && F.FIGURE_LIMITS.files > 0);
 });
 

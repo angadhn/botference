@@ -50,6 +50,7 @@ import { gapAgentOf, gapStyleOf, gapExportOf, OWNER_TYPED, ownerTyped, buildGaps
 import { runOneShot, codexJail, claudeJail, CLAUDE_FETCH_RULES_VERSION } from './oneshot.mjs';
 import { validateTkRead, tkCapsFor, ownerHosts, capsParts, FIGURE_CHANNELS } from './tk-read.mjs';
 import { checkGrant, figureDirs, figureNameTaken, essayNameFor } from './tk-figures.mjs';
+import { execFor, grantForRun } from './tk-exec.mjs';
 import { loadCatalogue } from './tk-links.mjs';
 import { spawn as spawnChild, execFileSync } from 'node:child_process';
 import { loadHostedAuth, createAccess, AccessConfigError, connectionRecord, connectionLive, verdictOfRequest } from './access.mjs';
@@ -2272,12 +2273,12 @@ function tidyComment(page, { text, thread, quote, page_number, mark, model }) {
 // (tests: a JSON argv array) replaces the bot's CLI, as PLUGIN_BRIDGE_CMD
 // replaces the bridge.
 // (`caps`, `roots`: what the passage's agent may use, tk-read.mjs tkCapsFor; its time limit follows from the set, oneshot timeLimitFor)
-function askGap(page, prompt, { agent = 'claude', caps = 'none', roots = [], fetchHosts = [], timeoutMs, figures = null } = {}) {
+function askGap(page, prompt, { agent = 'claude', caps = 'none', roots = [], fetchHosts = [], timeoutMs, figures = null, exec = null } = {}) {
   if (NO_AGENTS) return Promise.resolve({ ok: false, error: AGENTS_OFF_REASON });
   // the model and effort the owner set for that agent in the companion's own settings (the chat's /model and /effort); the model is
   // not invented when none is set, the effort is medium then
   const { model, effort } = agentSetting(agent);
-  return runOneShot(agent, prompt, { model, effort, caps, roots, fetchHosts, timeoutMs, ...(figures ? { figures } : {}), ...oneshotOverride() });
+  return runOneShot(agent, prompt, { model, effort, caps, roots, fetchHosts, timeoutMs, ...(figures ? { figures } : {}), ...(exec ? { exec } : {}), ...oneshotOverride() });
 }
 // (tests: PLUGIN_ONESHOT_CMD replaces the CLI; the stand-in is told where to log, which is the one name added to the child's minimal
 // environment, and the jail is made with the CLI's name, since the stand-in runs in its place)
@@ -3245,6 +3246,9 @@ async function fillEach(url, target, ts, ids, token) {
       // FIGURES (tk-figures.mjs): an owner-typed line of a door in FIGURE_CHANNELS (never `api`: a tool's line) may make a plot, but only
       // where "Where my blyg lives" is valid, in the three folders of THAT SITE CHECKOUT, under the one name this conversation keeps
       fig = FIGURE_CHANNELS.includes(gap.from) && gap.from !== 'api' ? figuresGrantFor(page, target, (page.custom_title || page.title) || '') : null;
+      // MAY IT RUN CODE (tk-exec.mjs): the owner's own door, the owner-typed line, and the plots interpreter set in config.json (plots_python) or the
+      // environment; one function says (execModeFor), and the run then has the extensions a run makes
+      if (fig) { const ex = execFor({ channel: gap.from, agent, config: store.readConfig() }); if (ex.mode === 'approved-run') fig = { ...fig, grant: { ...grantForRun(fig.grant), exec: ex.run } }; }
       const caps = tkCapsFor({ read, agent, channel: gap.from, figures: !!fig });
       // (a notes run fetches only from the hosts named in THIS INSTRUCTION's own words, tk-read.mjs ownerHosts: never the rest of the
       // message, which on a Hub-filed thread the key holder wrote, even once the owner has reworded the instruction)

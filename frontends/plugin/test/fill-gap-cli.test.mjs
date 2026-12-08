@@ -137,6 +137,37 @@ test('fill-gap with figures: Claude is given the file tools narrowed to the thre
   assert.ok(argv.includes('--add-dir') && argv.includes(`${b.base}/assets/plots`));
 });
 
+test('fill-gap with figures and a plots interpreter set: the run is approved (Bash for it only), the answer says so, the guidance names the machine; not set, none of that', () => {
+  const root = setup(null);
+  const py = path.join(fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'bf-py-'))), 'bin', 'python');
+  made.push(path.dirname(path.dirname(py)));
+  fs.mkdirSync(path.dirname(py), { recursive: true }); fs.copyFileSync('/bin/sh', py);
+  const b = blogDirs();
+  const r = fill(root, { agent: 'claude', instruction: 'plot y = sin(x)', context: 'x [GAP]', figures: { name: b.name, dirs: b.dirs } }, { BOTFERENCE_PLOTS_PYTHON: py });
+  assert.equal(r.status, 0, JSON.stringify(r.out));
+  assert.equal(r.out.exec, 'approved-run');
+  const { argv, input, cwd } = r.log[0];
+  const settings = JSON.parse(argv[argv.indexOf('--settings') + 1]).permissions;
+  assert.ok(argv[argv.indexOf('--tools') + 1].split(',').includes('Bash'));
+  assert.ok(settings.allow.includes(`Bash(${py} *)`) && settings.deny.includes('Bash(git *)') && !settings.deny.includes('Bash'));
+  assert.ok(settings.allow.includes(`Write(/${b.dirs.imgs}/*.png)`), 'a run may write a picture');
+  assert.ok(input.includes('YOU MAY RUN CODE') && input.includes(py) && input.includes('THEN RUN YOUR SCRIPT'));
+  assert.equal(cwd, b.dirs.code, 'started in the essay\'s code folder');
+  assert.ok(argv.join(' ').includes(`(literal "${fs.realpathSync(py)}")`) || argv.some(a => a.includes('process-exec')), 'the wrapper allows the interpreter');
+  // the same request with nothing set: as before
+  const root2 = setup(null);
+  const r2 = fill(root2, { agent: 'claude', instruction: 'plot y = sin(x)', context: 'x [GAP]', figures: { name: b.name, dirs: b.dirs } }, { BOTFERENCE_PLOTS_PYTHON: '' });
+  assert.ok(!('exec' in r2.out));
+  assert.ok(!r2.log[0].argv[r2.log[0].argv.indexOf('--tools') + 1].split(',').includes('Bash') && !r2.log[0].input.includes('YOU MAY RUN CODE'));
+  // set in the companion's own config.json instead of the environment
+  const root3 = setup(null);
+  fs.writeFileSync(path.join(root3, '.botference', 'plugin', 'config.json'), JSON.stringify({ plots_python: py }));
+  const r3 = fill(root3, { agent: 'claude', instruction: 'plot y = sin(x)', context: 'x [GAP]', figures: { name: b.name, dirs: b.dirs } }, { BOTFERENCE_PLOTS_PYTHON: '' });
+  assert.equal(r3.out.exec, 'approved-run');
+  // never for a gap without figures
+  assert.ok(!('exec' in fill(setup(null), { agent: 'claude', instruction: 'x', context: 'x [GAP]' }, { BOTFERENCE_PLOTS_PYTHON: py }).out));
+});
+
 test('fill-gap WITHOUT figures: no file tool, no guidance (a gap is exactly what it was)', () => {
   const root = setup(null);
   const r = fill(root, { agent: 'claude', instruction: 'explain it', context: 'x [GAP]' });

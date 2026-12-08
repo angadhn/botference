@@ -44,6 +44,7 @@ import { spawn as realSpawn, execFile, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { TK_CAPS_TIME_MS, capsParts } from './tk-read.mjs';
 import { FIGURE_LIMITS } from './tk-figures.mjs';
+import { EXEC_TIME_MS, dirtyMap, gitStrays } from './tk-exec.mjs';
 
 export const ONESHOT_AGENTS = Object.freeze(['claude', 'codex']);
 // What makes `codex exec` as close to a tool-less one-shot as its flags allow (see above). Every item is checked by the tests.
@@ -54,6 +55,16 @@ export const CODEX_LOCKDOWN = Object.freeze(['--ephemeral', '--ignore-user-confi
   '--sandbox', 'read-only', '--color', 'never',
   '-c', 'approval_policy="never"', '-c', 'web_search="disabled"', '-c', 'mcp_servers={}', '-c', 'sandbox_workspace_write.network_access=false',
   ...CODEX_OFF_FEATURES.flatMap(f => ['--disable', f])]);
+/** CODEX_LOCKDOWN (as a list of arguments) for an approved run: the shell tool on, its own sandbox off. */
+export function withShellFlags(args) {
+  const out = [];
+  for (let i = 0; i < args.length; i++) {
+    if (args[i] === '--disable' && args[i + 1] === 'shell_tool') { i++; continue; }
+    if (args[i] === '--sandbox' && args[i + 1] === 'read-only') { out.push('--sandbox', 'danger-full-access'); i++; continue; }
+    out.push(args[i]);
+  }
+  return out;
+}
 // The jail's profile (macOS seatbelt), shipped beside this file.
 export const CODEX_JAIL_PROFILE = path.join(path.dirname(fileURLToPath(import.meta.url)), 'oneshot-codex.sb');
 export const SANDBOX_EXEC = '/usr/bin/sandbox-exec';
@@ -137,7 +148,7 @@ export function codexRunFor({ caps = 'none', roots = [], version = '', helper = 
   return { run: figures ? 'figures' : 'web-helper', caps: `web${f}`, roots: [], note: caps === 'web+notes' ? `${CODEX_NOTES_OFF_SAY}: no folder is set` : '' };
 }
 export function codexJail({ env = process.env, work, out, platform = process.platform, sandboxExec = SANDBOX_EXEC, profile = CODEX_JAIL_PROFILE,
-  bin = '', run = 'plain', roots = [], reader = '', helper = '', figures = null } = {}) {
+  bin = '', run = 'plain', roots = [], reader = '', helper = '', figures = null, exec = null } = {}) {
   if (!CODEX_RUNS.includes(run)) throw new Error(`codex: no such run ${JSON.stringify(String(run)).slice(0, 40)} (one of ${CODEX_RUNS.join(', ')})`);
   if (platform !== 'darwin' || !fs.existsSync(sandboxExec) || !fs.existsSync(profile)) return { ok: false, error: CODEX_UNCONTAINED };
   const home = env.HOME ? realOr(env.HOME) : '';
@@ -150,7 +161,7 @@ export function codexJail({ env = process.env, work, out, platform = process.pla
   const servers = run === 'notes' || run === 'figures' || run === 'notes+figures';
   const withNotes = run === 'notes' || run === 'notes+figures';
   const withFigures = run === 'figures' || run === 'notes+figures';
-  if ((!withNotes && roots.length) || (!servers && reader) || (withFigures !== !!figures)) return { ok: false, error: CODEX_UNCONTAINED };
+  if ((!withNotes && roots.length) || (!servers && reader) || (withFigures !== !!figures) || (exec && !withFigures)) return { ok: false, error: CODEX_UNCONTAINED };
   if (run === 'plain') return { ok: true, argv: [sandboxExec, '-f', profile, ...params, cli] };
   // (`helper`: tests name a stand-in's; otherwise the file beside the CLI. A run that needs it and has none is REFUSED here, in
   // plain words: codexRunFor never asks for such a run, and nothing falls back to the shipped profile unsaid)
@@ -176,11 +187,13 @@ export function codexJail({ env = process.env, work, out, platform = process.pla
         ...(/^\/(Users|Volumes)\//.test(node) ? [`(allow file-read* (subpath ${q(path.dirname(path.dirname(node)))}))`,
           `(allow file-read-metadata ${ancestorsOf(node).map(a => `(literal ${q(a)})`).join(' ')})`] : []),
         `(allow process-exec (literal ${q(node)}))`] : []),
+      ...(exec ? [execJailRules(exec).start] : []),
       `(allow process-exec (literal ${q(realNative(host))}))`,
       '(deny file-write*)',
       '(allow file-write* (subpath (param "CLI_HOME")) (subpath (param "WORK")) (subpath (param "OUT")) (literal "/dev/null") (literal "/dev/tty") (literal "/dev/dtracehelper"))',
       ...(writable.length ? [`(allow file-write* ${writable.map(w => `(subpath ${q(w)})`).join(' ')})`] : []),
       `(deny file-read* file-write* ${priv})`,
+      ...(exec ? ['; an approved run: the plots environment is readable (after the deny above, which it sits under)', ...execJailRules(exec).reads] : []),
     ].join('\n');
   } catch { return { ok: false, error: CODEX_UNCONTAINED }; }
   return { ok: true, argv: [sandboxExec, '-p', text, ...params, cli] };
@@ -263,6 +276,12 @@ export const CAPS_TOOLS = Object.freeze({ none: Object.freeze([]), web: Object.f
 /** The permission rules that let Claude write exactly the grant: `Write(//<dir>/*<ext>)` and `Edit(…)` for each folder and each of its
  *  extensions (`//` is the CLI's own spelling of an absolute path; `*` stops at a slash, so nothing below a folder). */
 export const figureRules = grant => grant.dirs.flatMap(d => d.exts.flatMap(e => [`Write(/${d.dir}/*${e})`, `Edit(/${d.dir}/*${e})`]));
+/** The Bash rules of an approved run: ONLY the plots interpreter and node may be started by a command (a `prefix *` rule each, by the
+ *  path as set and as it really is), git and gh refused by name. (Which other programs can start is the wrapper's, not these rules'.) */
+export function execBashRules(exec) {
+  const bins = [...new Set([exec.py.bin, exec.py.real, exec.node].filter(Boolean))];
+  return { allow: bins.map(b => `Bash(${b} *)`), deny: ['Bash(git *)', 'Bash(gh *)', 'Bash(git)', 'Bash(gh)'] };
+}
 const DENY_ALWAYS = ['Bash', 'Edit', 'Write', 'NotebookEdit', 'Task', 'Agent', 'TodoWrite', 'mcp__*'];
 // WHERE A NOTES RUN MAY FETCH (tk-read.mjs ownerHosts): a run that can read the owner's notes could carry them out in the address of a
 // page it fetches, so it may fetch ONLY from the hosts the owner's own line names, by the CLI's own permission rules: an allow rule
@@ -319,8 +338,9 @@ export function claudeVersionSync(env = process.env) {
 const FETCH_HOST_RE = /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+$/;
 /** How long a one-shot may run: a run with tools reads and searches, so longer; never past the ceiling of its set (tk-read.mjs
  *  TK_CAPS_TIME_MS, the one place the limits are written). */
-export function timeLimitFor(caps, asked = 0) {
-  const ceiling = TK_CAPS_TIME_MS[caps] || TK_CAPS_TIME_MS.none;
+export function timeLimitFor(caps, asked = 0, running = false) {
+  // (a fill that may RUN code has its own, longer ceiling: tk-exec.mjs EXEC_TIME_MS, the whole fill, runs included)
+  const ceiling = running ? EXEC_TIME_MS : (TK_CAPS_TIME_MS[caps] || TK_CAPS_TIME_MS.none);
   return asked > 0 ? Math.min(asked, ceiling) : ceiling;
 }
 const DENY_ALL = ['Bash', 'Read', 'Edit', 'Write', 'NotebookEdit', 'Glob', 'Grep', 'WebFetch', 'WebSearch',
@@ -329,8 +349,10 @@ const DENY_ALL = ['Bash', 'Read', 'Edit', 'Write', 'NotebookEdit', 'Glob', 'Grep
 /** The command for a one-shot of `agent`, or null when there is none. `dir` is the fresh working folder, `out` the file codex
  *  writes its last message to (outside that folder). `fetchHosts`: for a notes run, the hosts its owner's line names (above). */
 export function oneshotCommand(agent, { model = '', effort = '', dir = '', out = '', caps = 'none', roots = [], fetchHosts = [], cliVersion = '',
-  reader = null, grant = null } = {}) {
+  reader = null, grant = null, exec = null } = {}) {
   const parts = capsParts(caps);
+  // APPROVED RUN (tk-exec.mjs): `exec` = { py: { bin, real }, node } and only with figures
+  if (exec && !(parts.figures && grant)) return null;
   const figures = parts.figures && !!grant;
   if (parts.figures && !grant) return null;   // (figures asked and no grant: nothing is started)
   if (agent === 'claude' && caps !== 'none') {
@@ -338,11 +360,12 @@ export function oneshotCommand(agent, { model = '', effort = '', dir = '', out =
     // (a notes run on a CLI version whose pre-approved list is not the one above: no host, so no WebFetch)
     const hosts = notes && fetchRulesHold(cliVersion) ? [...new Set((fetchHosts || []).map(h => String(h).toLowerCase()).filter(h => FETCH_HOST_RE.test(h)))] : [];
     const tools = (CAPS_TOOLS[caps] || []).filter(t => !(notes && t === 'WebFetch' && !hosts.length));
-    const allow = tools.filter(t => !(figures && (t === 'Write' || t === 'Edit'))).flatMap(t => (notes && t === 'WebFetch' ? hosts.map(h => `WebFetch(domain:${h})`) : [t]))
-      .concat(figures ? figureRules(grant) : []);
+    if (exec) tools.push('Bash');
+    const allow = tools.filter(t => !(figures && (t === 'Write' || t === 'Edit')) && t !== 'Bash').flatMap(t => (notes && t === 'WebFetch' ? hosts.map(h => `WebFetch(domain:${h})`) : [t]))
+      .concat(figures ? figureRules(grant) : []).concat(exec ? execBashRules(exec).allow : []);
     // (Write and Edit are denied outright unless figures: with figures they are in no deny rule, which would outrank the allow rules, and a
     // use no allow rule covers is refused by dontAsk)
-    const deny = [...DENY_ALWAYS.filter(t => !(figures && (t === 'Write' || t === 'Edit'))), ...['Read', 'Glob', 'Grep', 'WebFetch', 'WebSearch'].filter(t => !tools.includes(t)),
+    const deny = [...DENY_ALWAYS.filter(t => !(figures && (t === 'Write' || t === 'Edit')) && !(exec && t === 'Bash')), ...(exec ? execBashRules(exec).deny : []), ...['Read', 'Glob', 'Grep', 'WebFetch', 'WebSearch'].filter(t => !tools.includes(t)),
       ...(notes && hosts.length ? CLAUDE_PREAPPROVED_FETCH_HOSTS.filter(h => !hosts.includes(h)).map(h => `WebFetch(domain:${h})`) : [])];
     return { cmd: 'claude', stream: true, args: ['-p', '--tools', tools.join(','), '--strict-mcp-config', '--restricted', '--no-session-persistence',
       '--settings', JSON.stringify({ permissions: { defaultMode: 'dontAsk', allow, deny } }),
@@ -359,14 +382,17 @@ export function oneshotCommand(agent, { model = '', effort = '', dir = '', out =
     // (web: the model provider's own search tool, run on its side. notes: Codex reads files only through a shell, which it never
     // gets; it is given the read-only reader instead (`reader`: { node, script }, above), in place of "no tool servers". `--json`: its
     // events on stdout, to record what it searched and read)
-    const web = caps === 'none' ? CODEX_LOCKDOWN : CODEX_LOCKDOWN.map(a => (a === 'web_search="disabled"' ? 'web_search="live"' : a));
+    let web = caps === 'none' ? CODEX_LOCKDOWN : CODEX_LOCKDOWN.map(a => (a === 'web_search="disabled"' ? 'web_search="live"' : a));
+    // APPROVED RUN: the shell tool is given back and the CLI's own sandbox is off (it cannot nest inside the wrapper this run is held in
+    // on macOS; the wrapper, codexJail, starts nothing but a shell, the interpreter and node, and writes only the three folders)
+    if (exec) web = withShellFlags(web);
     const notes = parts.notes && !!reader && roots.length > 0;
     // (the tool servers: each is one `-c mcp_servers.<name>=…` in place of `mcp_servers={}`; the figures writer has its own copy of its script)
     const servers = [...(notes ? [codexReaderConfig({ node: reader.node, script: reader.script, roots })] : []),
       ...(figures && reader && reader.writer ? [codexWriterConfig({ node: reader.node, script: reader.writer, grant })] : [])];
     if (figures && !(reader && reader.writer)) return null;
     const lock = servers.length ? web.flatMap(a => (a === 'mcp_servers={}' ? [servers[0], ...servers.slice(1).flatMap(x => ['-c', x])] : [a])) : web;
-    return { cmd: 'codex', args: ['exec', ...lock, ...(caps === 'none' ? [] : ['--json']), '--cd', dir, '-o', out,
+    return { cmd: 'codex', args: ['exec', ...lock, ...(caps === 'none' ? [] : ['--json']), '--cd', exec ? grant.dirs.find(d => d.kind === 'code').dir : dir, '-o', out,
       ...(model ? [`--model=${String(model)}`] : []), '-c', `model_reasoning_effort="${String(effort || DEFAULT_EFFORT).replace(/[^\w-]/g, '')}"`, '-'],
       lastMessage: out };
   }
@@ -517,7 +543,9 @@ const RUN_MOVES = Object.freeze({ running: Object.freeze(['flooded', 'done']), f
 export async function runOneShot(agent, prompt, { model = '', effort = '', timeoutMs = 0, maxBytes = 64 * 1024, spawn = realSpawn,
   env: fromEnv = process.env, jail = codexJail, claudeJail: jailClaude = claudeJail, caps: askedCaps = 'none', roots: askedRoots = [], fetchHosts = [],
   cliVersion: versionOf = () => claudeVersion(fromEnv), codexBin = null, codexCliVersion = null, codexHelper = null, node = process.execPath,
-  figures: grant = null } = {}) {
+  figures: grant = null, exec: execRun = null } = {}) {
+  // AN APPROVED RUN (tk-exec.mjs): the interpreter and node the caller chose (execModeFor), only with figures
+  if (execRun && !(capsParts(askedCaps).figures && grant)) return { ok: false, error: 'running code was approved without figures to write' };
   // FIGURES (tk-figures.mjs): asked for by the capability set, and given only with the checked grant that names the three folders
   if (capsParts(askedCaps).figures && !(grant && Array.isArray(grant.dirs) && grant.dirs.length === 3 && Array.isArray(grant.trees))) return { ok: false, error: 'figures were asked for without the folders to write in' };
   // A CODEX RUN is held in ONE value (CODEX_RUNS), chosen once here by codexRunFor from what was asked and from the program that will
@@ -540,7 +568,7 @@ export async function runOneShot(agent, prompt, { model = '', effort = '', timeo
   // (what the run really has: a Codex run's from its held value, any other run's as asked)
   const caps = held ? held.caps : asked.caps;
   const roots = held ? held.roots : asked.roots;
-  const limit = timeLimitFor(caps, timeoutMs || 0);
+  const limit = timeLimitFor(caps, timeoutMs || 0, !!execRun);
   if (!ONESHOT_AGENTS.includes(agent)) return { ok: false, error: `${agent} cannot fill gaps here` };
   // a model name is one argument and never a flag (store.mjs MODEL_RE says the same for what is stored)
   if (/^-/.test(String(model))) return { ok: false, error: 'the model name may not begin with -' };
@@ -564,7 +592,7 @@ export async function runOneShot(agent, prompt, { model = '', effort = '', timeo
         if (withFigures) { for (const f of CODEX_WRITER_FILES) fs.copyFileSync(f, path.join(realOr(outDir), path.basename(f))); reader.writer = path.join(realOr(outDir), path.basename(CODEX_WRITER)); }
       } catch { reader = null; }
     }
-    const c = oneshotCommand(agent, { model, effort, dir, out: outDir ? path.join(outDir, 'last.txt') : '', caps, roots, fetchHosts, cliVersion, reader, grant });
+    const c = oneshotCommand(agent, { model, effort, dir, out: outDir ? path.join(outDir, 'last.txt') : '', caps, roots, fetchHosts, cliVersion, reader, grant, exec: execRun });
     const drop = error => { for (const d of [dir, outDir]) if (d) { try { fs.rmSync(d, { recursive: true, force: true }); } catch { /* temp */ } } resolve({ ok: false, error }); };
     if (!c || (c.lastMessage === '' && agent === 'codex')) { drop(`could not start ${agent}`); return; }
     const env = oneshotEnv(agent, fromEnv);
@@ -572,8 +600,9 @@ export async function runOneShot(agent, prompt, { model = '', effort = '', timeo
       // jailed, or not run at all (a notes run without its reader is not run: it would only be a web run that says it read notes)
       if ((withNotes || withFigures) && !reader) { drop(CODEX_UNCONTAINED); return; }
       if (held.run !== 'plain') { if (!outDir) { drop(CODEX_UNCONTAINED); return; } env.TMPDIR = realOr(outDir); }   // (other temporary folders are closed to it)
+      if (execRun) Object.assign(env, execEnv(execRun, realOr(outDir)));
       const j = jail({ env, work: dir, out: outDir, run: held.run, ...(held.bin ? { bin: held.bin } : {}), ...(withNotes || withFigures ? { roots: withNotes ? roots : [], reader: reader.node } : {}),
-        ...(withFigures ? { figures: { trees: grant.trees, dirs: grant.dirs.map(d => d.dir) } } : {}) });
+        ...(withFigures ? { figures: { trees: grant.trees, dirs: grant.dirs.map(d => d.dir) } } : {}), ...(execRun ? { exec: execRun } : {}) });
       if (!j || !j.ok) { drop((j && j.error) || CODEX_UNCONTAINED); return; }
       c.args = [...j.argv.slice(1), ...c.args];
       c.cmd = j.argv[0];
@@ -585,8 +614,9 @@ export async function runOneShot(agent, prompt, { model = '', effort = '', timeo
       if (!outDir) { drop(`could not start ${agent}`); return; }
       env.CLAUDE_CODE_TMPDIR = outDir;
       env.TMPDIR = outDir;   // (the system's temporary folder is shared with every other program: the wrapper keeps the CLI out of it)
+      if (execRun) Object.assign(env, execEnv(execRun, outDir));
       const j = jailClaude({ env, work: dir, tmp: outDir, roots: capsParts(caps).notes ? roots : [],
-        ...(capsParts(caps).figures ? { figures: { trees: grant.trees, dirs: grant.dirs.map(d => d.dir) } } : {}) });
+        ...(capsParts(caps).figures ? { figures: { trees: grant.trees, dirs: grant.dirs.map(d => d.dir) } } : {}), ...(execRun ? { exec: execRun } : {}) });
       if (!j || !j.ok) { drop((j && j.error) || CLAUDE_UNCONTAINED); return; }
       c.args = [...j.argv.slice(1), ...c.args];
       c.cmd = j.argv[0];
@@ -595,6 +625,8 @@ export async function runOneShot(agent, prompt, { model = '', effort = '', timeo
     const events = c.stream ? claudeStream({ maxText: maxBytes }) : (agent === 'codex' && caps !== 'none') ? codexStream() : null;
     const lines = events ? lineSplitter(l => events.push(l)) : null;
     let child;
+    // (an approved run: the whole checkout as it is now, compared when the run ends: tk-exec.mjs gitStrays)
+    const dirtyBefore = execRun ? dirtyMap(grant.base) : null;
     let out = Buffer.alloc(0);
     let total = 0;
     // THE RUN, in one of RUN_STATES, one field, moved only by runTo: running; flooded (its events passed totalBytes: stopped, its close
@@ -612,11 +644,17 @@ export async function runOneShot(agent, prompt, { model = '', effort = '', timeo
       runTo('done');
       clearTimeout(timer);
       cleanup();
+      // AN APPROVED RUN is judged by what it changed in the checkout, whatever it answered: a change outside the three folders fails the fill
+      // and is reported (never kept as if it were fine, never reverted here: it may be the owner's own edit meanwhile)
+      if (execRun) {
+        const strays = gitStrays(dirtyBefore, dirtyMap(grant.base), grant);
+        if (strays.length) { resolve({ ok: false, error: `the run changed files outside the figure folders (${strays.slice(0, 8).join(', ')}${strays.length > 8 ? ', …' : ''}); they were left as they are, for you to look at`, strays }); return; }
+      }
       resolve(r);
     };
     // the wait abandoned is the run stopped: nothing keeps running (or billing)
     const timer = setTimeout(() => { stop(); done({ ok: false, error: caps === 'none' ? 'the agent took too long' : `the agent took too long (the limit is ${limit >= 1000 ? `${Math.round(limit / 1000)} s` : `${limit} ms`})` }); }, limit);
-    try { child = spawn(c.cmd, c.args, { cwd: dir, env, stdio: ['pipe', 'pipe', 'ignore'], detached: true }); }
+    try { child = spawn(c.cmd, c.args, { cwd: execRun ? grant.dirs.find(d => d.kind === 'code').dir : dir, env, stdio: ['pipe', 'pipe', 'ignore'], detached: true }); }
     catch (e) { done({ ok: false, error: `could not start ${agent}` }); return; }
     child.on('error', () => done({ ok: false, error: `could not start ${agent}` }));
     child.stdout.on('data', d => {
@@ -702,8 +740,29 @@ const SAFE_PROFILE_PATH = /^\/[A-Za-z0-9 ._@+,()'&~/-]+$/;
 const q = p => { if (!SAFE_PROFILE_PATH.test(p) || /["\\]/.test(p)) throw new Error('a path a sandbox rule cannot hold'); return `"${p}"`; };
 const ancestorsOf = p => { const out = []; for (let d = path.dirname(p); d !== path.dirname(d); d = path.dirname(d)) out.push(d); return out; };
 const reEsc = p => p.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+/** What an approved run's programs are told: where the plotting library may keep its cache, and not to write bytecode. */
+export function execEnv(exec, tmp) {
+  return { MPLCONFIGDIR: path.join(tmp, 'mpl'), PYTHONDONTWRITEBYTECODE: '1', PYTHONNOUSERSITE: '1' };
+}
+/** The wrapper rules an APPROVED RUN adds (tk-exec.mjs): → { start, reads }. `start`: the only programs it may start besides the CLI: a shell
+ *  (the CLIs' command tools run through one; with nothing else startable, it can use only its own built-in commands), the plots interpreter
+ *  and its install, and node. `reads`: to come AFTER the private-places deny (the plots environment sits in one): the environment's own
+ *  folder, and what the interpreter and node need that is under a home folder. Nothing is written more than the run already may. */
+export function execJailRules(exec) {
+  const py = realNative(exec.py.real);
+  const install = path.dirname(path.dirname(py));
+  const node = exec.node ? realNative(exec.node) : '';
+  const progs = ['/bin/zsh', '/bin/bash', '/bin/sh', py, ...(node ? [node] : [])];
+  const readRoots = [...new Set([exec.py.prefix ? realNative(exec.py.prefix) : '', install, ...(node ? [path.dirname(path.dirname(node))] : [])].filter(Boolean))];
+  const meta = [...new Set(readRoots.flatMap(r => ancestorsOf(r)))];
+  return {
+    start: `(allow process-exec ${progs.map(x => `(literal ${q(x)})`).join(' ')} (subpath ${q(install)}))`,
+    reads: [`(allow file-read* ${readRoots.map(r => `(subpath ${q(r)})`).join(' ')})`, `(allow file-read-metadata ${meta.map(a => `(literal ${q(a)})`).join(' ')})`],
+  };
+}
 /** → { ok: true, argv } (sandbox-exec -p <profile> <claude>) or { ok: false, error }. `install`: the CLI's own folder (tests: a stub's). */
-export function claudeJail({ env = process.env, work, tmp = '', roots: notesRoots = [], figures = null, platform = process.platform, sandboxExec = SANDBOX_EXEC, bin = '', install = '' } = {}) {
+export function claudeJail({ env = process.env, work, tmp = '', roots: notesRoots = [], figures = null, exec = null, platform = process.platform, sandboxExec = SANDBOX_EXEC, bin = '', install = '' } = {}) {
+  if (exec && !figures) return { ok: false, error: CLAUDE_UNCONTAINED };
   if (platform !== 'darwin' || !fs.existsSync(sandboxExec)) return { ok: false, error: CLAUDE_UNCONTAINED };
   const home = env.HOME ? realNative(env.HOME) : '';
   if (!home || !path.isAbsolute(home)) return { ok: false, error: CLAUDE_UNCONTAINED };
@@ -729,9 +788,11 @@ export function claudeJail({ env = process.env, work, tmp = '', roots: notesRoot
       `(allow file-write* (subpath ${q(realNative(work))})${tmp ? ` (subpath ${q(realNative(tmp))})` : ''}${writable} (subpath ${q(cliHome)}) (subpath ${q(path.join(home, '.local', 'state', 'claude'))}) (regex #"^${reEsc(home)}/\\.claude\\.json(\\.tmp\\.[0-9]+\\.[0-9a-f]+|\\.tmp\\.[0-9a-f]{8}|\\.lock)?$") (literal "/dev/null") (literal "/dev/tty") (literal "/dev/dtracehelper"))`,
       '(deny process-exec)',
       `(allow process-exec (subpath ${q(realNative(dir))}) ${CLAUDE_SIGN_IN_PROGRAMS.map(p => `(literal ${q(p)})`).join(' ')})`,
+      ...(exec ? [execJailRules(exec).start] : []),
       '; LAST, so nothing above outranks them: the private places, whatever a root or a link says',
       `(deny file-read* file-write* ${priv})`,
       ...(CLAUDE_CONFIG_KEEP.length ? [`(allow file-read* file-write* ${CLAUDE_CONFIG_KEEP.map(k => `(subpath ${q(path.join(home, '.config', k))})`).join(' ')})`] : []),
+      ...(exec ? ['; an approved run: the plots environment is readable (after the deny above, which it sits under)', ...execJailRules(exec).reads] : []),
     ].join('\n');
   } catch (e) { return { ok: false, error: CLAUDE_UNCONTAINED }; }
   return { ok: true, argv: [sandboxExec, '-p', profile, cli] };

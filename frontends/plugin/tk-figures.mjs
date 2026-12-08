@@ -9,9 +9,9 @@
 //   assets/imgs/<name>/    pictures
 // The caller names those three folders (absolute paths in ITS checkout, the same <name> under each of the three trees). The agent may
 // create and edit files in exactly those three folders, flat (no sub-folders), each kind of folder with its own extensions, and may
-// READ the three trees (public site files: how the other figures here are made). It has no shell: it runs nothing, so a script it
-// writes is source, not executed (see SPEC: an agent's program cannot be confined from the network and the home folder inside the
-// one OS wrapper a run is held in, and a wrapper cannot nest in another on macOS).
+// READ the three trees (public site files: how the other figures here are made). Unless tk-exec.mjs approves a run it has no shell: it
+// runs nothing, so a script it writes is source, not executed (an agent's program cannot be confined from the network and the home folder
+// inside the one OS wrapper a run is held in, and a wrapper cannot nest in another on macOS: hence the owner's approval, tk-exec.mjs).
 //
 // WHAT IS ENFORCED HERE, IN CODE, and not by the prompt: the extensions, the size of a file, the number of files, flat names, a path
 // that resolves inside its folder (no `..`, no link out), and the content of what is a page or a picture (html and svg: no remote
@@ -25,11 +25,43 @@ import crypto from 'node:crypto';
 export const FIGURE_KINDS = Object.freeze(['code', 'plots', 'imgs']);
 export const FIGURE_TREES = Object.freeze({ code: '_code', plots: 'assets/plots', imgs: 'assets/imgs' });
 export const FIGURE_EXTS = Object.freeze({
-  code: Object.freeze(['.py', '.js', '.json', '.csv']),
+  code: Object.freeze(['.py', '.js', '.json', '.csv', '.ipynb']),
   plots: Object.freeze(['.html', '.json', '.csv']),
-  imgs: Object.freeze(['.svg']),   // (an agent writes text: a bitmap is not something it can make)
+  imgs: Object.freeze(['.svg', '.png', '.jpg', '.webp']),
 });
-export const FIGURE_LIMITS = Object.freeze({ fileBytes: 256 * 1024, files: 8, nameChars: 80 });
+// What only a RUN can make (tk-exec.mjs approved-run): a bitmap and a notebook are not text an agent types. A run without code
+// execution is granted the text extensions only (checkGrant), so its write rules never name these; the checks after a run accept them
+// in every run, for what is kept is judged by what it is (magic bytes of a picture, valid JSON of a notebook), not by who made it.
+export const FIGURE_RUN_EXTS = Object.freeze(['.png', '.jpg', '.webp', '.ipynb']);
+export const FIGURE_LIMITS = Object.freeze({ fileBytes: 256 * 1024, files: 8, nameChars: 80,
+  imageBytes: 2 * 1024 * 1024,        // a bitmap
+  notebookBytes: 1024 * 1024,         // a notebook (its outputs included)
+  bundledPageBytes: 6 * 1024 * 1024,  // a page that carries a TRUSTED plotly bundle (TRUSTED_BUNDLES), the bundle (about 4.8 MB) included
+});
+// THE ONE SCRIPT A PAGE MAY CARRY THAT THE CONTENT RULES WOULD REFUSE: plotly.js, inlined by `write_html(include_plotlyjs=True)` the way
+// the site's own published plots are (no remote address: the page loads nothing). Its code legitimately names fetch, XMLHttpRequest,
+// location and storage, so it is recognised by its exact text, never by its header: sha256 of the whole <script> body, one per version
+// the site has published or the plots environment ships. Everything else in the page is judged by the ordinary rules; a bundle whose
+// text is not on this list is judged as any script is (and refused). To trust a new version: add its hash here AND in the blog's
+// _plugins/blygger_figures.rb (the two checks are independent), after reading the release.
+export const TRUSTED_BUNDLES = Object.freeze([
+  Object.freeze({ version: '2.9.0', sha256: '2afd3719c190925c3bf6101af591bfde906e05461f524f669338e1a8998a0a6f' }),
+  Object.freeze({ version: '3.0.1', sha256: 'a32e817bb121e9e89016ce4cee85ee3f1c66f6a6c95c4b53a5f488f77756d7a4' }),
+  Object.freeze({ version: '4.1.1', sha256: '3b6e15d45dbb7fca5bd2094291e961ddc5472cd887009e6009a56dab668d721f' }),
+]);
+const BUNDLE_RE = /(<script[^>]*>)(\/\*\*\s*\n\*\s*plotly\.js v[0-9.]+[\s\S]*?)(<\/script>)/g;
+/** → { rest, bundles } : the page without its trusted plotly bundle bodies (each replaced by nothing), and the versions found. */
+export function splitBundles(text) {
+  const bundles = [];
+  const rest = String(text).replace(BUNDLE_RE, (all, open, body, close) => {
+    const h = crypto.createHash('sha256').update(body).digest('hex');
+    const t = TRUSTED_BUNDLES.find(b => b.sha256 === h);
+    if (!t) return all;
+    bundles.push(t.version);
+    return `${open}${close}`;
+  });
+  return { rest, bundles };
+}
 export const FIGURE_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 const FILE_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 const SAFE_PATH = /^\/[A-Za-z0-9 ._@+,()'&~/-]+$/;
@@ -40,7 +72,7 @@ const real = p => { try { return fs.realpathSync.native(p); } catch { return '';
  * grant = { name, base, dirs: [{ kind, dir (real path), exts }], trees: [real path of each of the three trees] }. The folders are made
  * when absent; each must then really be where its tree says (a tree that is a link elsewhere is refused).
  */
-export function checkGrant(raw) {
+export function checkGrant(raw, { run = false } = {}) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return { ok: false, error: 'figures must be { name, dirs }' };
   const { name, dirs } = raw;
   if (typeof name !== 'string' || !FIGURE_NAME_RE.test(name)) return { ok: false, error: 'figures.name is not a folder name' };
@@ -65,7 +97,7 @@ export function checkGrant(raw) {
     try { fs.mkdirSync(o.want, { recursive: true }); } catch { return { ok: false, error: `figures: could not make ${o.kind} folder` }; }
     const r = real(o.want);
     if (r !== path.join(realBase, FIGURE_TREES[o.kind], name)) return { ok: false, error: `figures: the ${o.kind} folder is not where the checkout keeps it (a link?)` };
-    made.push({ kind: o.kind, dir: r, exts: FIGURE_EXTS[o.kind] });
+    made.push({ kind: o.kind, dir: r, exts: FIGURE_EXTS[o.kind].filter(e => run || !FIGURE_RUN_EXTS.includes(e)) });
   }
   return { ok: true, grant: { name, base: realBase, dirs: made, trees: FIGURE_KINDS.map(k => path.join(realBase, FIGURE_TREES[k])) } };
 }
@@ -92,8 +124,16 @@ const SVG_BAD = [
   [/javascript\s*:/i, 'a javascript: address'],
 ];
 /** → '' when `text` may be kept as a file of `ext`, else one plain phrase saying why not. */
-export function contentProblem(ext, text) {
-  const t = String(text);
+const MAGIC = { '.png': b => b.length > 8 && b.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])),
+  '.jpg': b => b.length > 4 && b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff,
+  '.webp': b => b.length > 12 && b.subarray(0, 4).toString('latin1') === 'RIFF' && b.subarray(8, 12).toString('latin1') === 'WEBP' };
+export function contentProblem(ext, input) {
+  // a picture: judged by its first bytes (a bitmap is not text); anything else: as text
+  if (MAGIC[ext]) return MAGIC[ext](Buffer.isBuffer(input) ? input : Buffer.from(String(input), 'latin1')) ? '' : `not really ${ext.slice(1)} data`;
+  const text = String(input);
+  if (ext === '.ipynb') { try { const j = JSON.parse(text); return j && typeof j === 'object' && Array.isArray(j.cells) ? '' : 'not a notebook'; } catch { return 'not a notebook'; } }
+  // a page with a trusted plotly bundle: the bundle is set aside (above), the rest is judged by the ordinary rules
+  const t = ext === '.html' ? splitBundles(text).rest : text;
   if (t.includes('\0')) return 'a binary file';
   if (ext === '.html' || ext === '.svg') {
     for (const [re, why] of ext === '.svg' ? SVG_BAD : PAGE_BAD) if (re.test(t)) return why;
@@ -105,6 +145,15 @@ export function contentProblem(ext, text) {
   return '';
 }
 
+/** How large `file` (of `kind`, with this content) may be: its bytes, by what it is. */
+export function sizeLimitFor(ext, buf) {
+  if (FIGURE_RUN_EXTS.includes(ext) && ext !== '.ipynb') return FIGURE_LIMITS.imageBytes;
+  if (ext === '.ipynb') return FIGURE_LIMITS.notebookBytes;
+  if (ext === '.html' && buf.length > FIGURE_LIMITS.fileBytes) {
+    if (splitBundles(buf.toString('utf8')).bundles.length) return FIGURE_LIMITS.bundledPageBytes;
+  }
+  return FIGURE_LIMITS.fileBytes;
+}
 /** `file` (a name) in a folder of `kind`: '' when fine, else why not. `bytes`: its size. */
 export function nameProblem(kind, file) {
   if (!FILE_RE.test(file) || file.length > FIGURE_LIMITS.nameChars) return 'its name is not a plain file name';
@@ -156,9 +205,9 @@ export function scanFigures(grant, before) {
     let why = '';
     if (now.odd) why = 'not a plain file';
     else if (nameProblem(now.kind, file)) why = nameProblem(now.kind, file);
-    else if (now.buf.length > FIGURE_LIMITS.fileBytes) why = `larger than ${FIGURE_LIMITS.fileBytes} bytes`;
+    else if (now.buf.length > sizeLimitFor(path.extname(file).toLowerCase(), now.buf)) why = `larger than ${sizeLimitFor(path.extname(file).toLowerCase(), now.buf)} bytes`;
     else if (kept.length >= FIGURE_LIMITS.files) why = `more than ${FIGURE_LIMITS.files} files`;
-    else why = contentProblem(path.extname(file).toLowerCase(), now.buf.toString('utf8'));
+    else why = contentProblem(path.extname(file).toLowerCase(), now.buf);
     if (why) { undo(rel, why); continue; }
     kept.push({ path: rel, change: old ? 'changed' : 'created', bytes: now.buf.length });
   }

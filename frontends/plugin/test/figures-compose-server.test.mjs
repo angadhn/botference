@@ -92,6 +92,37 @@ await test('THE NOTE lists the figure files (blyg_figures) and the passage keeps
   assert.ok(!note.includes('evil.example'));
 });
 
+await test('A HUB GAP MAY RUN CODE only when the companion names a plots interpreter (plots_python in config.json): Bash for it alone, the guidance names it, the checkout is compared', async () => {
+  const cfgFile = path.join(root, '.botference', 'plugin', 'config.json');
+  const cfg = JSON.parse(fs.readFileSync(cfgFile, 'utf8'));
+  const log = () => fs.readFileSync(path.join(root, 'oneshot.jsonl'), 'utf8').trim().split('\n').map(l => JSON.parse(l)).pop();
+  // not set: the earlier tests ran with no Bash (above); set it
+  const pyDir = fs.realpathSync(fs.mkdtempSync(path.join(path.dirname(root), 'bf-hubpy-')));
+  fs.mkdirSync(path.join(pyDir, 'bin')); fs.copyFileSync('/bin/sh', path.join(pyDir, 'bin', 'python'));
+  const py = path.join(pyDir, 'bin', 'python');
+  fs.writeFileSync(cfgFile, JSON.stringify({ ...cfg, plots_python: py }));
+  fs.writeFileSync(path.join(root, 'oneshot.jsonl.answer'), 'Done.');
+  fs.writeFileSync(path.join(root, 'oneshot.jsonl.write'), '[]');
+  const r = await send('reply', { rid: 'rid-fig-run-0001', compose: true, comment: 'Mine.\n/tk-claude plot a wave', intent: 'draft' });
+  assert.equal(r.status, 200, JSON.stringify(r.json));
+  await waitFor(async () => { const x = await status('rid-fig-run-0001', true); return x.fill === 'ready' ? x : null; }, 'the passage filled', 30000);
+  const l = log();
+  const settings = JSON.parse(l.argv[l.argv.indexOf('--settings') + 1]).permissions;
+  assert.ok(l.argv[l.argv.indexOf('--tools') + 1].split(',').includes('Bash'));
+  assert.ok(settings.allow.includes(`Bash(${py} *)`) && settings.deny.includes('Bash(git *)') && settings.deny.includes('Bash(gh *)') && !settings.deny.includes('Bash'));
+  assert.ok(l.input.includes('YOU MAY RUN CODE') && l.input.includes(py) && l.input.includes('THEN RUN YOUR SCRIPT'));
+  assert.match(l.cwd, /\/_code\/[a-z0-9-]+$/, 'started in the essay\'s code folder');
+  assert.equal((await send('cancel', { rid: 'rid-fig-run-0001' })).json.state, 'cancelled');
+  // set back to nothing: a later gap has no Bash and no guidance of running
+  fs.writeFileSync(cfgFile, JSON.stringify(cfg));
+  const r2 = await send('reply', { rid: 'rid-fig-run-0002', compose: true, comment: 'Mine.\n/tk-claude plot a wave', intent: 'draft' });
+  assert.equal(r2.status, 200, JSON.stringify(r2.json));
+  await waitFor(async () => { const x = await status('rid-fig-run-0002', true); return x.fill === 'ready' ? x : null; }, 'the passage filled', 30000);
+  const l2 = log();
+  assert.ok(!l2.argv[l2.argv.indexOf('--tools') + 1].split(',').includes('Bash') && !l2.input.includes('YOU MAY RUN CODE'));
+  await send('cancel', { rid: 'rid-fig-run-0002' });
+});
+
 cleanup();
 rig.done();
 console.log(`\n${passed()} passed, ${failures().length} failed`);

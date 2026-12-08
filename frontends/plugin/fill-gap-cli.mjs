@@ -14,7 +14,9 @@ import { askWithMedia } from './tk-media.mjs';
 // with the model and effort the owner set for that agent in the companion's settings (config.json of the folder it is run in;
 // read only, never written). It reads nothing else: not the blog, not the draft's files, EXCEPT when the request carries `figures`
 // ({ name, dirs: { code, plots, imgs } }: the essay's three folders in the caller's checkout, tk-figures.mjs): then the agent may
-// make or change a plot there (and only there, flat files within tk-figures.mjs's limits), read the blog's three trees, and run nothing;
+// make or change a plot there (and only there, flat files within tk-figures.mjs's limits), read the blog's three trees, and run nothing,
+// unless a plots interpreter is set (config.json plots_python, or BOTFERENCE_PLOTS_PYTHON): then tk-exec.mjs's `approved-run` lets it run that
+// interpreter and node, and the answer carries `exec: 'approved-run'`;
 // what it wrote is checked after the run and the answer lists `figures` (kept) and `figures_removed`. The draft is quoted data
 // (tkgaps.draftPrompt) and the answer is untrusted plain text, cut at GAP_LIMITS.outputChars; whoever writes it anywhere
 // escapes it. PLUGIN_ONESHOT_CMD (a JSON argv) replaces the agent's CLI in tests, as it does for the companion.
@@ -27,6 +29,7 @@ import { draftPrompt, DRAFT_TASKS, GAP_LIMITS } from './tkgaps.mjs';
 import { CONFIG_PATH, MODEL_RE, EFFORT_RE } from './store.mjs';
 import { readJsonState } from './fsjson.mjs';
 import { checkGrant, snapshotFigures, scanFigures } from './tk-figures.mjs';
+import { execFor, grantForRun } from './tk-exec.mjs';
 import { capsParts } from './tk-read.mjs';
 
 const INPUT_MAX = 512 * 1024;
@@ -71,20 +74,23 @@ export function checkRequest(raw) {
 const firstWords = (t, n) => { const w = t.split(/\s+/); return w.length <= n ? t : w.slice(0, n).join(' ') + '…'; };
 
 /** One answer. → { text, model?, at } | { error } */
-export async function fillGap(req, { env = process.env, config = CONFIG_PATH, now = Date.now } = {}) {
+export async function fillGap(req0, { env = process.env, config = CONFIG_PATH, now = Date.now } = {}) {
+  let req = req0;
   const { model, effort } = agentSetting(req.agent, config);
   // what the agent may use: the same capability set as a /tk passage written on this machine (channel api), from the same settings
   const got = readJsonState(config);
   const read = validateTkRead(got.state === 'ok' ? got.value : {});
+  // MAY IT RUN CODE (tk-exec.mjs): the plots interpreter named in the companion's config.json (plots_python) or the environment BOTFERENCE_PLOTS_PYTHON
+  if (req.figures) { const ex = execFor({ channel: 'api', agent: req.agent, env, config: got.state === 'ok' ? got.value : {} }); if (ex.mode === 'approved-run') req = { ...req, figures: { ...grantForRun(req.figures), exec: ex.run } }; }
   const caps = tkCapsFor({ read, agent: req.agent, channel: 'api', figures: !!req.figures });
   const roots = capsParts(caps).notes ? read.roots : [];
   // (a notes run fetches only from the hosts the owner's instruction names)
   const fetchHosts = capsParts(caps).notes ? ownerHosts(req.instruction) : [];
-  const prompt = draftPrompt({ task: req.task, instruction: req.instruction, context: req.context, words: req.words, inline: req.inline, caps, roots, agent: req.agent, figures: req.figures ? { name: req.figures.name } : null });
+  const prompt = draftPrompt({ task: req.task, instruction: req.instruction, context: req.context, words: req.words, inline: req.inline, caps, roots, agent: req.agent, figures: req.figures ? { name: req.figures.name, ...(req.figures.exec ? { exec: req.figures.exec } : {}) } : null });
   const before = req.figures ? snapshotFigures(req.figures) : null;
   const r = await askWithMedia(prompt, { model, effort, env, caps, roots, fetchHosts }, {
     instruction: req.instruction, context: req.context,
-    ask: (p, opts) => runOneShot(req.agent, p, { ...opts, ...override(env), ...(req.figures ? { figures: req.figures } : {}) }),
+    ask: (p, opts) => runOneShot(req.agent, p, { ...opts, ...override(env), ...(req.figures ? { figures: req.figures, ...(req.figures.exec ? { exec: req.figures.exec } : {}) } : {}) }),
   });
   // AFTER THE RUN, whatever it said: what the agent wrote is checked against the limits (tk-figures.mjs) and what is outside them is
   // taken back; the answer says which files stand (the caller checks again on its own side)
@@ -94,8 +100,10 @@ export async function fillGap(req, { env = process.env, config = CONFIG_PATH, no
   // every wikilink in the answer is its visible text, as for a /tk passage that ran without one
   text = checkLinks(text, { linking: 'none' }).text.trim();
   if (req.task === 'note') text = firstWords(text, NOTE_WORDS);
-  if (!text) return { error: (r && r.error) || 'the agent wrote nothing', ...(wrote && wrote.removed.length ? { figures_removed: wrote.removed } : {}) };
-  return { text, ...(model ? { model } : {}), at: new Date(now()).toISOString().replace(/\.\d{3}Z$/, 'Z'),
+  // (said when the fill was allowed to run code, so the caller checks its own checkout for what a run may have touched: blyg-fill does)
+  const ran = req.figures && req.figures.exec ? { exec: 'approved-run' } : {};
+  if (!text) return { error: (r && r.error) || 'the agent wrote nothing', ...ran, ...(wrote && wrote.removed.length ? { figures_removed: wrote.removed } : {}) };
+  return { text, ...ran, ...(model ? { model } : {}), at: new Date(now()).toISOString().replace(/\.\d{3}Z$/, 'Z'),
     ...(wrote ? { figures: wrote.kept, figures_removed: wrote.removed } : {}) };
 }
 
