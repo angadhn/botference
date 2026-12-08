@@ -3434,6 +3434,8 @@ const hubLibrary = createLibrary({ store, blocksOf: hubBlocksOf });
 const hubLink = createHubLink({
   posts: hubPosts,
   library: hubLibrary,
+  // a plot an agent made, for the Hub's preview: read by the same function as GET /figure (tk-figure-serve.mjs)
+  figures: rel => { const home = validateHome(store.readConfig().blyg_home); return readFigure(home.ok && home.settings && home.settings.top, rel); },
   bindLibrary: ({ key, section, quote, start }) => {
     const b = hubLibrary.bind(key, { section, quote, start });
     return b.ok ? { verdict: 'verified', url: b.url, library: key, anchor: b.anchor, text: b.text }

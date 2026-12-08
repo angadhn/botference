@@ -15262,6 +15262,7 @@ Routes (read only; each answer is bounded by `LIBRARY_LIMITS`; they have a reque
   placed in it by TEXT (anchor.js `locate`: quote, prefix, suffix, ordinal) with their messages, a thread whose passage is not found
   listed as `anchored: false` for its section. A section's text is cut at a line at 90 KB.
 - `library-figure {key, file | page}`: one raster picture (png, jpg, gif, webp, by its bytes, at most 2 MiB), base64; never SVG.
+- `figure {path}`: one interactive plot page of the site, `assets/plots/<essay>/<file>.html` exactly, for the Hub's preview of a passage that holds a plot. Read only. It is read by the same function as the owner-only `GET /figure` (`tk-figure-serve.mjs`: no link on the way, the tk-figures size and content rules, a trusted plotly bundle allowed up to 6 MB) and answered `{ok, bytes, gz}`, the page gzipped in base64 (at most 2.6 MB of gzip: a 4.7 MB plotly page is 1.4 MB). Refusals are statuses with a sentence: 400 not a plot path, 404 none, 413 too large (even gzipped), 422 content refused. Counted with the Library's allowance (150 a minute), needs no readable reply records.
 - `library-place {key, section, offset}`: where the owner is; kept in `library-places.json` (0600) beside the records.
 - `reply` with `library`, `section`, `start`, `quote`, `comment`, `intent: "draft"`: files a thread in the document's record with
   the anchor fields the extension would cut for the same selection (`quote`, `prefix`, `suffix`; `page` for a PDF; `section`,

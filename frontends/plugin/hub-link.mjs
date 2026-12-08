@@ -31,6 +31,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import zlib from 'node:zlib';
 import { writeJson, readJsonState, warnUnreadable } from './fsjson.mjs';
 import { createRequire } from 'node:module';
 import { encodedBytes, checkFields, rewriteNote, EDIT_SAY, STALE_SAY, UNCHANGED_SAY, POST_LIMITS } from './hub-posts.mjs';
@@ -39,6 +40,7 @@ import { RUNNING_MODES } from './blyg-run.mjs';
 import { isPublishableMsg, PROMPT_MODES } from './blyg-note.mjs';
 import { audioTypeOf, sniffAudio, SPEECH_LIMITS } from './hub-speech.mjs';
 import { IMAGE_LIMITS, IMAGE_TYPE, startsLikeJpeg } from './hub-image.mjs';
+import { FIGURE_SERVE_PATH_RE } from './tk-figure-serve.mjs';
 import { pagesOf, bodyText } from './clippings.mjs';
 import { CLIP_FAILURES } from './clip.mjs';
 const CLIPPING_ID_RE = /^[0-9a-f]{16}$/;
@@ -71,6 +73,8 @@ export const HUB_LINK_LIMITS = Object.freeze({
   publishesPerDay: 10,
   statusRids: 20,
   libraryPerMinute: 150,
+  // a plot page sent to the Hub, gzipped (a base64 answer of 3.5 MB stays far under the 6 MB a synchronous function may answer); the page itself is at most the tk-figures limit (6 MB)
+  figureGzBytes: 2_600_000,
   // (the ONE length limit is bodyBytes, the encoded body: no separate character counts, so no script passes one and fails the other)
   withdrawnMax: 500,
   // a reply's text read back (`status {text:true}`): for at most this many rids at once, and the agent passages of one reply cut at
@@ -177,10 +181,14 @@ export const HUB_LINK_ROUTES = Object.freeze({
   'library-section': Object.freeze({ path: '/hub-link/library-section', does: 'one section\'s text (a PDF page, a book chapter) with the threads placed in it' }),
   'library-figure': Object.freeze({ path: '/hub-link/library-figure', does: 'one raster picture of a book (a figure) or of a PDF page, whole or refused, in base64' }),
   'library-place': Object.freeze({ path: '/hub-link/library-place', does: 'keeps where the owner is in a book or paper (section and offset)' }),
+  // a plot an agent made, shown live in the Hub's preview (tk-figure-serve.mjs): one page of the site's plots tree, read only
+  figure: Object.freeze({ path: '/hub-link/figure', does: 'one interactive plot page of the site (assets/plots/<essay>/<file>.html), after the tk-figures content rules, gzipped, in base64; or refused' }),
   image: Object.freeze({ path: '/hub-link/image', does: 'saves a picture into the site\'s image folder (metadata taken out) and answers its address for the markdown', body: 'image' }),
 });
 /** The routes of the Library's reader: read only (a place is the one write, to its own file). */
 export const LIBRARY_ROUTE_NAMES = Object.freeze(['library', 'library-doc', 'library-section', 'library-figure', 'library-place']);
+/** The routes that only read, and are asked once per drawn picture or plot: they share the Library's per-minute allowance and need no readable reply records. */
+export const READ_ROUTE_NAMES = Object.freeze([...LIBRARY_ROUTE_NAMES, 'figure']);
 const ROUTE_BY_PATH = new Map(Object.entries(HUB_LINK_ROUTES).map(([name, r]) => [r.path, name]));
 
 /** A reply's state as the Hub is told it, DERIVED by linkStateOf from the record, the page and the queue (never stored):
@@ -886,6 +894,15 @@ export function createHubLink(deps) {
       const r = deps.library.figure(data.key, data.file !== undefined ? { file: data.file } : { page: data.page });
       return r.code ? { status: r.code === 'too-large' ? 413 : 404, body: { ok: false, error: r.code } } : { status: 200, body: { ok: true, type: r.type, bytes: r.bytes, b64: r.b64 } };
     },
+    async figure(data) {
+      if (typeof deps.figures !== 'function') return { status: 404, body: { ok: false, error: 'not found' } };
+      if (typeof data.path !== 'string' || !FIGURE_SERVE_PATH_RE.test(data.path)) return { status: 400, body: { ok: false, error: 'path must be a plot of this site: assets/plots/<essay>/<file>.html' } };
+      const r = deps.figures(data.path);
+      if (!r.ok) return { status: r.status === 413 ? 413 : r.status === 422 ? 422 : r.status === 400 ? 400 : 404, body: { ok: false, error: r.error } };
+      const gz = zlib.gzipSync(r.html, { level: 9 });
+      if (gz.length > HUB_LINK_LIMITS.figureGzBytes) return { status: 413, body: { ok: false, error: 'the plot, even compressed, is too large to send to the Hub' } };
+      return { status: 200, body: { ok: true, bytes: r.html.length, gz: gz.toString('base64') } };
+    },
     async 'library-place'(data) {
       if (!deps.library) return { status: 404, body: { ok: false, error: 'not found' } };
       if (!(typeof data.key === 'string' && /^[0-9a-f]{40}$/.test(data.key))) return { status: 400, body: { ok: false, error: 'key required' } };
@@ -1134,7 +1151,7 @@ export function createHubLink(deps) {
     if (got.body.length !== declared || bodyHashOf(got.body) !== named) { say('refused body-not-as-signed'); return answer(res, 401, { ok: false, error: 'refused' }); }
     // (speech or images off: said only to a caller that signed)
     if (!spec.on()) return answer(res, 404, { ok: false, error: 'not found' });
-    if (!(LIBRARY_ROUTE_NAMES.includes(name) ? libraryWindow : perMinute).take()) { say('limited requests-per-minute'); return answer(res, 429, { ok: false, error: 'limit', limit: 'requests-per-minute' }); }
+    if (!(READ_ROUTE_NAMES.includes(name) ? libraryWindow : perMinute).take()) { say('limited requests-per-minute'); return answer(res, 429, { ok: false, error: 'limit', limit: 'requests-per-minute' }); }
     if (spec.sniff(got.body) !== container) { say(`refused ${spec.kind}-bytes`); return answer(res, 415, { ok: false, error: spec.notSay, say: HUB_LINK_SAY[spec.notSay] }); }
     try {
       const r = await routes[name](got.body, key, container);
@@ -1170,7 +1187,7 @@ export function createHubLink(deps) {
     if (!data || typeof data !== 'object' || Array.isArray(data)) return answer(res, 400, { ok: false, error: 'not a JSON object' });
     // (status too: with the records unreadable nothing true can be said about any rid, and `unknown` would be read as "not published";
     // speech touches no record)
-    if (!['ping', 'transcript', 'earlier', 'clippings', 'clipping', 'clip', 'clip-job', 'clip-remove', 'posts', 'post', ...LIBRARY_ROUTE_NAMES].includes(name) && store.state !== 'ok') { say('refused records-unreadable'); return answer(res, 503, { ok: false, error: 'the hub link records on the computer are unreadable' }); }
+    if (!['ping', 'transcript', 'earlier', 'clippings', 'clipping', 'clip', 'clip-job', 'clip-remove', 'posts', 'post', ...READ_ROUTE_NAMES].includes(name) && store.state !== 'ok') { say('refused records-unreadable'); return answer(res, 503, { ok: false, error: 'the hub link records on the computer are unreadable' }); }
     const rid = ridOk(data.rid) ? data.rid : '';
     try {
       // one request per rid at a time: a copy arriving while the first works waits for it, then answers from the record
