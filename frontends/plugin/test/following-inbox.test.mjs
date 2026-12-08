@@ -459,3 +459,39 @@ test('a mention in the live inbox shape is read: source page, own post page, tim
   assert.equal(b.class, 'notice', 'the inbox mode outranks the relation word');
   assert.deepEqual(Object.keys(INBOX_MODE_CLASSES).sort(), ['verified-notice', 'verified-response']);
 });
+
+test('Mentions merges the inbox with the feed: one entry per response (same source page), the inbox one wins; a feed-only response is added; read in one place is read', async () => {
+  const ME = 'https://me.example.test/';
+  const r = rig({ settings: { my_origins: [ME] } });
+  const site = r.web.add(ADA, { title: "Ada's Notes" });
+  const [dup, solo] = [idOf(1), idOf(2)];
+  // m1's source is the page of `dup`: the same response, from the inbox and the feed
+  site.put(makeDoc({ id: dup, origin: ADA, kind: 'thread', title: 'Ada replies', stub_of: { origin: ME, id: idOf(50) }, created: '2026-11-10T10:00:00Z', transclusions: [] }));
+  // answers me, no inbox notice
+  site.put(makeDoc({ id: solo, origin: ADA, kind: 'thread', title: 'Ada quotes', created: '2026-11-21T10:00:00Z', transclusions: [{ origin: ME, id: idOf(51), version: 1 }] }));
+  await r.f.confirmImport([{ origin: ADA }]);
+  await r.f.refresh();
+  const mine = [ME];
+  let v = await r.f.view({ view: 'mentions', mine });
+  const keys = v.mentions.map(m => m.from_feed ? 'feed:' + m.key : m.ident);
+  assert.deepEqual(keys, ['feed:' + await r.f.keyFor(ADA, solo), 'id:m1', 'id:m2', 'id:m5', 'id:m6', 'id:m7'], 'newest first; the dup is ONE entry (the inbox one)');
+  const m1 = v.mentions.find(m => m.ident === 'id:m1');
+  assert.equal(m1.who, 'Ada Invented', 'the inbox mention carries more context (who, passage, which of my posts), so it is the one kept');
+  assert.equal(m1.from_feed, undefined);
+  assert.equal(v.mentions.filter(m => (m.source_url || '').includes('00000000000000000000000001')).length, 1);
+  assert.equal((await r.f.view({ mine })).tabs.mentions_unseen, 6);
+  // reading the feed post marks the merged entry read, without double counting
+  await r.f.open(await r.f.keyFor(ADA, dup));
+  v = await r.f.view({ view: 'mentions', mine });
+  assert.equal(v.mentions.find(m => m.ident === 'id:m1').read, 'seen', 'read in the feed is read in Mentions');
+  assert.equal(v.tabs.mentions_unseen, 5);
+  // a feed-only entry: Mark seen opens its post; ticking it away is read too
+  const soloKey = await r.f.keyFor(ADA, solo);
+  assert.equal(await r.f.mentionSeen(soloKey), 'seen');
+  assert.equal((await r.f.itemByKey(soloKey)).read, 'opened');
+  assert.equal((await r.f.view({ mine })).tabs.mentions_unseen, 4);
+  // "Mark all seen" covers the feed-only ones too (the one left unopened: none here; the inbox ones are all that remain)
+  assert.equal(await r.f.allMentionsSeen(mine) > 0, true);
+  assert.equal((await r.f.view({ mine })).tabs.mentions_unseen, 0);
+  r.done();
+});

@@ -585,12 +585,11 @@ newest version, with "N versions" when it has more than one. A post gone from th
 index is dropped. A lower version than the one held is not adopted (§13.3). An
 index that disagrees with the documents about a post's version is not chased on
 every run: the document wins, and the post is asked about again only when the
-index's entry changes. Newest first, filtered by All, New, Threads, Fragments or
-Responses to me. "Responses to me" lists posts whose `stub_of`, or whose
-transclusions, point at a blyg listed in the setting `my_origins` (one origin per
-line, in the Hub's Following section; empty by default, and a post of one of your own
-blygs is never a response to you); it is worked out from the blygs you follow,
-whereas Mentions is the authoritative list from your inbox. Each entry shows the
+index's entry changes. Newest first, filtered by All, New, Threads or Fragments.
+Posts that answer or quote one of your own blygs (the setting `my_origins`: one
+origin per line, in the Hub's Following section; empty by default; a post of one of
+your own blygs is never a response to you) are listed under Mentions, not in a
+filter of the Feed (see Mentions below). Each entry shows the
 blyg, author, date, kind, version, what it is "in response to", its first heading
 or an excerpt, and Open. Only an excerpt is kept and shown: the page never
 renders a post in full. A post dated in the future cannot sit on top: ordering
@@ -644,7 +643,17 @@ and on **Refresh now**, and has a state of its own: *off* (no address set),
 *unreachable* (it could not be asked, answered with an error, or answered from
 another origin than the one set) or *unreadable* (it answered something that is not
 a JSON document this code can read). The inbox has its own small request budget, so
-the blygs cannot starve it. The Mentions view lists responses newest
+the blygs cannot starve it. Mentions is the one place for everything aimed at you,
+each response once: the inbox's mentions, and the posts of the blygs you follow
+whose `stub_of` or transclusions point at a blyg of `my_origins` even when no
+inbox notice was sent. The same response is recognised by its source page: an inbox
+mention's `source_url` and the post's page address are the same page (same scheme,
+host and path, a trailing slash ignored). The entry is then the inbox mention, as
+it carries more (who, the passage, which of your posts it answers, its raw
+record); it gains the post's excerpt when the inbox sent no passage. A read response is read in
+both places: a mention counts as seen when the inbox mention is seen or its post
+is no longer new (opened, noted, answered, ticked), and the number on the tab
+counts the merged list. The Mentions view lists responses newest
 first, grouped by your post, each with the responder, the blyg, what they did,
 the passage, a link to the source (Open, below) and, when the source is a post of
 a blyg you follow, a link to its entry in the Feed. The tab shows how many are

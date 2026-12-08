@@ -3567,7 +3567,7 @@ function handleFollowing(route, req, res) {
       case '/following/topup': return await following.topUp();
       case '/following/read': return await following.readRequest(data); // tick, untick or renew (following.mjs names the moves)
       case '/following/mention-read':
-        if (data.all) return { seen: await following.allMentionsSeen() };
+        if (data.all) return { seen: await following.allMentionsSeen(settings().settings.my_origins) };
         return { read: await following.mentionSeen(String(data.key || '')) };
       case '/following/settings': {
         const cur = store.readConfig();

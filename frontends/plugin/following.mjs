@@ -859,6 +859,7 @@ export const REASONS = Object.freeze({
   burst: 'part of a burst', maintenance: 'no new words', minor: 'barely changed',
   response: 'response', unknown: 'class unknown', plain: 'plain mention (lower class)',
   linked: 'linked from', reposted: 'reposted by',
+  feedResponse: 'response (found in your feed)',
 });
 /**
  * entry: { type: 'post', post, blyg (its record or null), burstHead (the head post of the burst this
@@ -891,12 +892,20 @@ export function placementOf(entry) {
 // ---- the view (pure) ----------------------------------------------------------
 export const VIEWS = Object.freeze(['feed', 'mentions', 'background', 'starred', 'archive', 'search']);
 export const viewOf = v => (VIEWS.includes(v) ? v : 'feed');
-export const FILTERS = Object.freeze(['all', 'new', 'threads', 'fragments', 'responses']);
-export const FILTER_LABELS = Object.freeze({ all: 'All', new: 'New', threads: 'Threads', fragments: 'Fragments', responses: 'Responses to me' });
+export const FILTERS = Object.freeze(['all', 'new', 'threads', 'fragments']);
+export const FILTER_LABELS = Object.freeze({ all: 'All', new: 'New', threads: 'Threads', fragments: 'Fragments' });
 export const filterOf = v => (FILTERS.includes(v) ? v : 'all');
 
-const isResponseToMe = (it, mine) => !mine.includes(it.origin)
+/** A post of another blyg that answers (stub_of) or quotes (a transclusion) one of the owner's own blygs (`mine`: origins). */
+export const isResponseToMe = (it, mine) => !mine.includes(it.origin)
   && ((it.stub_of && mine.includes(it.stub_of.origin)) || (it.ref_origins || []).some(o => mine.includes(o)));
+// A post is UNOPENED (so a mention that is that post is unseen) only while it is new, or stepped aside unread (`older`).
+// Every other state means the owner has been at it (opened, noted, responded, edited-after-reading, ticked): it is read.
+const UNOPENED_POST = Object.freeze(['new', 'older']);
+/** The read state of a mention that stands for a feed post too: seen when either the mention or the post is read. A pure function of both. */
+const mentionReadOf = (mentionRead, postRead) => (mentionRead === 'seen' || !UNOPENED_POST.includes(postRead) ? 'seen' : 'unseen');
+// a page address without its trailing slash: two addresses are the same page exactly when samePage says so
+const pageKey = u => { try { const x = new URL(String(u)); return `${x.protocol}//${x.host}${x.pathname.replace(/\/+$/, '')}`; } catch { return ''; } };
 // A post's time for ordering and display: what it says, but never later than when this
 // companion fetched that version (§13.7: a future-dated post cannot sit on top).
 const stamp = (iso, at) => { const t = Date.parse(iso); const f = Number.isFinite(at) ? at : Infinity; return Number.isFinite(t) ? Math.min(t, f) : (f === Infinity ? 0 : f); };
@@ -998,7 +1007,6 @@ export function buildView({ items, blygs, mentions = [], mine = [], filter = 'al
     new: () => feedHeads.filter(e => ['new', 'edited'].includes(e.head.read) || e.members.some(m => ['new', 'edited'].includes(m.read))),
     threads: () => flat.filter(i => i.kind === 'thread').map(head => ({ head, members: [] })),
     fragments: () => flat.filter(i => i.kind === 'fragment').map(head => ({ head, members: [] })),
-    responses: () => flat.filter(i => isResponseToMe(i, mine)).map(head => ({ head, members: [] })),
   };
   const counts = {};
   for (const f of FILTERS) counts[f] = pick[f]().length;
@@ -1009,7 +1017,27 @@ export function buildView({ items, blygs, mentions = [], mine = [], filter = 'al
     ...at('background').map(p => ({ type: 'post', post: p, reason: placed.get(p).reason, burst_head: memberOf.get(identOf(p.origin, p.id)) || null })),
     ...withReason.filter(m => m.placement === 'background').map(m => ({ type: 'mention', mention: m, reason: m.reason })),
   ].sort((a, b) => (b.post ? sortTime(b.post) : Date.parse(b.mention.at) || 0) - (a.post ? sortTime(a.post) : Date.parse(a.mention.at) || 0));
-  const inMentions = withReason.filter(m => m.placement === 'mentions').sort((a, b) => (Date.parse(b.at) || 0) - (Date.parse(a.at) || 0));
+  // MENTIONS holds everything aimed at the owner, once. Two sources: the inbox (placementOf says 'mentions') and the followed
+  // blygs' own posts that answer or quote the owner's blygs (isResponseToMe), found by reading feeds even when no inbox notice was sent.
+  // The SAME response is the same SOURCE PAGE: an inbox mention's source_url is the page of the feed post (samePage). Then ONE entry,
+  // the inbox mention, because it carries more context (who, the passage, which of the owner's posts it answers, its raw record);
+  // it gains the post's excerpt when the inbox gave no passage. Its read state: seen when EITHER place has it read (see mentionReadOf).
+  const byPage = new Map();
+  for (const p of posts) { const k = pageKey(p.page); if (k && !isWithdrawn(p) && !byPage.has(k)) byPage.set(k, p); }
+  const covered = new Set(); // the feed posts an inbox mention already stands for
+  const fromInbox = withReason.filter(m => m.placement === 'mentions').map(m => {
+    const p = m.source_url ? byPage.get(pageKey(m.source_url)) : null;
+    if (!p) return m;
+    covered.add(p);
+    return { ...m, passage: m.passage || String(p.excerpt || '').slice(0, 600), read: mentionReadOf(m.read, p.read) };
+  });
+  const fromFeed = flat.filter(p => isResponseToMe(p, mine) && !covered.has(p)).map(p => ({
+    key: p.key, ident: `feed:${p.key}`, class: 'response', placement: 'mentions', reason: REASONS.feedResponse, from_feed: true,
+    action: p.stub_of && mine.includes(p.stub_of.origin) ? 'reply' : 'quote', who: p.author || '', blyg_title: (blygs[p.origin] && blygs[p.origin].title) || p.origin,
+    version: p.version || 0, at: new Date(sortTime(p)).toISOString(), passage: String(p.excerpt || p.title || '').slice(0, 600),
+    source_url: p.page || '', post_title: '', post_url: (p.stub_of && mine.includes(p.stub_of.origin) ? p.stub_of.origin : (p.ref_origins || []).find(o => mine.includes(o))) || '',
+    read: mentionReadOf('unseen', p.read), raw: '' }));
+  const inMentions = [...fromInbox, ...fromFeed].sort((a, b) => (Date.parse(b.at) || 0) - (Date.parse(a.at) || 0));
   // the Archive: newest ticked first
   const archive = at('archive').sort((a, b) => (Date.parse(b.archived_at) || 0) - (Date.parse(a.archived_at) || 0) || (a.key < b.key ? -1 : 1));
   // the posts stepped aside ("Older posts", after the Feed's own): newest first
@@ -3290,20 +3318,28 @@ export function createFollowing({ file, store = fileStore(file), get = netGet, n
   const markResponded = async (origin, id) => (await noteMove(origin, id, 'respond')).moved;
   /** The owner made a note on this post's page (not exported yet): `noted`, so it never steps aside. → { moved, read, why }. */
   const markNoted = (origin, id) => noteMove(origin, id, 'note');
+  /** Mark one entry of Mentions seen. An inbox mention becomes `seen`; an entry that is a feed post (no inbox notice) is opened (`opened` is its read). */
   async function mentionSeen(key) {
     const r = await tx({ inbox: true }, () => {
       const m = load().inbox.mentions.find(x => x.key === key);
-      if (!m) throw new Error('no such mention');
-      if (canMoveMention(m, 'see')) moveMention(m, 'see');
-      return m.read;
+      if (m) { if (canMoveMention(m, 'see')) moveMention(m, 'see'); return m.read; }
+      const post = byKey(String(key));
+      if (!post || isWithdrawn(post)) throw new Error('no such mention');
+      if (canMoveRead(post, 'open')) moveRead(post, 'open');
+      return 'seen';
     });
     onChange();
     return r;
   }
-  async function allMentionsSeen() {
+  /** Mark everything in Mentions seen: every inbox mention, and (`mine`: the owner's origins) every unopened feed post that responds to them. */
+  async function allMentionsSeen(mine = []) {
     const n = await tx({ inbox: true }, () => {
       let c = 0;
       for (const m of load().inbox.mentions) if (canMoveMention(m, 'see')) { moveMention(m, 'see'); c++; }
+      if (mine.length) {
+        needAllFeeds();
+        for (const i of Object.values(load().items)) if (isUnreadHeld(i) && isResponseToMe(i, mine) && i.read === 'new' && canMoveRead(i, 'open')) { moveRead(i, 'open'); c++; }
+      }
       return c;
     });
     if (n) onChange();

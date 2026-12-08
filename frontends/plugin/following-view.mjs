@@ -256,7 +256,7 @@ function mentionCard(m, reason) {
     ${m.passage ? `<blockquote class="excerpt">${t(m.passage, 600)}</blockquote>` : ''}
     ${m.source_url ? `<div class="mut">${addr(m.source_url)}</div>` : ''}
     <div class="acts">${acts.join('')}</div>
-    <details><summary class="mut">details</summary><pre>${escHtml(m.raw || '')}</pre></details></article>`;
+    ${m.raw ? `<details><summary class="mut">details</summary><pre>${escHtml(m.raw)}</pre></details>` : ''}</article>`;
 }
 
 function mentionsPane(data) {
@@ -272,7 +272,7 @@ function mentionsPane(data) {
       ${list[0].post_url ? `<div class="mut">${addr(list[0].post_url)}</div>` : ''}${list.map(m => mentionCard(m, m.reason)).join('')}</section>`).join('');
   const nv = box.never_verified_count
     ? `<p class="mut">Accepted, never verified${box.never_verified.length ? `: ${box.never_verified.map(x => t(x, 160)).join('; ')}` : ''}.</p>` : '';
-  return `${line}${body || (box.state === 'off' ? '<p class="mut">Set an inbox below to see responses to your posts here.</p>' : '<p class="mut">No responses yet.</p>')}
+  return `${line}${body || (box.state === 'off' ? '<p class="mut">Set an inbox below to see responses to your posts here; responses found in the blygs you follow are listed too.</p>' : '<p class="mut">No responses yet.</p>')}
     ${plain.length ? `<h2>Plain mentions</h2><p class="mut">A lower class: the source is not a blyg post and was checked only by its link.</p>${plain.map(m => mentionCard(m, m.reason)).join('')}` : ''}${nv}
     <p class="mut">Notices (links and reposts) are in <a href="/hub?view=background">Background</a>.</p>`;
 }
@@ -520,7 +520,7 @@ ${pane}
 <label>Address of the document <input type="url" name="url" size="48" placeholder="https://"></label>
 <label>…or paste it here <textarea name="text"></textarea></label><button type="submit">Show what would be added</button></form><div id="preview"></div>
 <h2>Settings</h2>
-<form id="settings-form" class="hub-settings">${nums}<label>Your own blygs (one address per line): posts that answer or quote them are listed under "Responses to me"
+<form id="settings-form" class="hub-settings">${nums}<label>Your own blygs (one address per line): posts that answer or quote them are listed under Mentions
 <textarea name="my_origins">${settings.my_origins.map(o => escHtml(o)).join('\n')}</textarea></label>
 <label>Mentions inbox address (https) <input type="url" name="inbox_api_url" size="48" value="${escHtml(settings.inbox_api_url)}" placeholder="https://"></label>
 <label>Token file (an absolute path; its first line is the token, which is never kept here) <input type="text" name="inbox_token_file" size="48" value="${escHtml(settings.inbox_token_file)}"></label>

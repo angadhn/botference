@@ -211,7 +211,7 @@ await test('read: only tick, untick and renew are asked of this route; illegal m
   assert.match(r.json.error, /not in the Archive/);
 });
 
-await test('settings are validated; my_origins drives "Responses to me"', async () => {
+await test('settings are validated; my_origins drives the responses listed in Mentions"', async () => {
   let r = await POST(B, '/following/settings', { following_refresh_minutes: 1 });
   assert.equal(r.status, 400);
   r = await POST(B, '/following/settings', { my_origins: ['javascript:alert(1)'] });
@@ -220,11 +220,13 @@ await test('settings are validated; my_origins drives "Responses to me"', async 
   assert.equal(r.status, 200, r.body);
   assert.equal(r.json.settings.following_refresh_minutes, 45);
   assert.deepEqual(r.json.settings.my_origins, [`${HOST}/mine/`]);
-  assert.deepEqual((await dataOf('?filter=responses')).entries, []);
+  assert.deepEqual((await dataOf('?view=mentions')).mentions, []);
   site.put(makeDoc({ id: idOf(3), origin: A, kind: 'thread', title: 'Answering you', stub_of: { origin: `${HOST}/mine/`, id: idOf(50) },
     created: '2026-11-06T10:00:00Z', updated: '2026-11-06T10:00:00Z', transclusions: [] }));
   await POST(B, '/following/refresh', {});
-  assert.deepEqual((await dataOf('?filter=responses')).entries.map(e => e.head.id), [idOf(3)]);
+  const ms = (await dataOf('?view=mentions')).mentions;
+  assert.deepEqual(ms.map(m => [m.from_feed, m.reason, m.read]), [[true, 'response (found in your feed)', 'unseen']]);
+  assert.equal((await dataOf('?filter=responses')).filter, 'all', 'there is no "Responses to me" filter any more');
 });
 
 await test('pause, resume, unfollow through the routes', async () => {
@@ -379,15 +381,15 @@ await test('Mentions end to end: the inbox is asked with the token over netguard
   assert.deepEqual(inboxSeen, [`Bearer ${INBOX_TOKEN}`]);
   const m = await dataOf('?view=mentions');
   assert.equal(m.inbox.state, 'ok');
-  assert.deepEqual(m.mentions.map(x => x.reason).sort(), ['class unknown', 'plain mention (lower class)', 'response', 'response', 'response']);
-  assert.equal(m.tabs.mentions_unseen, 5);
+  assert.deepEqual(m.mentions.map(x => x.reason).sort(), ['class unknown', 'plain mention (lower class)', 'response', 'response', 'response', 'response (found in your feed)']); // the last: the post a test above made answer my_origins
+  assert.equal(m.tabs.mentions_unseen, 6);
   const bg = await dataOf('?view=background');
   assert.deepEqual(bg.background.filter(b => b.type === 'mention').map(b => b.reason).sort(), ['linked from', 'reposted by']);
   // opening a mention: the same Open path, and it is seen
   const first = m.mentions.find(x => x.ident === 'id:m1');
   const o = await POST(B, '/following/open', { key: first.key });
   assert.equal(o.json.url, 'https://ada.example.test/a/t/00000000000000000000000001/');
-  assert.equal((await dataOf()).tabs.mentions_unseen, 4);
+  assert.equal((await dataOf()).tabs.mentions_unseen, 5);
   assert.equal((await POST(B, '/following/mention-read', { all: true })).status, 200);
   assert.equal((await dataOf()).tabs.mentions_unseen, 0);
   // the page
@@ -448,7 +450,7 @@ await test('the Hub and its older address serve the same page', async () => {
   assert.match(a.body, /<title>Hub /);
   assert.match(a.body, /<h1>Hub<\/h1>/);
   assert.match(a.body, /<h2>Following<\/h2>/);
-  for (const w of ['Feed', 'Mentions', 'Background']) assert.match(a.body, new RegExp(`>${w}</a>`));
+  for (const w of ['Feed', 'Mentions', 'Background']) assert.match(a.body, new RegExp(`>${w}( \\(<span data-n="mentions-unseen">\\d+</span>\\))?</a>`));
   assert.equal(a.body.replace(/nonce="[^"]*"/g, ''), b.body.replace(/nonce="[^"]*"/g, ''));
 });
 

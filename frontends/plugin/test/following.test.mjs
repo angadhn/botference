@@ -266,7 +266,7 @@ test('burst folding: a thread and the posts it names, published together, are on
   r.done();
 });
 
-test('filters: New, Threads, Fragments, Responses to me (stub_of or a transclusion at a my_origins origin)', async () => {
+test('filters: New, Threads, Fragments; no "Responses to me" filter (those are in Mentions)', async () => {
   const r = rig();
   const site = r.web.add(A);
   const me = 'https://me.web.test/';
@@ -277,15 +277,22 @@ test('filters: New, Threads, Fragments, Responses to me (stub_of or a transclusi
   await follow(r, A);
   await r.f.refresh();
   const names = async f => (await r.f.view({ filter: f, mine: [me] })).entries.map(e => e.head.id);
-  assert.deepEqual((await names('responses')).sort(), [stub, quoter].sort());
-  assert.deepEqual((await r.f.view({ filter: 'responses', mine: [] })).entries, [], 'with my_origins empty nothing is a response to me');
+  assert.deepEqual(F.FILTERS, ['all', 'new', 'threads', 'fragments']);
+  assert.ok(!Object.values(F.FILTER_LABELS).includes('Responses to me'));
+  assert.equal(F.filterOf('responses'), 'all', 'the old filter name falls back to All');
+  // the responses are in Mentions, each once, newest first, with no inbox notice needed
+  const ms = (await r.f.view({ view: 'mentions', mine: [me] })).mentions;
+  assert.deepEqual(ms.map(m => m.key), [await r.f.keyFor(A, quoter), await r.f.keyFor(A, stub)], 'the stub and the quoter, newest first');
+  assert.ok(ms.every(m => m.from_feed && m.reason === 'response (found in your feed)' && m.read === 'unseen'));
+  assert.equal((await r.f.view({ mine: [me] })).tabs.mentions_unseen, 2);
+  assert.deepEqual((await r.f.view({ view: 'mentions', mine: [] })).mentions, [], 'with my_origins empty nothing is a response to me');
   assert.deepEqual((await names('threads')).sort(), [stub, quoter].sort());
   assert.deepEqual(await names('fragments'), [plain]);
   await r.f.readMove(await r.f.keyFor(A, plain), 'open');
   assert.equal((await names('new')).includes(plain), false);
   assert.equal((await names('new')).length, 2);
   // the response entry says what it answers
-  const e = (await r.f.view({ filter: 'responses', mine: [me] })).entries.find(x => x.head.id === stub).head;
+  const e = (await r.f.view({ filter: 'threads', mine: [me] })).entries.find(x => x.head.id === stub).head;
   assert.equal(e.in_response_to.origin, me);
   assert.equal(F.filterOf('nonsense'), 'all');
   r.done();

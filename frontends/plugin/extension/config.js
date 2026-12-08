@@ -278,7 +278,7 @@
   // says which key was refused, so a hand-edit never makes the companion
   // refresh every second or hold a million items. `my_origins` is a list of
   // blyg origins (web addresses) that are the reader's own, which is what
-  // "responses to me" means; each is normalised to the WHATWG form with a
+  // "responses to me" in Mentions means; each is normalised to the WHATWG form with a
   // trailing slash, anything that is not an http(s) address is refused.
   const FOLLOWING_NUMBERS = Object.freeze({
     following_refresh_minutes: Object.freeze({ dflt: 30, min: 5, max: 1440, what: 'minutes between refreshes' }),

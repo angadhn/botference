@@ -89,7 +89,7 @@ test('Feed: every post has ONE "✓ Read" button under its text, beside Open ori
   assert.equal(p.doc.querySelectorAll('input[type=checkbox]').length, 0);
   const tabs = [...p.doc.querySelectorAll('nav.hub-tabs a')].map(a => a.textContent.replace(/\s+/g, ' ').trim());
   assert.deepEqual(tabs, TABS, 'no counts on the tabs');
-  assert.deepEqual([...p.doc.querySelectorAll('nav.filters:not(.hub-tabs) a')].map(a => a.textContent.trim()), ['All', 'New', 'Threads', 'Fragments', 'Responses to me'], 'nor on the filters');
+  assert.deepEqual([...p.doc.querySelectorAll('nav.filters:not(.hub-tabs) a')].map(a => a.textContent.trim()), ['All', 'New', 'Threads', 'Fragments'], 'nor on the filters');
   noCounts(p.doc);
   assert.ok(!/Mark seen|Mark all seen|Tick all shown|data-act="(see|seen-all)"/.test(p.html), 'no "seen", no "Tick all shown"');
   assert.match(p.html, /data-act="tick-all">Mark all read</);
