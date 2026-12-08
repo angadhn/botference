@@ -862,6 +862,7 @@ export function createHubLink(deps) {
       if (!(typeof data.id === 'string' && CLIPPING_ID_RE.test(data.id))) return { status: 400, body: { ok: false, error: 'id must be a clipping id' } };
       const r = deps.clipper ? deps.clipper.remove(data.id) : { ok: false, status: 404, error: 'not found' };
       if (!r.ok) return { status: r.status, body: { ok: false, error: r.error, say: CLIP_FAILURES[r.error] || '' } };
+      if (deps.library && deps.library.dropBookmarks) deps.library.dropBookmarks(data.id);   // its bookmarks leave with it (library-bookmarks.json)
       return { status: 200, body: { ok: true, removed: r.collections.length } };
     },
     async transcript(data) {
@@ -903,7 +904,7 @@ export function createHubLink(deps) {
     },
     async 'library-bookmark'(data) {
       if (!deps.library) return { status: 404, body: { ok: false, error: 'not found' } };
-      if (!(typeof data.key === 'string' && /^[0-9a-f]{40}$/.test(data.key))) return { status: 400, body: { ok: false, error: 'key required' } };
+      if (!(typeof data.key === 'string' && /^(?:[0-9a-f]{40}|[0-9a-f]{16})$/.test(data.key))) return { status: 400, body: { ok: false, error: 'key required' } };
       const r = deps.library.bookmark(data.key, { op: data.op, id: data.id, section: data.section, offset: data.offset, label: data.label });
       return r.code ? { status: r.code === 'unknown' || r.code === 'no-such-bookmark' || r.code === 'no-such-section' ? 404 : r.code === 'too-many' ? 409 : 400, body: { ok: false, error: r.code } } : { status: 200, body: { ok: true, bookmarks: r.bookmarks } };
     },

@@ -63,7 +63,12 @@ export const LIBRARY_LIMITS = Object.freeze({
 });
 /** Bookmarks' limits, one list. */
 export const BOOKMARK_LIMITS = Object.freeze({ perDocument: 100, labelChars: 80, snippetChars: 120 });
-export const BOOKMARK_OPS = Object.freeze(['add', 'rename', 'remove']);
+export const BOOKMARK_OPS = Object.freeze(['add', 'rename', 'remove', 'list']);
+/** What a bookmark can belong to: ONE named list, ONE function that says which it is. A saved book or paper is a 40-hex record key; a clipping
+ *  (the owner's web essays in the Hub's Reading view) is its 16-hex id. For a clipping `section` is its PAGE (1, 2, ...) and `offset` the
+ *  characters into that page's plain text, exactly what the `clipping` link route answers as `text`. Anything else is not an identity. */
+export const IDENTITY_KINDS = Object.freeze(['library', 'clipping']);
+export const identityKind = id => (/^[0-9a-f]{40}$/.test(String(id)) ? 'library' : /^[0-9a-f]{16}$/.test(String(id)) ? 'clipping' : null);
 const BOOKMARK_ID = /^[a-z0-9]{6,20}$/;
 /** A reading place's limits. */
 export const PLACE_MAX_OFFSET = 10_000_000;
@@ -129,7 +134,7 @@ export function indexOfSections(sections) {
  * deps: { store (the companion's store.mjs namespace), blocksOf(msg) → { blocks, cut } (hub-link.mjs), dir (the data folder, for the
  * places file), now() }.
  */
-export function createLibrary({ store, blocksOf = () => ({ blocks: [], cut: false }), dir = store.DIR, now = () => new Date(), sizes = null }) {
+export function createLibrary({ store, blocksOf = () => ({ blocks: [], cut: false }), dir = store.DIR, now = () => new Date(), sizes = null, clips = null }) {
   const placesFile = path.join(dir, 'library-places.json');
   const shelvesFile = path.join(dir, 'library-shelves.json');
   const bookmarksFile = path.join(dir, 'library-bookmarks.json');
@@ -346,30 +351,46 @@ export function createLibrary({ store, blocksOf = () => ({ blocks: [], cut: fals
   }
 
   // ---- bookmarks ----
+  // is this identity still there? a record in the index, or a clipping the allow-list still lists (the one place that says so)
+  const identityLive = (id, idx = store.readIndex()) => (identityKind(id) === 'library' ? !!idx[id] : identityKind(id) === 'clipping' ? !!(clips && clips.live(id)) : false);
+  /** A clipping was taken off the reading list: its bookmarks go with it. */
+  function dropBookmarks(id) {
+    if (identityKind(id) !== 'clipping') return false;
+    const all = readJson(bookmarksFile, {}) || {};
+    if (!all[id]) return false;
+    delete all[id];
+    writeJson(bookmarksFile, all, { mode: 0o600 });
+    return true;
+  }
   function bookmarksOf(key) {
     const list = (readJson(bookmarksFile, {}) || {})[key];
     return Array.isArray(list) ? list.map(b => ({ id: b.id, section: b.section, offset: b.offset, snippet: b.snippet, label: b.label, at: b.at })) : [];
   }
   /** op `add` {id?, section, offset, label?} | `rename` {id, label} | `remove` {id}. → { ok, bookmarks } | { code }. An add with an id already there replaces it (a retry). */
   function bookmark(key, { op, id, section: n, offset, label }) {
-    const page = pageOf(key);
-    if (!kindOk(page)) return { code: 'unknown' };
+    const kind = identityKind(key);
+    if (!kind) return { code: 'unknown' };
+    // (the page text of a clipping, or null: no such clipping or page)
+    const clipPage = page => (clips ? clips.page(key, page) : null);
+    if (kind === 'library' ? !kindOk(pageOf(key)) : !(clips && clips.live(key))) return { code: 'unknown' };
     if (!BOOKMARK_OPS.includes(op)) return { code: 'bad-op' };
+    if (op === 'list') return { ok: true, bookmarks: bookmarksOf(key) };
     const lab = label === undefined ? '' : line(label, BOOKMARK_LIMITS.labelChars + 1);
     if (lab.length > BOOKMARK_LIMITS.labelChars) return { code: 'label-too-long' };
     const all = readJson(bookmarksFile, {}) || {};
     const idx = store.readIndex();
-    for (const k of Object.keys(all)) if (!idx[k]) delete all[k];
+    for (const k of Object.keys(all)) if (!identityLive(k, idx)) delete all[k];
     const list = Array.isArray(all[key]) ? all[key] : [];
     if (op === 'add') {
       if (!Number.isInteger(n) || n < 0 || n > 1_000_000 || !Number.isInteger(offset) || offset < 0 || offset > PLACE_MAX_OFFSET) return { code: 'bad-place' };
       if (id !== undefined && !BOOKMARK_ID.test(String(id))) return { code: 'bad-id' };
-      const sec = textSections(docOf(key)).find(s => s.n === n);
-      if (!sec) return { code: 'no-such-section' };
+      let words;
+      if (kind === 'library') { const sec = textSections(docOf(key)).find(s => s.n === n); if (!sec) return { code: 'no-such-section' }; words = rawOf(sec); }
+      else { words = clipPage(n); if (words === null) return { code: 'no-such-section' }; }
       const bid = id === undefined ? crypto.randomBytes(5).toString('hex') : String(id);
       const rest = list.filter(b => b.id !== bid);
       if (rest.length >= BOOKMARK_LIMITS.perDocument) return { code: 'too-many' };
-      rest.push({ id: bid, section: n, offset, snippet: line(rawOf(sec).slice(offset, offset + 400), BOOKMARK_LIMITS.snippetChars), label: lab, at: now().toISOString() });
+      rest.push({ id: bid, section: n, offset, snippet: line(words.slice(offset, offset + 400), BOOKMARK_LIMITS.snippetChars), label: lab, at: now().toISOString() });
       all[key] = rest;
     } else {
       if (!BOOKMARK_ID.test(String(id)) || !list.some(b => b.id === id)) return { code: 'no-such-bookmark' };
@@ -433,5 +454,5 @@ export function createLibrary({ store, blocksOf = () => ({ blocks: [], cut: fals
     return { ok: true, url: page.url, anchor, text: rawOf(sec) };
   }
 
-  return { has: key => kindOk(pageOf(key)), list, doc, section, figure, getPlace, setPlace, bookmark, bookmarksOf, setShelf, shelfOf, bind, docOf };
+  return { has: key => kindOk(pageOf(key)), list, doc, section, figure, getPlace, setPlace, bookmark, bookmarksOf, dropBookmarks, setShelf, shelfOf, bind, docOf };
 }

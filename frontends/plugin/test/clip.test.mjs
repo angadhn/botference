@@ -206,6 +206,7 @@ test('THE ROUTES: clip and clip-job are in the one table and answer through the 
   assert.equal(L.HUB_LINK_ROUTES.clip.path, '/hub-link/clip');
   assert.equal(L.HUB_LINK_ROUTES['clip-job'].path, '/hub-link/clip-job');
   const r = rig({ get: answer(page()) });
+  const dropped = [];
   const dir = tmp();
   const key = L.newKey({ hub_origin: 'https://blog.example.com', publish: 'drafts-only' });
   L.writeLinkKey(dir, key);
@@ -341,6 +342,7 @@ test('RE-PASTE into a full paste collection refuses and writes nothing', async (
 });
 
 test('THE ROUTE clip-remove: in the one table, answers through the signed link, takes a listed clipping off its list and keeps its file', async () => {
+  const dropped = [];
   assert.equal(L.HUB_LINK_ROUTES['clip-remove'].path, '/hub-link/clip-remove');
   const r = rig({ get: answer(page()) });
   const dir = tmp();
@@ -348,7 +350,7 @@ test('THE ROUTE clip-remove: in the one table, answers through the signed link, 
   L.writeLinkKey(dir, key);
   const link = L.createHubLink({ keyDir: dir, repliesFile: path.join(dir, L.HUB_LINK_REPLIES_FILE), log: () => {}, perMinute: 10000, clipper: r.clipper,
     bind: async () => ({ verdict: 'unverified' }), fileReply: () => null, press: async () => ({ ok: false }), cancel: () => ({ ok: false }), queue: () => ({ entries: [], run: null }), readPage: () => null,
-    clippings: () => C.listClippings(r.settings()).collections });
+    clippings: () => C.listClippings(r.settings()).collections, library: { dropBookmarks: id => { dropped.push(id); return true; } } });
   const srv = http.createServer((q, s) => link.handle(q, s, q.url.split('?')[0]));
   await new Promise(x => srv.listen(0, '127.0.0.1', x));
   const send = (route, body) => new Promise((resolve, reject) => {
@@ -365,6 +367,7 @@ test('THE ROUTE clip-remove: in the one table, answers through the signed link, 
     const id = C.clippingId('Old one.md');
     const ok = await send('clip-remove', { id });
     assert.deepEqual([ok.status, ok.json.ok, ok.json.removed], [200, true, 1]);
+    assert.deepEqual(dropped, [id], 'its bookmarks were dropped with it');
     assert.ok(fs.existsSync(path.join(r.folder, 'Old one.md')));
     assert.deepEqual((await send('clippings', {})).json.collections[0].clippings, []);
     assert.equal((await send('clip-remove', { id })).status, 404, 'no longer listed');

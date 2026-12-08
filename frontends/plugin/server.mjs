@@ -81,7 +81,7 @@ import { createLibrary } from './hub-library.mjs';
 import { createLibraryNotes } from './library-notes.mjs';
 import { createLibrarySpace } from './library-space.mjs';
 import { createClipper } from './clip.mjs';
-import { validateClippings, listClippings, findClipping, passageInClipping, passageOfClipping, clippingPublishable } from './clippings.mjs';
+import { validateClippings, listClippings, findClipping, passageInClipping, passageOfClipping, clippingPublishable, bodyText } from './clippings.mjs';
 import { createSpeech } from './hub-speech.mjs';
 import { createImages } from './hub-image.mjs';
 import { secretsDir } from '../shared/secrets.mjs';
@@ -3437,7 +3437,10 @@ const hubPosts = {
     } });
   },
 };
-const hubLibrary = createLibrary({ store, blocksOf: hubBlocksOf, sizes: keys => hubSpace.freeableFor(keys) });
+const hubLibrary = createLibrary({ store, blocksOf: hubBlocksOf, sizes: keys => hubSpace.freeableFor(keys),
+  // a clipping's pages (clippings.mjs), for bookmarks in the Hub's Reading view: live = still listed; page(id, n) = that page's plain text (as the `clipping` route's `text`)
+  clips: { live: id => { const s = clippingSettings(); return !!(s && findClipping(s, id)); },
+    page: (id, n) => { const s = clippingSettings(); const c = s && findClipping(s, id); return c && Number.isInteger(n) && n >= 1 && n <= c.pages.length ? bodyText(c.pages[n - 1]) : null; } } });
 const hubSpace = createLibrarySpace({ store, shelfOf: key => hubLibrary.shelfOf(key), kindOk: key => hubLibrary.has(key) });
 const hubLibraryNotes = createLibraryNotes({ store });
 const hubLink = createHubLink({
