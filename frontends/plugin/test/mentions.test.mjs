@@ -184,7 +184,7 @@ const AGENTS = ['claude', 'codex'];
   eq('kinds: the singular names agree', views.KIND_NAME, D.KIND_NAME);
   eq('kinds: …and the plural ones, in the same order',
     D.KINDS.map(([k, label]) => [k, label]),
-    [['article', 'Articles'], ['pdf', 'PDFs'], ['gdocs', 'Docs']]);
+    [['article', 'Articles'], ['pdf', 'PDFs'], ['gdocs', 'Docs'], ['book', 'Books']]);
 }
 
 // ---- the command table: slash menu, @ hints and the /help popup ------------

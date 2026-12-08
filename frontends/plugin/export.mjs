@@ -16,7 +16,7 @@ import { stripMore } from './more.mjs';
 // TK gaps in the reader's own words, as filled at export (tkgaps.mjs)
 import { renderGaps, gapStyleOf, gapExportOf, generatedLines, ownerTyped } from './tkgaps.mjs';
 // how every quote is written, in one place (export and blog draft alike)
-import { highlightParts, quoteStyleOf, frontMatter, labelOf, wholePost, responseOf, readVersion, canRespond,
+import { bookCiteOf, highlightParts, quoteStyleOf, frontMatter, labelOf, wholePost, responseOf, readVersion, canRespond,
   commentOrderOf, splitOpening, arrangeThread, tkSafe, agentStyleOf, calloutTypeOf, messageParts,
   separateCallouts } from './note-quotes.mjs';
 
@@ -200,6 +200,11 @@ export function renderNote(page, cfg, now = new Date(), mode = 'all', attach = n
       // only when there is one, so every note ever exported before this is
       // byte-for-byte what it was.
       ...(page.file_name ? [`file: ${page.file_name}`] : []),
+      // a book names itself: its title and author beside the identifier
+      // (`bfp-book://…`), which on its own tells a reader nothing
+      ...(page.kind === 'book' && bookCiteOf(page)
+        ? [`book: ${JSON.stringify(bookCiteOf(page).title)}`,
+          ...(bookCiteOf(page).author ? [`author: ${JSON.stringify(bookCiteOf(page).author)}`] : [])] : []),
       `saved: ${now.toISOString().slice(0, 10)}`,
       tagsLine(page),
       // the two optional Blygger keys go here, once the body says which
@@ -215,7 +220,7 @@ export function renderNote(page, cfg, now = new Date(), mode = 'all', attach = n
   const label = labelOf(displayTitle(page));
   const sources = [];
   for (const t of page.threads || []) {
-    const h = highlightParts(t, { style, url: page.url, label, post: opts.post || null });
+    const h = highlightParts(t, { style, url: page.url, label, post: opts.post || null, cite: bookCiteOf(page) });
     if (h.source) sources.push(h.source);
     const after = [];
     // A thread the reader filed says so, and says what it settled — the note

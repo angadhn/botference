@@ -1,0 +1,10 @@
+fflate (unzip for the EPUB reader)
+===================================
+
+version   0.8.2
+source    https://registry.npmjs.org/fflate/-/fflate-0.8.2.tgz  (umd/index.js, already minified)
+licence   MIT, (c) 2023 Arjun Barrett - see LICENSE
+
+Used only by epub/viewer.js, through the global `fflate` (unzipSync). It is a plain
+classic script: no build step, nothing fetched at run time. To upgrade: npm pack
+fflate@<version>, copy umd/index.js over fflate.min.js and LICENSE over LICENSE.

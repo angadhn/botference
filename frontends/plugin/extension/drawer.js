@@ -648,8 +648,8 @@
   // extension/server boundary normUrl and tagHue are duplicated across: the two
   // must agree, or the phone and the drawer call the same document different
   // things. tags.test.mjs holds them together.
-  const KINDS = [['article', 'Articles'], ['pdf', 'PDFs'], ['gdocs', 'Docs']];
-  const KIND_NAME = { article: 'article', pdf: 'PDF', gdocs: 'Doc' };
+  const KINDS = [['article', 'Articles'], ['pdf', 'PDFs'], ['gdocs', 'Docs'], ['book', 'Books']];
+  const KIND_NAME = { article: 'article', pdf: 'PDF', gdocs: 'Doc', book: 'book' };
   const kindOfRow = p => (KIND_NAME[p && p.kind] ? p.kind : 'article');
   const tagsOfRow = p => (Array.isArray(p && p.tags) ? p.tags : []);
   const TAGS_MAX = 12, TAG_MAX = 40;
@@ -7092,6 +7092,7 @@ ${bubbleShellHtml()}`;
       // words, bfp-pdf://sha256/… for a scan's bytes), whose "hostname" names
       // an algorithm, not a place. Say where it came from.
       if (/^bfp-pdf:/i.test(String(u || ''))) return 'local pdf';
+      if (/^bfp-book:/i.test(String(u || ''))) return 'book';
       try { return new URL(String(u)).hostname.replace(/^www\./, ''); } catch { return ''; }
     }
     // content.js owns normUrl (it must agree with the background and the

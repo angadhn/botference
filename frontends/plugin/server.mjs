@@ -5907,6 +5907,8 @@ export function handler(req, res) {
         // it, and which copy of the words it is where the words repeat. Both
         // soft, both omitted by every client that does not send them.
         section: data.section, ordinal: data.ordinal, occurrences: data.occurrences,
+        // a book's chapter: its number in reading order and its spine document
+        chapter_no: data.chapter_no, chapter_href: data.chapter_href,
         // stamped so the next untagged reply here knows who is being talked to
         route,
       });

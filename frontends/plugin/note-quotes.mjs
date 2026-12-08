@@ -226,7 +226,20 @@ const blockquote = q => String(q || '').split('\n')
 // Where the passage came from, when the document has somewhere to come from:
 // a PDF's page number, or the heading it sat under and which copy of the
 // words it was. Rides inside the blockquote as its attribution line.
-export const attribution = t => {
+// A BOOK cites itself: title, author, chapter — "— Superintelligence, Nick
+// Bostrom, 1. Past developments". `cite` is {title, author} from bookCiteOf;
+// the chapter is the thread's own (its `section`, the drawer's "§" line).
+export const bookCiteOf = page => {
+  if (!page || page.kind !== 'book') return null;
+  const meta = page.article_meta || {};
+  const title = String(meta.title || page.title || '').replace(/\s+/g, ' ').trim();
+  const author = String(meta.author || '').replace(/\s+/g, ' ').trim();
+  return title || author ? { title, author } : null;
+};
+export const citationText = (t, cite) => [cite && cite.title, cite && cite.author, t && t.section]
+  .map(x => String(x || '').replace(/\s+/g, ' ').trim()).filter(Boolean).join(', ');
+export const attribution = (t, cite = null) => {
+  if (cite) { const c = citationText(t, cite); return c ? `\n> — ${c}` : ''; }
   if (t && Number(t.page) > 0) return `\n> — p. ${Number(t.page)}`;
   const w = whereParts(t).join(', ');
   return w ? `\n> (${w})` : '';
@@ -335,11 +348,11 @@ export function blygQuote(stamp, label, quote) {
 }
 
 /** A passage of an ordinary page, in `style` (QUOTE_STYLES). `url` is the page's. */
-export function webQuote(t, style, url) {
+export function webQuote(t, style, url, cite = null) {
   const body = struck(t)
     ? blockquote('~~' + String(t.quote || '').replace(/\n+/g, ' ').trim() + '~~')
-      + attribution(t) + '\n> *suggested deletion*'
-    : blockquote(t.quote) + attribution(t);
+      + attribution(t, cite) + '\n> *suggested deletion*'
+    : blockquote(t.quote) + attribution(t, cite);
   // only a web page has an address worth closing a quote with: a PDF read off
   // this disk (bfp-pdf://…), a file: page or the library keeps the plain shape,
   // so no local path or internal address ever reaches a note's body
@@ -423,7 +436,7 @@ export function currentFor(stamp, post, quote) {
  * blyg_sources); every other highlight is an ordinary quote in `style`, with
  * the italic line saying why when it was made on a post.
  */
-export function highlightParts(t, { style, url, label, post = null }) {
+export function highlightParts(t, { style, url, label, post = null, cite = null }) {
   const st = t && t.blyg;
   const current = currentFor(st, post, String((t && t.quote) || ''));
   if (byReference(st, { current })) {
@@ -432,5 +445,5 @@ export function highlightParts(t, { style, url, label, post = null }) {
     return { parts: [...parts, ...quoteNotes(st, { current })], source: st.page };
   }
   const from = st && st.status === 'blyg' && st.page ? st.page : url;
-  return { parts: [webQuote(t, style, from), ...quoteNotes(st, { current })], source: '' };
+  return { parts: [webQuote(t, style, from, cite), ...quoteNotes(st, { current })], source: '' };
 }

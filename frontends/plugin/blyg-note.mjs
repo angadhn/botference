@@ -31,7 +31,7 @@ import { stripMore } from './more.mjs';
 import { withRuns } from './export.mjs';
 import { ownerTyped, AGENT_TEXT_MODES, READER_HAND_MODES, generatedLines, studioInstruction, handOf } from './tkgaps.mjs';
 import { urlRefusal } from './netguard.mjs';
-import { escapePassageLine, byReference, labelOf, readVersion, responseOf, RESPONSE_MODES, canRespond, TK_MARK } from './note-quotes.mjs';
+import { bookCiteOf, citationText, escapePassageLine, byReference, labelOf, readVersion, responseOf, RESPONSE_MODES, canRespond, TK_MARK } from './note-quotes.mjs';
 
 const Grammar = createRequire(import.meta.url)('./extension/tkgrammar.js');
 
@@ -1051,7 +1051,10 @@ export function renderShortNote({ page, threads, home, now, slug, id = '', earli
         sources.push(item.page);
       } else {
         const from = item ? item.page : webPage;
-        quoteBlockText = quoteBlock(quote, opts) + (from ? `\n>\n> ${from}` : '');
+        // a book has no address to close the quote with: it is cited by title, author and chapter
+        const cite = !item && !from ? bookCiteOf(page) : null;
+        const citation = cite ? citationText(t, cite) : '';
+        quoteBlockText = quoteBlock(quote, opts) + (from ? `\n>\n> ${from}` : citation ? `\n>\n${quoteBlock('— ' + citation, opts)}` : '');
         if (!item && from) webQuoted = true;
       }
     }

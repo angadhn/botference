@@ -278,7 +278,7 @@ export function saveAgents(patch) {
 // document url is a Doc, and everything else is an article — which is the
 // honest default rather than a guess, and is corrected the next time the page
 // is actually visited (upsertPage stores what the adapter says).
-export const PAGE_KINDS = ['article', 'pdf', 'gdocs'];
+export const PAGE_KINDS = ['article', 'pdf', 'gdocs', 'book'];
 export const cleanKind = k => (PAGE_KINDS.includes(String(k || '')) ? String(k) : '');
 export function inferKind(url) {
   const u = String(url || '');
@@ -288,6 +288,8 @@ export function inferKind(url) {
   // (the extension's `bfp-pdf://sha256/<hex>`) — the adapter always says so on
   // a visit, and this is what answers for a record read without one
   if (/^bfp-pdf:\/\//i.test(u)) return 'pdf';
+  // an EPUB, identified by the book's own identifier (extension/epub/epub.js)
+  if (/^bfp-book:\/\//i.test(u)) return 'book';
   return 'article';
 }
 export const kindOf = page => cleanKind(page && page.kind) || inferKind(page && page.url);
@@ -696,6 +698,18 @@ export const cleanFileName = n => String(n == null ? '' : n)
   .split(/[\\/]/).pop()
   .replace(/\s+/g, ' ').trim().slice(0, FILE_NAME_MAX).trim();
 
+// What an EPUB record knows about its book beyond the title: who wrote it and
+// the identifier the identity came from. Plain strings, bounded; nothing else
+// the client sends is kept.
+export function cleanBook(b) {
+  if (!b || typeof b !== 'object' || Array.isArray(b)) return null;
+  const one = (v, n) => (typeof v === 'string' ? v.replace(/[\u0000-\u001f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, n) : '');
+  const authors = (Array.isArray(b.authors) ? b.authors : []).map(a => one(a, 200)).filter(Boolean).slice(0, 12);
+  const identifier = one(b.identifier, 200);
+  const out = { ...(authors.length ? { authors } : {}), ...(identifier ? { identifier } : {}) };
+  return Object.keys(out).length ? out : null;
+}
+
 export function blankPage({ url, title, site, kind, file_name }) {
   const ts = nowIso();
   const file = cleanFileName(file_name);
@@ -718,7 +732,7 @@ export function blankPage({ url, title, site, kind, file_name }) {
 // POST /page: create the shell or refresh title/site/kind/file_name. Never
 // touches threads, page_chat, session_id, the reader's own title or their tags
 // — a re-visit must not disturb the conversation, or undo a rename.
-export function upsertPage({ url, title, site, kind, file_name, source_url, source_title, article_meta }) {
+export function upsertPage({ url, title, site, kind, file_name, source_url, source_title, article_meta, book }) {
   // a record that is there but unreadable is somebody's conversation, not a
   // page to start afresh: refuse (the route says why) rather than save a
   // blank one over it
@@ -730,6 +744,10 @@ export function upsertPage({ url, title, site, kind, file_name, source_url, sour
       typeof article_meta[k] === 'string' && article_meta[k].trim() ? [[k, article_meta[k].trim().slice(0, k === 'published' ? 80 : 300)]] : []));
     if (Object.keys(cleaned).length) page.article_meta = { ...page.article_meta, ...cleaned };
   }
+  // An EPUB says what book it is: its authors and its own identifier (the
+  // title and the one-line author ride in article_meta, as for any page).
+  const bk = cleanBook(book);
+  if (bk) page.book = bk;
   if (site) page.site = String(site);
   if (!page.site) page.site = siteOf(url);
   // the same bytes opened from a second copy of the file: the same page, and
@@ -2160,7 +2178,7 @@ export function reorderThreads(page, ids, expected) {
   return true;
 }
 
-export function addThread(page, { quote, prefix, suffix, text, author, index, page_number, section, ordinal, occurrences, route, origin, ts, mark, from_thread, from_msg, from_idx, passage_named }) {
+export function addThread(page, { quote, prefix, suffix, text, author, index, page_number, section, chapter_no, chapter_href, ordinal, occurrences, route, origin, ts, mark, from_thread, from_msg, from_idx, passage_named }) {
   const thread = {
     id: newThreadId(),
     quote: String(quote || ''),
@@ -2219,6 +2237,12 @@ export function addThread(page, { quote, prefix, suffix, text, author, index, pa
   // heading or a repeat actually exists to record.
   const sec = sectionText(section);
   if (sec) thread.section = sec;
+  // …and a book's chapter, beyond its title (which is `section`): its place in
+  // the reading order (1-based) and the spine document it is, as the OPF names it
+  const chNo = countOf(chapter_no) || (Number.isInteger(Number(chapter_no)) && Number(chapter_no) > 0 && Number(chapter_no) <= 20000 ? Number(chapter_no) : 0);
+  if (chNo) thread.chapter_no = chNo;
+  const chHref = typeof chapter_href === 'string' ? chapter_href.replace(/[\u0000-\u001f]/g, ' ').trim().slice(0, 300) : '';
+  if (chHref) thread.chapter_href = chHref;
   const occ = countOf(occurrences);
   const ord = countOf(ordinal);
   if (occ > 1 && ord >= 1 && ord <= occ) { thread.ordinal = ord; thread.occurrences = occ; }

@@ -992,8 +992,8 @@ ${snapshot ? `<script src="/assets/anchor.js" nonce="${n}"></script>
 // .toLowerCase()` — which is exactly how they drifted: it produced "pdf" and
 // "doc" where the drawer had always written "PDF" and "Doc". A table cannot
 // derive itself wrong.
-const KIND_LABEL = { article: 'Articles', pdf: 'PDFs', gdocs: 'Docs' };
-export const KIND_NAME = { article: 'article', pdf: 'PDF', gdocs: 'Doc' };
+const KIND_LABEL = { article: 'Articles', pdf: 'PDFs', gdocs: 'Docs', book: 'Books' };
+export const KIND_NAME = { article: 'article', pdf: 'PDF', gdocs: 'Doc', book: 'book' };
 export const rowKind = row =>
   (PAGE_KINDS.includes(String(row && row.kind)) ? row.kind : inferKind(row && row.url));
 const rowTags = row => (Array.isArray(row && row.tags) ? row.tags : []);
@@ -1002,7 +1002,7 @@ const rowTags = row => (Array.isArray(row && row.tags) ? row.tags : []);
 // anybody, and deliberately say nothing about where the file is — so the row
 // says the one true thing about its whereabouts instead.
 export const rowAddress = url =>
-  (/^bfp-pdf:/i.test(String(url || '')) ? 'on your Mac' : String(url || ''));
+  (/^bfp-(?:pdf|book):/i.test(String(url || '')) ? 'on your Mac' : String(url || ''));
 const filterHref = (kind, tag) => {
   const q = new URLSearchParams();
   if (kind) q.set('kind', kind);

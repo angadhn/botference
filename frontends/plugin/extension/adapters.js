@@ -1022,6 +1022,201 @@
     },
   };
 
+  // ---- books (EPUB) -------------------------------------------------------
+  //
+  // An EPUB is read in the extension's own viewer (epub/viewer.html), which
+  // renders the WHOLE book into the page as one <section data-bfp-chapter> per
+  // spine document, in reading order. Every highlight, anchor and snapshot
+  // therefore works on ordinary DOM text exactly as on an article, and this
+  // adapter's jobs are the three things an article does not have:
+  //
+  //   identity  the record is the BOOK's, not the file's: epub/epub.js decides
+  //             `bfp-book://isbn/<isbn>` (or `id/<sha256>` for a DOI/UUID, or
+  //             `text/<sha256>` for a book with no usable identifier) BEFORE
+  //             the annotator is loaded and publishes it on
+  //             window.__BFP_BOOK_IDENT, as the PDF viewer does for a local
+  //             file. A path is never an identity.
+  //   chapter   whereOf(node) → the chapter's title (the drawer's "§" line),
+  //             its 1-based place in the reading order and its spine href.
+  //   text      the snapshot is one <section><h2>chapter</h2>…</section> per
+  //             chapter, capped (BOOK_SNAPSHOT_MAX) so a long book cannot
+  //             exceed what the companion accepts; the inline first-turn
+  //             context is the chapter in view.
+  const BOOK_VIEWER_PATH = 'epub/viewer.html';
+  const BOOK_CH_ATTR = 'data-bfp-chapter';
+  // the shape of a book identity; epub/epub.js (BOOK_IDENT_RE) holds the twin
+  const BOOK_IDENT_RE = /^bfp-book:\/\/(?:isbn\/(?:\d{13}|\d{9}[0-9X])|(?:id|text)\/[0-9a-f]{64})$/;
+  const isBookIdentUrl = u => BOOK_IDENT_RE.test(String(u == null ? '' : u).trim());
+  // HTML bytes the snapshot may be; the companion refuses 2 MiB (sanitize.mjs
+  // SNAPSHOT_MAX). Chars here, with room for tags and for multi-byte text.
+  const BOOK_SNAPSHOT_MAX = 1200000;
+
+  // → null when `href` is not the book viewer; else {src} where src is the
+  // http(s)/file url it was opened on, or '' (a book picked or dropped in).
+  function bookViewerSrc(href) {
+    let u;
+    try { u = new URL(String(href == null ? '' : href)); } catch { return null; }
+    if (!new RegExp('(?:^|/)' + BOOK_VIEWER_PATH.replace('.', '\\.') + '$').test(u.pathname)) return null;
+    const hash = u.hash ? u.hash.slice(1) : '';
+    if (hash.indexOf('raw=') === 0) return { src: pdfSrcOk(hash.slice(4)) || '' };
+    const q = u.search ? u.search.slice(1) : '';
+    const at = q.indexOf('src=');
+    if (at === -1) return { src: '' };
+    let dec = q.slice(at + 4);
+    try { dec = decodeURIComponent(dec); } catch { /* as written */ }
+    return { src: pdfSrcOk(dec) || '' };
+  }
+
+  // The chapter a DOM node is in: the nearest [data-bfp-chapter] ancestor.
+  function bookChapterEl(node) {
+    for (let n = node; n; n = n.parentNode || n.host) {
+      if (n.nodeType === 1 && n.hasAttribute && n.hasAttribute(BOOK_CH_ATTR)) return n;
+    }
+    return null;
+  }
+  // → {index (0-based), href, title} for the chapter holding `node`, or null.
+  // `book` is the viewer's published {chapters:[{index,href,title}], marks:{index:[{id,title}]}}.
+  function bookWhere(node, book) {
+    const el = bookChapterEl(node);
+    if (!el) return null;
+    const index = parseInt(el.getAttribute(BOOK_CH_ATTR), 10);
+    const ch = book && Array.isArray(book.chapters) ? book.chapters[index] : null;
+    let title = (ch && ch.title) || '';
+    // a file holding several contents entries: the last one above the passage
+    const marks = book && book.marks && book.marks[index];
+    if (marks && marks.length && node && node.nodeType) {
+      // document order, by position in this chapter's own element list
+      const els = Array.from(el.querySelectorAll('*'));
+      const at = els.indexOf(node.nodeType === 1 ? node : node.parentNode);
+      for (const m of marks) {
+        const t = el.ownerDocument && el.ownerDocument.getElementById(m.id);
+        const ti = t ? els.indexOf(t) : -1;
+        if (ti >= 0 && at >= ti) title = m.title;
+      }
+    }
+    return { index, href: (ch && ch.href) || el.getAttribute('data-bfp-href') || '', title: String(title || '').trim() };
+  }
+
+  // [{index, title, lines}] for every chapter in the DOM, in order. Block
+  // boundaries and <br> are line breaks, as anchor.js reads them.
+  const BOOK_BLOCK = /^(?:ADDRESS|ASIDE|BLOCKQUOTE|BR|DD|DIV|DL|DT|FIGCAPTION|FIGURE|FOOTER|H[1-6]|HEADER|HR|LI|OL|P|PRE|SECTION|TABLE|TR|UL)$/;
+  function bookLines(el) {
+    let raw = '';
+    (function walk(node) {
+      for (let n = node.firstChild; n; n = n.nextSibling) {
+        if (n.nodeType === 3) { raw += n.data; continue; }
+        if (n.nodeType !== 1) continue;
+        const tag = n.nodeName.toUpperCase();
+        if (tag === 'SCRIPT' || tag === 'STYLE') continue;
+        const block = BOOK_BLOCK.test(tag);
+        if (block) raw += '\n';
+        walk(n);
+        if (block) raw += '\n';
+      }
+    })(el);
+    return raw.split('\n').map(l => l.replace(/\s+/g, ' ').trim()).filter(Boolean);
+  }
+  function bookChaptersFromDom(doc, book) {
+    const d = doc || (typeof document !== 'undefined' ? document : null);
+    if (!d || !d.querySelectorAll) return [];
+    return Array.from(d.querySelectorAll('[' + BOOK_CH_ATTR + ']')).map(el => {
+      const index = parseInt(el.getAttribute(BOOK_CH_ATTR), 10);
+      const ch = book && Array.isArray(book.chapters) ? book.chapters[index] : null;
+      return { index, title: (ch && ch.title) || 'Section ' + (index + 1), lines: bookLines(el) };
+    }).filter(c => c.index >= 0);
+  }
+  // The snapshot, capped. A chapter that does not fit whole is cut at a line,
+  // and a closing section says the rest is not in this copy.
+  function bookSnapshotHtml(chapters, max) {
+    const cap = max || BOOK_SNAPSHOT_MAX;
+    const parts = [];
+    let size = 0;
+    let cut = false;
+    for (const c of chapters || []) {
+      if (!c || !c.lines || !c.lines.length) continue;
+      const head = '<section><h2>' + escPdf(c.title) + '</h2><p>';
+      const lines = [];
+      let used = size + head.length + 12;
+      for (const l of c.lines) {
+        const e = escPdf(l);
+        if (used + e.length + 4 > cap) { cut = true; break; }
+        lines.push(e);
+        used += e.length + 4;
+      }
+      if (lines.length) { parts.push(head + lines.join('<br>') + '</p></section>'); size = used; }
+      if (cut) break;
+    }
+    if (cut) parts.push('<section><h2>Truncated</h2><p>This book is longer than the saved copy can hold; the rest of it is not here.</p></section>');
+    return parts.join('\n');
+  }
+  // What the bots read inline on a first turn: the chapter in view, labelled.
+  function bookContextText(chapter, limit) {
+    if (!chapter || !chapter.lines || !chapter.lines.length) return '';
+    return ('[chapter: ' + chapter.title + ']\n' + chapter.lines.join('\n')).slice(0, limit || TEXT_LIMIT).trimEnd();
+  }
+
+  const BOOK = {
+    name: 'book',
+    match(url) {
+      const hit = bookViewerSrc(url);
+      return hit ? { src: hit.src } : null;
+    },
+    create(hit, env) {
+      const src = (hit && hit.src) || '';
+      // read at the moment of asking: the viewer publishes these before the annotator loads, but the current chapter changes as the reader scrolls
+      const W = () => (typeof window !== 'undefined' ? window : {});
+      const published = (env && env.identity) || W().__BFP_BOOK_IDENT || '';
+      const ident = isBookIdentUrl(published) ? String(published).trim() : '';
+      const info = () => (env && env.book) || W().__BFP_BOOK || null;
+      const dom = (env && env.doc) || null;
+      const ad = {
+        name: 'book',
+        kind: 'book',
+        identityHref: ident,
+        // 'isbn' and 'sha256' are not places; the record files under "book"
+        site: 'book',
+        // only the NAME of the file it was read from, never a path
+        fileName: (info() && info().file) || pdfFileName(src),
+        local: true,
+        src,
+        // the whole book is in the DOM, so a lost anchor is real — but it is
+        // only ever badged here, as for a PDF, never reported
+        capabilities: { highlights: true, strike: false, textFallback: false, reportOrphans: false },
+        lastError: '',
+        contextNote: 'this book has no readable text, so the bots cannot read it',
+        title: () => String((info() && info().title) || W().__BFP_BOOK_TITLE ||
+          (typeof document !== 'undefined' ? document.title : '') || '').trim(),
+        // what the record keeps beside the title (POST /page)
+        articleMeta() {
+          const i = info() || {};
+          return { title: String(i.title || '').slice(0, 300), author: String(i.authorLine || '').slice(0, 300),
+            published: String(i.published || '').slice(0, 80) };
+        },
+        pageExtras() {
+          const i = info() || {};
+          return { book: { authors: i.authors || [], identifier: i.identifier || '' } };
+        },
+        // where a passage is: the chapter, for the drawer's "§" line and the record
+        whereOf(node) {
+          const w = bookWhere(node, info());
+          return w ? { section: w.title, chapter_no: w.index + 1, chapter_href: w.href } : null;
+        },
+        snapshotHtml() { return bookSnapshotHtml(bookChaptersFromDom(dom, info())); },
+        async articleText() {
+          ad.lastError = '';
+          const chs = bookChaptersFromDom(dom, info());
+          if (!chs.length) { ad.lastError = 'this book has no readable text'; return ''; }
+          // the chapter in view, as the viewer reports it
+          const cur = Number(W().__BFP_BOOK_CURRENT) || 0;
+          const text = bookContextText(chs.find(c => c.index === cur) || chs[0], TEXT_LIMIT);
+          if (!text) ad.lastError = 'this book has no readable text';
+          return text;
+        },
+      };
+      return ad;
+    },
+  };
+
   // ---- Condé Nast (preloaded-state sites) ---------------------------------
   //
   // The New Yorker, Wired, Vanity Fair and the rest of the Condé Nast stable
@@ -1461,7 +1656,7 @@
 
   // ---- registry -----------------------------------------------------------
 
-  const REGISTRY = [GDOCS, PDF, CONDE_NAST, NYT];
+  const REGISTRY = [GDOCS, PDF, BOOK, CONDE_NAST, NYT];
 
   function pick(url, env) {
     for (const a of REGISTRY) {
@@ -1485,6 +1680,9 @@
     looksPdfUrl, pdfViewerUrl, pdfViewerSrc, pdfNameFromUrl, pdfLayerLines,
     pdfPagesFromDom, pdfContextText, pdfSnapshotHtml, pdfPageOfNode,
     pdfPageLabel, PDF_VIEWER_PATH, PDF_PAGE_ATTR,
+    // books (EPUB)
+    BOOK_VIEWER_PATH, BOOK_CH_ATTR, BOOK_SNAPSHOT_MAX, isBookIdentUrl, bookViewerSrc, bookWhere,
+    bookLines, bookChaptersFromDom, bookSnapshotHtml, bookContextText,
     // local PDFs: the durable identity is the words; the byte hash is the
     // scan fallback and the fast-path cache key
     isFileUrl, isPdfHashUrl, isPdfTextUrl, isPdfIdentUrl, bytesToHex,

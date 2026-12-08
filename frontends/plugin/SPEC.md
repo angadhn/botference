@@ -904,6 +904,49 @@ Contract deltas agreed during live testing — authoritative over the sections a
   stamped BEFORE the request, so a dead network costs one skipped day rather
   than a retry loop, and a failed send never surfaces.
 
+- **EPUB books** (`extension/epub/`, `extension/vendor/fflate/`, the `book`
+  adapter; `kind` `book`). A book opens in the extension's own reader, the PDF
+  viewer's sibling: `epub/viewer.html`, from the options page's link, a file
+  picked or dropped on it, `?src=<url>` (http(s); `file:` needs "Allow access to
+  file URLs"), or a web link ending `.epub` (a second declarativeNetRequest rule,
+  id 3, on the PDF switch). `epub.js` (pure, node-tested) unzips with the
+  vendored fflate (MIT, no build step), reads container.xml → OPF → spine, and the
+  contents from nav.xhtml else toc.ncx, and rebuilds every chapter as DOM from an
+  allowlist (never copies scripts, styles, frames, forms, MathML, on* handlers,
+  remote images or non-http(s)/in-book links; the publisher's CSS is dropped;
+  pictures come from the zip as blob: urls; ids are prefixed per chapter). The
+  WHOLE book is one continuous scroll, one `<section data-bfp-chapter>` per spine
+  document, so anchor.js, drawer.js and content.js run on it unchanged. DRM
+  (Adobe/Apple) books are refused with a sentence.
+  · **Identity** is the book's own identifier, never a path: `bfp-book://isbn/<isbn>`
+    (a valid ISBN among the dc:identifiers, preferred), else `bfp-book://id/<sha256>`
+    of a DOI or UUID or another identifier long enough to mean something, else
+    `bfp-book://text/<sha256 of the text>`. Placeholders (`1`, `calibre`, a nil
+    uuid) fall through. It is decided and published (`window.__BFP_BOOK_IDENT`)
+    BEFORE the annotator is injected, as for a local PDF; the same book from any
+    path, name or copy is one record. The file's NAME (never its path) is kept.
+  · **The record**: `kind: book`, `article_meta` {title, author, published},
+    `book` {authors[], identifier}. Each thread keeps `section` (the chapter's title
+    — the contents entry for that spine file, or the last entry above the passage
+    where one file holds several: the drawer's "§" line), `chapter_no` (1-based
+    reading order) and `chapter_href` (the OPF's spine href), beside the usual
+    quote/prefix/suffix anchor.
+  · **What the agents read**: the snapshot (`POST /snapshot`), one
+    `<section><h2>chapter</h2>…` per chapter for the whole book, capped at
+    1.2 M chars (`BOOK_SNAPSHOT_MAX`) with a closing "Truncated" section, so it stays
+    under the companion's 2 MiB limit; the inline first-turn context is the chapter
+    in view, labelled `[chapter: …]`.
+  · **Exports** cite "title, author, chapter" (`note-quotes.bookCiteOf`): the
+    Obsidian note adds `book:`/`author:` front matter and a `> — Title, Author,
+    Chapter` line; a short blyg post quoting it does the same and writes no
+    address. A book (like a `file:` page) is never answerable: `canRespond` is
+    web-urls-only, so there is no `blyg_stub_of`.
+  · **Modes** (`epub.js`): `choose → opening → parsing → rendering → ready`, or
+    `failed → choose`; one field, one `move()` that throws on an illegal move.
+  · **Not done**: no publisher CSS or fonts, no MathML, no fixed-layout or
+    audio/video books, no per-book fonts; a footnote link is an in-page scroll.
+    `test/epub.test.mjs` builds a synthetic book in memory.
+
 - **Web PDFs** (`extension/pdf/`, `extension/vendor/pdfjs/`, the `pdf` adapter).
   A PDF on the open web is handed to the browser's OWN viewer, which is another
   extension's document: no content script runs there, `scripting` cannot reach

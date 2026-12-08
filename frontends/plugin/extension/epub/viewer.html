@@ -1,0 +1,72 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Book — Botference Discuss</title>
+<!--
+  viewer.html — the extension's own EPUB reader.
+
+  An EPUB is a zip of XHTML chapters. This page unzips one, sanitises every
+  chapter into plain DOM (epub.js) and lays the WHOLE book out as one
+  continuous scroll, one <section data-bfp-chapter> per chapter. Because the
+  text is ordinary DOM text, the annotator (anchor.js, drawer.js, content.js)
+  runs here unchanged, exactly as it does on the PDF viewer.
+
+  Like the PDF viewer, viewer.js is the only script this page loads: the
+  identity of a book (its ISBN or other identifier, epub.js) has to exist and
+  be published BEFORE the annotator starts, so viewer.js injects the rest
+  itself, last.
+
+  ?src=<encoded url>   an http(s) or file:/// .epub (the tests, typed by hand)
+  #raw=<url>           what the declarativeNetRequest redirect writes for a
+                       web .epub link
+  (neither)            the picker / drop zone, for a file on this machine
+
+  `bfp-ui` marks the viewer's own chrome: anchor.js skips it, so it can never
+  be highlighted or end up in the snapshot the bots read.
+-->
+<link rel="stylesheet" href="viewer.css">
+
+<header class="bar bfp-ui" id="bar">
+  <span class="mark" aria-hidden="true">
+    <svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor"
+         stroke-width="1.6" stroke-linecap="round">
+      <path d="M2 3.5C4.5 2.6 6.5 2.8 8 4c1.5-1.2 3.5-1.4 6-.5v9c-2.5-.9-4.5-.7-6 .5-1.5-1.2-3.5-1.4-6-.5z"></path>
+      <path d="M8 4v9"></path>
+    </svg>
+  </span>
+  <span class="title" id="doc-title">Book</span>
+  <span class="meta" id="doc-meta"></span>
+  <span class="spacer"></span>
+  <button type="button" id="toc-open" title="Table of contents" hidden>Contents</button>
+  <button type="button" id="prev" title="Previous chapter" aria-label="Previous chapter" hidden>&lsaquo;</button>
+  <button type="button" id="next" title="Next chapter" aria-label="Next chapter" hidden>&rsaquo;</button>
+  <button type="button" id="size-down" title="Smaller text" aria-label="Smaller text">A&minus;</button>
+  <button type="button" id="size-up" title="Larger text" aria-label="Larger text">A+</button>
+  <a id="save" href="#" download hidden title="Save a copy of this .epub">save</a>
+</header>
+
+<p class="notice bfp-ui" id="notice" hidden></p>
+
+<!-- choose: nothing is open yet -->
+<section class="chooser bfp-ui" id="chooser">
+  <h1>Open a book</h1>
+  <p>Pick an <code>.epub</code> from this computer, or drop one anywhere on this page.
+     It is read here and never uploaded.</p>
+  <p><label class="pick"><input type="file" id="file" accept=".epub,application/epub+zip"> Choose a file…</label></p>
+  <form id="url-form" class="urlrow">
+    <input type="text" id="url" placeholder="…or an address: https://… or file:///…" aria-label="Book address" autocomplete="off" spellcheck="false">
+    <button type="submit">Open</button>
+  </form>
+  <p class="hint">An address that starts <code>file://</code> needs “Allow access to file URLs”
+     (brave://extensions → Botference Discuss → Details). A picked or dropped file does not.</p>
+</section>
+
+<div class="scrim bfp-ui" id="scrim" hidden></div>
+<nav class="toc bfp-ui" id="toc" aria-label="Table of contents" hidden>
+  <h2>Contents</h2>
+  <ol id="toc-list"></ol>
+</nav>
+
+<main id="doc" class="doc"></main>
+
+<script src="viewer.js"></script>

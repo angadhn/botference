@@ -771,7 +771,12 @@ async function applyPdfRules(on) {
   const want = pdfRedirectRule();
   let existing = [];
   try { existing = await chrome.declarativeNetRequest.getDynamicRules(); } catch { existing = []; }
-  const plan = PR.pdfRulePlan(existing, on, want);
+  // the book redirect (.epub on the web → epub/viewer.html) is a second rule on the same switch
+  const epubPlan = PR.epubRulePlan(existing, on, PR.epubRedirectRule(chrome.runtime.getURL(PR.EPUB_VIEWER_PATH)));
+  const pdfPlan = PR.pdfRulePlan(existing, on, want);
+  const plan = (pdfPlan || epubPlan)
+    ? { remove: [...(pdfPlan ? pdfPlan.remove : []), ...(epubPlan ? epubPlan.remove : [])],
+      add: [...(pdfPlan ? pdfPlan.add : []), ...(epubPlan ? epubPlan.add : [])] } : null;
   if (!plan) return null;                            // the common case, every wake
   try {
     await chrome.declarativeNetRequest.updateDynamicRules({
@@ -959,6 +964,9 @@ async function openPage(rawUrl) {
   // to go there. Say so, rather than failing without a word.
   if (/^bfp-pdf:/i.test(target)) {
     return { ok: false, error: 'this is a PDF on your disk — open the file itself and Discuss will find it' };
+  }
+  if (/^bfp-book:/i.test(target)) {
+    return { ok: false, error: 'this is a book on your disk — open the .epub in the Discuss book reader and it will find its comments' };
   }
   if (!/^https?:/i.test(target)) return { ok: false, error: 'open-page needs an http(s) url' };
   const nu = normUrl(target);

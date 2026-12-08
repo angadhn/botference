@@ -44,6 +44,25 @@
   const looksLocalPdfUrl = u => /^file:\/\/\/[^?#]*\.pdf$/i.test(String(u || ''));
   const looksAnyPdfUrl = u => looksPdfUrl(u) || looksLocalPdfUrl(u);
 
+  // ---- the same redirect for a book on the web ---------------------------
+  // An .epub link is a download in every browser; nothing could annotate it.
+  // The same declarativeNetRequest trick sends the navigation to the EPUB
+  // viewer (epub/viewer.html, `#raw=<url>`). It rides the PDF switch and has
+  // its own rule id; a book on this disk has no redirect (a file: navigation
+  // is not a network request) and is opened from the viewer's own picker.
+  const EPUB_RULE_ID = 3;
+  const EPUB_VIEWER_PATH = 'epub/viewer.html';
+  const EPUB_REGEX = '^https?://[^#]*\\.[eE][pP][uU][bB](?:$|\\?[^#]*$)';
+  const looksEpubUrl = u => /^https?:\/\/[^?#]*\.epub(?:[?#]|$)/i.test(String(u || ''));
+  function epubRedirectRule(viewerUrl) {
+    return {
+      id: EPUB_RULE_ID,
+      priority: 1,
+      action: { type: 'redirect', redirect: { regexSubstitution: String(viewerUrl) + '#raw=\\0' } },
+      condition: { regexFilter: EPUB_REGEX, resourceTypes: ['main_frame'] },
+    };
+  }
+
   const reEscape = s => String(s).replace(/[.^$|()[\]{}*+?\\]/g, '\\$&');
 
   const viewerUrlFor = (base, u) =>
@@ -85,12 +104,14 @@
 
   // null = nothing to do. Otherwise {remove:[ids], add:[rules]} for ONE atomic
   // updateDynamicRules call.
-  function pdfRulePlan(existing, on, want) {
-    const have = (existing || []).find(r => r && r.id === PDF_RULE_ID) || null;
-    if (!on) return have ? { remove: [PDF_RULE_ID], add: [] } : null;
+  function rulePlan(existing, on, want, id) {
+    const have = (existing || []).find(r => r && r.id === id) || null;
+    if (!on) return have ? { remove: [id], add: [] } : null;
     if (sameRule(have, want)) return null;
-    return { remove: [PDF_RULE_ID], add: [want] };
+    return { remove: [id], add: [want] };
   }
+  const pdfRulePlan = (existing, on, want) => rulePlan(existing, on, want, PDF_RULE_ID);
+  const epubRulePlan = (existing, on, want) => rulePlan(existing, on, want, EPUB_RULE_ID);
 
   // A bypass with no url, no deadline, an unreadable deadline, or a deadline in
   // the past is litter and must be swept. Anything unparseable counts as
@@ -123,6 +144,7 @@
     looksPdfUrl, looksLocalPdfUrl, looksAnyPdfUrl,
     reEscape, viewerUrlFor, redirectRule, allowRule,
     sameRule, pdfRulePlan, bypassExpired, tabPageUrl,
+    EPUB_RULE_ID, EPUB_VIEWER_PATH, EPUB_REGEX, looksEpubUrl, epubRedirectRule, epubRulePlan,
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.BFPPdfRules = api;

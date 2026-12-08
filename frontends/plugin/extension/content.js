@@ -2360,7 +2360,7 @@
   // PDF in the viewer is never a blyg and sends nothing to go on.
   function blygHints() {
     const out = { blyg: '', json: '' };
-    if (PAGE_KIND === 'pdf') return out;
+    if (PAGE_KIND === 'pdf' || PAGE_KIND === 'book') return out;
     for (const el of document.querySelectorAll('head link[rel][href]')) {
       const rel = String(el.getAttribute('rel') || '').toLowerCase().split(/\s+/);
       const type = String(el.getAttribute('type') || '').toLowerCase();
@@ -2398,7 +2398,10 @@
   function postPage() {
     lastPostedTitle = headline();
     return api('POST', '/page', { url: URL_NOW, title: lastPostedTitle, site: HOSTNAME,
-      kind: PAGE_KIND, file_name: FILE_NAME, ...sourceMeta(), article_meta: articleMeta(), blyg_hints: blygHints() });
+      kind: PAGE_KIND, file_name: FILE_NAME, ...sourceMeta(),
+      // a book names its own title and author (and its identifier, via pageExtras)
+      article_meta: (SITE && SITE.articleMeta) ? SITE.articleMeta() : articleMeta(),
+      ...((SITE && SITE.pageExtras) ? SITE.pageExtras() : {}), blyg_hints: blygHints() });
   }
   // The record-earning gate. Every action that writes about this page — a
   // thread, a reply, an export — awaits this first, so the record exists (with
@@ -2970,6 +2973,10 @@
         // field rides only when it says something, so a passage under no
         // heading whose words occur once sends exactly what it always sent.
         if (pendingSel && pendingSel.section) body.section = pendingSel.section;
+        if (pendingSel && pendingSel.chapter_no > 0) {
+          body.chapter_no = pendingSel.chapter_no;
+          if (pendingSel.chapter_href) body.chapter_href = pendingSel.chapter_href;
+        }
         if (pendingSel && pendingSel.occurrences > 1 && pendingSel.ordinal > 0) {
           body.ordinal = pendingSel.ordinal;
           body.occurrences = pendingSel.occurrences;
@@ -3993,10 +4000,19 @@
     // of finding the text.
     const where = page > 0 ? { section: '', ordinal: 0, occurrences: 0 } : (() => {
       let section = '';
-      try { section = Anchor.sectionOf(sel.getRangeAt(0).startContainer); } catch (_) { section = ''; }
+      // A BOOK's "section" is its CHAPTER (and the record also keeps the
+      // chapter's number and spine href): the adapter knows, the nearest
+      // heading in the text does not.
+      let chapter = null;
+      if (SITE && typeof SITE.whereOf === 'function') {
+        try { chapter = SITE.whereOf(sel.getRangeAt(0).startContainer); } catch (_) { chapter = null; }
+      }
+      if (chapter) section = chapter.section || '';
+      else { try { section = Anchor.sectionOf(sel.getRangeAt(0).startContainer); } catch (_) { section = ''; } }
       let occ = { ordinal: 0, occurrences: 0 };
       try { occ = Anchor.occurrenceAt(index.raw, a.quote, start); } catch (_) { /* leave it unknown */ }
-      return { section, ordinal: occ.ordinal, occurrences: occ.occurrences };
+      return { section, ordinal: occ.ordinal, occurrences: occ.occurrences,
+        ...(chapter && chapter.chapter_no ? { chapter_no: chapter.chapter_no, chapter_href: chapter.chapter_href || '' } : {}) };
     })();
 
     Anchor.unpaint('__new__');

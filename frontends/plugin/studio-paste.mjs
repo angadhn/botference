@@ -29,7 +29,7 @@ import { renderNote, keptMsgs, exportMode, withRuns } from './export.mjs';
 import { stripMore } from './more.mjs';
 import { renderGaps, gapExportOf, studioOutput, ownerTyped } from './tkgaps.mjs';
 import { byReference, currentFor, quoteNotes, blygQuote, quoteWords, wholePost, labelOf, responseOf, canRespond, readVersion,
-  commentOrderOf, splitOpening, tkSafe, attribution } from './note-quotes.mjs';
+  commentOrderOf, splitOpening, tkSafe, attribution, bookCiteOf } from './note-quotes.mjs';
 import { createRequire } from 'node:module';
 // the target names live in extension/config.js, shared with the drawer
 export const { EXPORT_TARGETS, exportTargetOf } = createRequire(import.meta.url)('./extension/config.js');
@@ -109,11 +109,11 @@ function webLink(text, url) {
 // A plain blockquote, then the source as a link inside it. Never directly under
 // a `![[id]]` line (Studio would take it as that directive's passage): every
 // part of the note is separated from the next by a blank line.
-function webQuote(t, { url, title }) {
+function webQuote(t, { url, title, cite = null }) {
   const struck = !!(t && t.mark === 'strike');
   const words = struck ? `~~${String(t.quote || '').replace(/\n+/g, ' ').trim()}~~` : String(t.quote || '');
   const quote = studioProse(words, { own: false }).replace(/\$/g, '\\$').split('\n').map(l => (l.trim() ? `> ${l}` : '>')).join('\n');
-  const where = studioProse(attribution(t), { own: false });
+  const where = studioProse(attribution(t, cite), { own: false });
   const link = webLink(title, url);
   return quote + where + (struck ? '\n> *suggested deletion*' : '') + (link ? `\n>\n> — ${link}` : '');
 }
@@ -171,7 +171,7 @@ export function renderStudioPaste(page, cfg, mode = 'all', opts = {}) {
       checked.set(`${st.id} v${st.version}`, { version: st.version, page: st.page });
     } else {
       const from = st && st.status === 'blyg' && st.page ? st.page : page.url;
-      quote = [webQuote(t, { url: from, title })];
+      quote = [webQuote(t, { url: from, title, cite: bookCiteOf(page) })];
     }
     // what Discuss has to say about the quote is for the reader, not the post
     for (const n of quoteNotes(st, { current })) after.push(noteToSelf(n.replace(/^\*|\*$/g, '')));
