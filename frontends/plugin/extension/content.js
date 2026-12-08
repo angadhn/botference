@@ -1101,8 +1101,12 @@
   // did not go through leaves no sig, so the next opening tries again.
   //
   // One answer, never a state: {saved, sent, figures, reason?}.
-  async function bookSig(html) {
-    const V = (Adapters && Adapters.BOOK_SNAPSHOT_VERSION) || 'b0';
+  //
+  // A PAPER (a PDF) is saved the same way, by the same function (saveOpened):
+  // record, then the snapshot with its receipt. Its pictures follow separately
+  // (savePaperPictures) because they are many and must never delay reading.
+  async function bookSig(html, version) {
+    const V = version || (Adapters && Adapters.BOOK_SNAPSHOT_VERSION) || 'b0';
     try {
       const d = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(html));
       return V + ':' + Array.from(new Uint8Array(d)).slice(0, 16).map(b => (b < 16 ? '0' : '') + b.toString(16)).join('');
@@ -1113,16 +1117,25 @@
     for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
     return btoa(bin);
   }
-  async function saveBook(figs) {
-    if (!SITE || SITE.name !== 'book') return { saved: false, sent: false, figures: 0, reason: 'not a book' };
+  // The shared part: only on a document of this kind, the record, the text
+  // under its receipt, then `figs` for a book. `sigText` is what the receipt
+  // vouches for (a paper adds its page count); `extra` rides with the snapshot
+  // (a paper's page count and metadata line); `emptyOk` lets a document with no
+  // words be told to the companion anyway (a scanned paper: the record says so).
+  async function saveOpened({ site, version, figs = [], sigSuffix = '', extra = {}, emptyOk = false }) {
+    if (!SITE || SITE.name !== site) return { saved: false, sent: false, figures: 0, reason: 'not a ' + site };
     await pageSettled;
     const reg = await ensureRegistered();
     if (!reg || !reg.ok) return { saved: false, sent: false, figures: 0, reason: 'the companion did not answer' };
     await loadPage();
     let html = '';
     try { html = await snapshotHtml(); } catch (_) { html = ''; }
-    if (!html) return { saved: false, sent: false, figures: 0, reason: 'no text' };
-    const sig = await bookSig(html);
+    if (!html && !emptyOk) return { saved: false, sent: false, figures: 0, reason: 'no text' };
+    if (!html) {
+      const r0 = await api('POST', '/snapshot', { url: URL_NOW, html: '', ...extra }).catch(() => null);
+      return { saved: false, sent: false, figures: 0, reason: 'no text', ...(r0 && r0.ok && r0.data && r0.data.paper ? { paper: r0.data.paper } : {}) };
+    }
+    const sig = await bookSig(html + sigSuffix, version);
     const held = PAGE && PAGE.snapshot;
     if (held && held.sig === sig) return { saved: true, sent: false, figures: 0 };
     let sent = 0;
@@ -1131,9 +1144,83 @@
       const r = await api('POST', '/book-figure', { url: URL_NOW, name: f.name, data: b64Of(f.bytes) }).catch(() => null);
       if (r && r.ok && r.data && (r.data.stored || r.data.name)) sent++; else failed++;
     }
-    const r = await api('POST', '/snapshot', { url: URL_NOW, html, ...(failed ? {} : { sig }) }).catch(() => null);
+    const r = await api('POST', '/snapshot', { url: URL_NOW, html, ...extra, ...(failed ? {} : { sig }) }).catch(() => null);
     const stored = !!(r && r.ok && r.data && r.data.stored);
-    return { saved: stored && !failed, sent: stored, figures: sent, ...(failed ? { reason: failed + ' figure(s) not saved' } : {}) };
+    return { saved: stored && !failed, sent: stored, figures: sent, ...(r && r.ok && r.data && r.data.paper ? { paper: r.data.paper } : {}),
+      ...(failed ? { reason: failed + ' figure(s) not saved' } : {}) };
+  }
+  function saveBook(figs) { return saveOpened({ site: 'book', figs }); }
+
+  // ---- a paper is saved when it is opened ----------------------------------
+  // The PDF viewer calls savePaper() once every page's text is laid out
+  // (viewer.js savePaperWhenReady), with the page count and a line of the
+  // file's own metadata. The companion decides what the paper is (text or
+  // scan, arXiv id, DOI); the answer comes back as `paper`.
+  function savePaper(facts) {
+    const f = facts || {};
+    const pages = Math.max(0, Math.floor(Number(f.pages) || 0));
+    return saveOpened({
+      site: 'pdf', version: (Adapters && Adapters.PDF_SNAPSHOT_VERSION) || 'p0', sigSuffix: '\n#pages=' + pages,
+      extra: { pages, meta: String(f.meta || '').slice(0, 2000) }, emptyOk: true,
+    });
+  }
+
+  // ---- a picture of EVERY page, in the background ---------------------------
+  // PDF.js's text layer scrambles an equation, so an agent that must see one
+  // needs the page as a picture. Until now only a page the reader commented on
+  // had one. Once a paper is saved this walks its pages and sends each one the
+  // companion does not hold yet (GET /page names the held ones: `pictures`),
+  // so a second opening, or a tab closed half way, sends only what is missing.
+  // One page at a time, a breath between, started a moment after the paper is
+  // readable: reading never waits for it.
+  //
+  // The loop's state is one named list in one field, moved by one function:
+  // idle → running → done | idle. A paper opened in a second tab while this is
+  // running starts nothing (running refuses running).
+  const PICTURE_MODES = ['idle', 'running', 'done'];
+  const PICTURE_MOVES = { idle: ['running'], running: ['done', 'idle'], done: ['idle'] };
+  let pictureMode = 'idle';
+  function movePictures(next) {
+    if (!PICTURE_MODES.includes(next) || !(PICTURE_MOVES[pictureMode] || []).includes(next)) throw new Error('pictures ' + pictureMode + ' do not become ' + next);
+    pictureMode = next;
+  }
+  const PICTURES_START_MS = 1500;       // after the paper is saved, before the first page
+  const PICTURES_GAP_MS = 80;           // between two pages
+  const PICTURES_MAX_PAGES = 400;       // the companion's own cap (store PAGE_IMAGES_MAX_PAGES)
+  const PICTURE_MAX_BYTES = 1536 * 1024; // one page; a heavier one is sent as a JPEG, and skipped if that is still heavier
+  async function savePaperPictures(pages) {
+    const total = Math.min(Math.floor(Number(pages) || 0), PICTURES_MAX_PAGES);
+    const V = (typeof window !== 'undefined' && window.__BFP_PDF) || null;
+    const out = { total, held: 0, sent: 0, skipped: 0, failed: 0 };
+    if (!(total > 0) || !V || typeof V.capture !== 'function') return Object.assign(out, { reason: 'no pages to draw' });
+    if (!SITE || SITE.name !== 'pdf') return Object.assign(out, { reason: 'not a paper' });
+    movePictures('running');
+    const at = URL_NOW;
+    try {
+      await new Promise(resolve => setTimeout(resolve, PICTURES_START_MS));
+      await loadPage();
+      const have = new Set((PAGE && PAGE.pictures) || []);
+      for (let n = 1; n <= total; n++) {
+        if (URL_NOW !== at) { out.reason = 'the tab moved to another document'; break; }
+        if (have.has(n)) { out.held++; continue; }
+        let shot = null;
+        try { shot = await V.capture(n, { maxBytes: PICTURE_MAX_BYTES }); } catch (_) { shot = null; }
+        if (!shot || !shot.data) { out.skipped++; continue; }
+        const r = await api('POST', '/page-image', { url: URL_NOW, page: n, ext: shot.ext || 'png', data: shot.data }).catch(() => null);
+        if (r && r.ok && r.data && (r.data.stored || r.data.unchanged)) out.sent++;
+        else if (r && r.ok && r.data && r.data.reason) { out.failed++; out.reason = r.data.reason; break; }
+        else out.failed++;
+        await new Promise(resolve => setTimeout(resolve, PICTURES_GAP_MS));
+      }
+    } finally { movePictures(out.failed || out.reason ? 'idle' : 'done'); }
+    return out;
+  }
+  // the viewer's one call in: save the paper, then its pictures
+  function openedPaper(facts) {
+    const saved = savePaper(facts).catch(e => ({ saved: false, reason: String((e && e.message) || e) }));
+    const pictures = saved.then(() => (pictureMode === 'idle' ? savePaperPictures(facts && facts.pages) : null))
+      .catch(e => ({ reason: String((e && e.message) || e) }));
+    return { saved, pictures };
   }
 
   // ---- late hydration: the prose that lands after the capture -------------
@@ -4963,7 +5050,7 @@
   // exposed for test/harness.html
   window.__bfp = {
     activate, loadPage, reanchorAll, refresh, headline, articleText, normUrl, hashText,
-    snapshotHtml, displayTitle, saveBook,
+    snapshotHtml, displayTitle, saveBook, savePaper, savePaperPictures, openedPaper,
     // pdf/viewer.js's one call in: the comments the FILE arrived with. Also
     // the harness's way to stage them without a PDF.
     pdfAnnots: pdfAnnotsArrived,

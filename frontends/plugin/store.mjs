@@ -494,6 +494,14 @@ export function savePage(page) {
     // the library lookup greps the index by title OR author, and only the index
     // is cheap to read whole. Omitted when unknown, like tags.
     ...(page.article_meta && page.article_meta.author ? { author: String(page.article_meta.author).slice(0, 300) } : {}),
+    // what a saved PDF is (paper.mjs): real text or a scan, and the arXiv
+    // paper / DOI it states. Omitted when unknown, like tags: the lookup greps
+    // the index, and an agent reads `scanned` here before it opens a snapshot
+    ...(page.text_layer ? { text_layer: page.text_layer } : {}),
+    ...(page.page_count ? { pages: page.page_count } : {}),
+    ...(page.arxiv_id ? { arxiv_id: page.arxiv_id, ...(page.arxiv_version ? { arxiv_version: page.arxiv_version } : {}) } : {}),
+    ...(page.doi ? { doi: page.doi } : {}),
+    ...(page.source_state && page.source_state !== 'none' ? { source: page.source_state } : {}),
     // omitted rather than empty: most pages have none, and the index is read
     // on every list draw
     ...(tags.length ? { tags } : {}),
@@ -575,6 +583,8 @@ export function deletePage(url) {
   // …and the pictures of its pages, which are the same kind of thing the
   // snapshot is and go the same way
   try { deletePageImages(pageKey(url)); } catch { }
+  // …and the author's LaTeX, when it was fetched (paper-source.mjs)
+  try { deleteSource(pageKey(url)); } catch { }
   // …and the review's decision log, which is the same kind of thing again: a
   // serialization of this record, worthless the moment the record is gone
   try { deleteDecisionLog(pageKey(url)); } catch { }
@@ -734,10 +744,25 @@ export function pageImagesOf(key) {
 // its mtime. A page that CHANGED (a live PDF re-rendered at a new scale, a
 // figure that moved) writes over the old one — this is a cache of the current
 // document, not a version history, exactly like a snapshot.
+// A paper's every page is saved when it is opened (content.js savePaper), so
+// the count and the total are bounded here, whatever the sender does: pages
+// beyond the cap are not kept, and a page that would take the document over its
+// total is refused. A page already held is always replaceable.
+export const PAGE_IMAGES_MAX_PAGES = 400;
+export const PAGE_IMAGES_MAX_TOTAL = 300 * 1024 * 1024;
+function pageImagesBytes(key) {
+  let total = 0;
+  for (const n of pageImagesOf(key)) { const f = findPageImage(key, n); try { total += fs.statSync(f).size; } catch { /* gone */ } }
+  return total;
+}
 export function savePageImage(url, n, buf, ext = 'png') {
   fs.mkdirSync(SNAPS, { recursive: true });
   const key = pageKey(url);
   const file = pageImageFile(key, n, ext);
+  if (!findPageImage(key, n)) {
+    if (n > PAGE_IMAGES_MAX_PAGES) return { file: '', stored: false, unchanged: false, reason: 'page beyond the limit for one document' };
+    if (pageImagesBytes(key) + buf.length > PAGE_IMAGES_MAX_TOTAL) return { file: '', stored: false, unchanged: false, reason: 'this document\u2019s page pictures are over the limit' };
+  }
   const sha = crypto.createHash('sha256').update(buf).digest('hex');
   const existing = findPageImage(key, n);
   if (existing) {
@@ -760,6 +785,73 @@ export function deletePageImages(key) {
       try { fs.unlinkSync(pageImageFile(key, n, ext)); } catch { }
     }
   }
+}
+
+// --- what a saved paper is ---------------------------------------------------
+// Four facts about a PDF record, each set by ONE function and each in ONE field:
+//   text_layer      text | scanned | mixed (paper.mjs: classifyTextLayer)
+//   arxiv_id        the arXiv paper it is, with arxiv_version when known
+//   doi             the DOI its first page states
+//   source_state    where the author's LaTeX stands (SOURCE_STATES), moved only
+//                   along SOURCE_MOVES; the files are snapshots/<key>-src/
+// None of them is a copy of the document: they say what the saved text and
+// pictures are, and where the agents should look first.
+export const SOURCE_STATES = Object.freeze(['none', 'wanted', 'fetching', 'held', 'unavailable', 'failed']);
+// every move there is. held and unavailable are final: a paper whose source is
+// withdrawn or PDF-only is never asked for again; failed is retried only when
+// the owner asks (failed → wanted, paper-cli.mjs --retry)
+export const SOURCE_MOVES = Object.freeze({
+  none: ['wanted'],
+  wanted: ['fetching', 'none'],
+  fetching: ['held', 'unavailable', 'failed'],
+  held: [],
+  unavailable: [],
+  failed: ['wanted'],
+});
+export const sourceStateOf = page => (SOURCE_STATES.includes(page && page.source_state) ? page.source_state : 'none');
+export const sourceDir = key => path.join(SNAPS, `${safeKey(key)}-src`);
+export function deleteSource(key) {
+  try { fs.rmSync(sourceDir(key), { recursive: true, force: true }); } catch { /* none */ }
+}
+/** The one place a source's state changes. → {ok:true, from, to} or {ok:false, reason}; `note` (a word or two: why) rides on the record. */
+export function setSourceState(url, next, note = '') {
+  const page = readPage(url);
+  if (!page) return { ok: false, reason: 'unknown page' };
+  if (!SOURCE_STATES.includes(next)) return { ok: false, reason: `no such state: ${next}` };
+  const from = sourceStateOf(page);
+  if (!SOURCE_MOVES[from].includes(next)) return { ok: false, reason: `a source ${from} does not become ${next}`, from };
+  page.source_state = next;
+  if (next === 'none' || next === 'wanted' || next === 'fetching') delete page.source_note;
+  else if (note) page.source_note = String(note).slice(0, 200);
+  page.source_state_at = nowIso();
+  savePage(page);
+  return { ok: true, from, to: next };
+}
+const TEXT_LAYER_VALUES = ['text', 'scanned', 'mixed'];
+/** The one place text_layer is set. */
+export function setTextLayer(url, layer, pageCount = 0) {
+  const page = readPage(url);
+  if (!page || kindOf(page) !== 'pdf' || !TEXT_LAYER_VALUES.includes(layer)) return false;
+  const n = Math.max(0, Math.floor(Number(pageCount) || 0));
+  if (page.text_layer === layer && (!n || page.page_count === n)) return true;
+  page.text_layer = layer;
+  if (n) page.page_count = n;
+  savePage(page);
+  return true;
+}
+/** The one place the arXiv id and DOI are set: `{arxiv_id, arxiv_version, doi}`, any of them; a field not given is left as it was. */
+export function setPaperIds(url, { arxiv_id, arxiv_version, doi } = {}) {
+  const page = readPage(url);
+  if (!page || kindOf(page) !== 'pdf') return null;
+  let changed = false;
+  const put = (k, v) => { if (v !== undefined && page[k] !== v) { page[k] = v; changed = true; } };
+  if (typeof arxiv_id === 'string' && arxiv_id) {
+    put('arxiv_id', arxiv_id);
+    if (Number(arxiv_version) > 0) put('arxiv_version', Number(arxiv_version));
+  }
+  if (typeof doi === 'string' && doi) put('doi', doi);
+  if (changed) savePage(page);
+  return page;
 }
 
 // The file a PDF on somebody's disk came out of. Only the NAME: a local PDF is

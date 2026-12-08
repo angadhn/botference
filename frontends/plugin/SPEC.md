@@ -972,6 +972,41 @@ Contract deltas agreed during live testing — authoritative over the sections a
   never to fetch a book from the web. Reads were already unscoped (`Read`
   allow rule; codex's sandbox restricts only writes), so no read root changed.
 
+- **A paper is in the library when it is opened, with a picture of every page**
+  (2026-12). `pdf/viewer.js savePaperWhenReady` calls `content.js openedPaper`
+  once every text layer is laid out: `saveOpened` (shared with `saveBook`) posts
+  the record and the snapshot under a `sig` receipt (`PDF_SNAPSHOT_VERSION`,
+  html and page count), with `pages` and a line of the file's own metadata; a
+  PDF with no words posts `html: ""` so the companion still records that it is
+  a scan. Then, in the background and never blocking reading, `savePaperPictures`
+  sends each page `GET /page` does not list in `pictures` (`POST /page-image`;
+  `viewer.js capture(n, {maxBytes})`: 1700 px long edge, PNG, JPEG when over
+  1.5 MiB, none if still over; at most 400 pages; the store keeps at most 400
+  pages and 300 MiB per document, `PAGE_IMAGES_MAX_*`); the loop's one mode
+  (`idle|running|done`) moves through `movePictures`. The companion (`paper.mjs`,
+  `paper-source.mjs`) sets on the record, each by one function: `text_layer`
+  (`text|scanned|mixed`, from the share of pages with at least 40 characters:
+  80% or more is text, 10% or less a scan; a scan is flagged in the viewer, in
+  the index row and has no snapshot, so the Hub Library's `has_text` is false;
+  no OCR), `arxiv_id`/`arxiv_version` (a file name or arXiv address that is an
+  id, and/or the `arXiv:` stamp on page 1 or in the PDF metadata; when both
+  speak they must agree), `doi` (only one the document labels), and
+  `source_state` (`none|wanted|fetching|held|unavailable|failed`, moved only by
+  `store.setSourceState` along `SOURCE_MOVES`; `held` and `unavailable` are
+  final, `failed` returns to `wanted` only by `paper-cli.mjs retry`). A `wanted`
+  source is one guarded GET of `https://arxiv.org/e-print/<id>[v<N>]` (netguard
+  `allowHosts`, 25 MiB, 60 s, generic User-Agent, one paper at a time with 30 s
+  between, never retried), unpacked safely (no absolute path, `..`, link or
+  device; text files and figures only, capped) into `snapshots/<key>-src/` with
+  `manifest.json` naming the main `.tex`; it is deleted with the page. arXiv's
+  robots.txt disallows `/e-print` to automated agents, so fetching on its own is
+  OFF unless `BOTFERENCE_ARXIV_SOURCE=auto` (optional
+  `BOTFERENCE_ARXIV_CONTACT` is appended to the User-Agent); the owner can
+  always run `node paper-cli.mjs fetch`. `paper-cli.mjs backfill` classifies the
+  existing library and marks ids `wanted`. `shelfBlock` names the picture
+  pattern and the source folder and gives the cheap order (search, one page,
+  one picture). Tests: `paper-source.test.mjs`, `paper-server.test.mjs`.
+
 - **Web PDFs** (`extension/pdf/`, `extension/vendor/pdfjs/`, the `pdf` adapter).
   A PDF on the open web is handed to the browser's OWN viewer, which is another
   extension's document: no content script runs there, `scripting` cannot reach

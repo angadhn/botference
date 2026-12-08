@@ -90,6 +90,7 @@ import { blygRequestRefusal } from './blyg-request.mjs';
 import { DEFAULT_TEMPLATE, DEFAULT_ESCAPE, LIMITS as BLYG_NOTE_LIMITS } from './blyg-note.mjs';
 import { DEFAULT_FILENAME, DEFAULT_CONFIRM, CONFIRMS } from './blyg-home.mjs';
 import * as sites from './sites.mjs';
+import { notePaperSaved, createSourceQueue, sourcePolicy as paperSourcePolicy } from './paper-source.mjs';
 import * as collateral from './collateral.mjs';
 import * as lasso from './lasso.mjs';
 import * as checks from './checks.mjs';
@@ -212,6 +213,8 @@ const BODY_MAX = 12 * 1024 * 1024;
 // and a page of photographs is a couple of megabytes; 4 MB is well clear of
 // both and well under the wire limit, which base64 inflates by a third.
 const PAGE_IMAGE_MAX = 4 * 1024 * 1024;
+// the author's LaTeX for a saved arXiv paper, fetched one paper at a time with a gap between (paper-source.mjs)
+const paperQueue = createSourceQueue({});
 const pngLike = b => b.length > 8 && b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4e && b[3] === 0x47;
 const jpegLike = b => b.length > 3 && b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff;
 
@@ -5673,11 +5676,18 @@ export function handler(req, res) {
     // …and, on a book, what the companion holds of its text (`snapshot`: size,
     // time and the sender's own `sig`): the reader asks it on opening the book
     // so that a book already saved is not sent again (content.js saveBook)
-    const held = page && store.kindOf(page) === 'book' ? store.snapshotInfo(store.pageKey(page.url)) : null;
+    // …and the same for a paper (kind pdf), with the page numbers it holds a
+    // picture of, so the viewer sends only the pages that are missing
+    const kindNow = page ? store.kindOf(page) : '';
+    const held = kindNow === 'book' || kindNow === 'pdf' ? store.snapshotInfo(store.pageKey(page.url)) : null;
+    const pics = kindNow === 'pdf' ? store.pageImagesOf(store.pageKey(page.url)) : null;
+    // a paper whose source was asked for but not fetched yet is picked up when it is opened (only when the owner set it to fetch on its own)
+    if (kindNow === 'pdf' && paperSourcePolicy() === 'auto' && store.sourceStateOf(page) === 'wanted') paperQueue.enqueue(page.url);
+    const extra = { ...(held ? { snapshot: held } : {}), ...(pics ? { pictures: pics } : {}) };
     return page
       ? sendJson(res, store.chatArchiveOf(page).length
-        ? { ...page, chat_archive: store.chatArchiveSummary(page), turns, ...(held ? { snapshot: held } : {}) }
-        : { ...page, turns, ...(held ? { snapshot: held } : {}) })
+        ? { ...page, chat_archive: store.chatArchiveSummary(page), turns, ...extra }
+        : { ...page, turns, ...extra })
       : ok(res, { page: null, turns });
   }
   if (req.method === 'GET' && url === '/events') {
@@ -5704,7 +5714,15 @@ export function handler(req, res) {
       if (!page) return fail(res, 404, 'unknown page');
       const { html, dropped, tooBig } = sanitizeArticle(String(data.html || ''));
       if (tooBig) return ok(res, { stored: false, reason: 'article too large to snapshot' });
-      if (!html.trim()) return ok(res, { stored: false, reason: 'nothing readable to snapshot' });
+      const isPaper = store.kindOf(page) === 'pdf';
+      // A PDF that was opened and has no words at all is a scan: nothing to
+      // snapshot, but the record says so (and what the file is called says
+      // which arXiv paper it is) so agents know there are pictures only
+      if (!html.trim()) {
+        const noted = isPaper && Number(data.pages) > 0
+          ? notePaperSaved(data.url, { html: '', pages: data.pages, meta: String(data.meta || '').slice(0, 2000) }) : null;
+        return ok(res, { stored: false, reason: 'nothing readable to snapshot', ...(noted ? { paper: noted } : {}) });
+      }
       // A book's snapshot names its figures by their bare file names
       // (`[figure fig-<hash>.png: …`); the folder they live in is the page's
       // own, so it is added here, relative to the snapshots folder: a path the
@@ -5712,8 +5730,11 @@ export function handler(req, res) {
       const key = store.pageKey(data.url);
       const kept = html.replace(/\[figure (fig-[0-9a-f]{12}\.(?:png|jpg|gif|webp))/g, `[figure ${key}-figs/$1`);
       store.saveSnapshot(data.url, kept, typeof data.sig === 'string' ? data.sig : '');
+      // a paper: text or scan, its arXiv id and DOI, and its source asked for (paper-source.mjs notePaperSaved)
+      const paper = isPaper ? notePaperSaved(data.url, { html: kept, pages: data.pages, meta: String(data.meta || '').slice(0, 2000) }) : null;
+      if (paper && paper.source === 'wanted' && paperSourcePolicy() === 'auto') paperQueue.enqueue(data.url);
       broadcast({ type: 'page', url: page.url });
-      return ok(res, { stored: true, bytes: Buffer.byteLength(kept), dropped });
+      return ok(res, { stored: true, bytes: Buffer.byteLength(kept), dropped, ...(paper ? { paper } : {}) });
     });
   }
   // --- a picture that is inside a book ----------------------------------------
@@ -5771,7 +5792,7 @@ export function handler(req, res) {
       const r = store.savePageImage(data.url, n, buf, ext);
       return ok(res, {
         stored: r.stored, unchanged: r.unchanged, page: n,
-        bytes: buf.length, path: r.file,
+        bytes: buf.length, path: r.file, ...(r.reason ? { reason: r.reason } : {}),
       });
     });
   }

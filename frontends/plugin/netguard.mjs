@@ -207,11 +207,12 @@ export async function fetchRefusal(raw, resolve = systemResolve) {
  * Every hop: the URL is judged (urlRefusal), its name resolved ONCE and every
  * address checked (vetHost), and the request is made with a lookup that can
  * only answer that checked address, so the connection goes nowhere else. A
- * fresh agent per request and no proxy. `resolve`
+ * fresh agent per request and no proxy. `allowHosts`, when given, is the only
+ * hosts any hop may name (https only). `resolve`
  * and `transport` ({ http, https }) are injectable for the tests.
  */
 export async function guardedGet(url, { maxBytes, timeoutMs, accept = '*/*', ua = DEFAULT_UA, redirects = 5,
-  tooBig = 'refuse', resolve = systemResolve, transport = { http, https }, headers = {} } = {}) {
+  tooBig = 'refuse', resolve = systemResolve, transport = { http, https }, headers = {}, allowHosts = null } = {}) {
   if (TOO_BIG.indexOf(tooBig) === -1) throw new Error('guardedGet: tooBig must be one of ' + TOO_BIG.join(', '));
   checkExtraHeaders(headers);
   const deadline = Date.now() + timeoutMs;
@@ -229,6 +230,8 @@ export async function guardedGet(url, { maxBytes, timeoutMs, accept = '*/*', ua 
     if (why) throw refuse(why);
     const u = new URL(at);
     const host = bareHost(u);
+    // `allowHosts` (a fixed list, e.g. one archive's two names): every hop, the first included, must be https and on it
+    if (allowHosts && (u.protocol !== 'https:' || !allowHosts.includes(host))) throw refuse('not a host this fetch is allowed to use');
     let vetted;
     try {
       vetted = await Promise.race([vetHost(host, resolve),
