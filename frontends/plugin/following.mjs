@@ -3331,8 +3331,8 @@ export function createFollowing({ file, store = fileStore(file), get = netGet, n
     onChange();
     return r;
   }
-  /** Mark everything in Mentions seen: every inbox mention, and (`mine`: the owner's origins) every unopened feed post that responds to them. */
-  async function allMentionsSeen(mine = []) {
+  /** Mark everything in Mentions seen: every inbox mention, and every unopened feed post that responds to the owner's blygs (`mine`: their origins; the setting my_origins unless given). */
+  async function allMentionsSeen(mine = settings().my_origins || []) {
     const n = await tx({ inbox: true }, () => {
       let c = 0;
       for (const m of load().inbox.mentions) if (canMoveMention(m, 'see')) { moveMention(m, 'see'); c++; }
