@@ -358,6 +358,12 @@ export const OBJECTIVE_VOICE = who => 'Write in an objective, impersonal voice, 
   + `${who} nor as yourself, so no "I", "me", "my", "we", "our" or "you". State the facts, reasons and arguments directly; `
   + `if the ${who} must be mentioned, use their name when the note or page gives it, else "the ${who}". Keep their register (plain or formal), not their voice.`;
 
+// What the site draws of mathematics in a passage (the agent's markdown is rendered by the site's AgentMarkdown, then the page's
+// MathJax reads text between $$ and $$): a displayed formula between $$ and $$ is drawn; \( \), \[ \] and single dollars are not read
+// (markdown eats the backslash before the bracket), so they would show as raw TeX.
+export const MATH_GUIDANCE = 'Mathematics: write a displayed formula as TeX between $$ and $$ on its own paragraph; nothing else is drawn as a formula. '
+  + 'Do not use \\( \\), \\[ \\] or single dollar signs; write a quantity inside a sentence in plain words or Unicode (for example T = 2π√(L/g)). ';
+
 // ---- an optional style profile ---------------------------------------------------------------------
 // A plain-text description of how the owner writes, kept outside any repository: BOTFERENCE_STYLE_FILE, else
 // ~/.botference/style.md. No file (or an empty one) means no profile and prompts exactly as before. It is read at prompt
@@ -404,6 +410,7 @@ export function gapPrompt({ instruction, comment = '', passage = '', title = '',
     + capsGuidance(caps, roots, agent, figures)
     + linksGuidance(links, { tag, caps })
     + `Write only the text that fills the gap: plain markdown prose, at most ${words} words. ${OBJECTIVE_VOICE('reader')} `
+    + MATH_GUIDANCE
     + (style ? STYLE_GUIDANCE : '')
     + 'No preamble, no sign-off, no headings, no quotation of the instruction, '
     + 'no TK marks.'
@@ -440,6 +447,7 @@ export function draftPrompt({ task = 'gap', instruction = '', context = '', word
     + 'Your reply is put into the gap, marked as an agent\'s passage.\n\n'
     + `The author's instruction for the gap (from the author; follow it):\n${cleanData(instruction)}\n\n` + data
     + `Write only the text that fills the gap: plain markdown prose, about ${n} words. ${OBJECTIVE_VOICE('author')} `
+    + MATH_GUIDANCE
     + (styled ? STYLE_GUIDANCE : '')
     + 'No preamble, no sign-off, no headings, no quotation of the instruction, no TK marks.'
     + (inline ? ' The gap sits inside a sentence: write only the words that belong there, on one line, with nothing before or after them.' : '')

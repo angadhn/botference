@@ -101,7 +101,7 @@ export async function fillGap(req0, { env = process.env, config = CONFIG_PATH, n
   text = checkLinks(text, { linking: 'none' }).text.trim();
   if (req.task === 'note') text = firstWords(text, NOTE_WORDS);
   // (said when the fill was allowed to run code, so the caller checks its own checkout for what a run may have touched: blyg-fill does)
-  const ran = req.figures && req.figures.exec ? { exec: 'approved-run' } : {};
+  const ran = req.figures && req.figures.exec ? { exec: 'approved-run', ...(r && r.contained ? { contained: true } : {}), ...(r && r.strays && r.strays.length ? { strays: r.strays } : {}) } : {};
   if (!text) return { error: (r && r.error) || 'the agent wrote nothing', ...ran, ...(wrote && wrote.removed.length ? { figures_removed: wrote.removed } : {}) };
   return { text, ...ran, ...(model ? { model } : {}), at: new Date(now()).toISOString().replace(/\.\d{3}Z$/, 'Z'),
     ...(wrote ? { figures: wrote.kept, figures_removed: wrote.removed } : {}) };

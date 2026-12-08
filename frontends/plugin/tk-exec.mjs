@@ -124,6 +124,11 @@ export function dirtyMap(root) {
   try { for (const rel of execFileSync('git', ['-C', root, 'ls-files', '-d', '-z'], { encoding: 'utf8', timeout: 30000, stdio: ['ignore', 'pipe', 'ignore'] }).split('\0').filter(Boolean)) out.set(rel, 'deleted'); } catch { /* none */ }
   return out;
 }
+// THE OUTCOME OF THAT CHECK, one named list, one function: clean (nothing changed outside the three folders); warned (something did, and the
+// run was held by the OS wrapper, which refuses every such write: it was someone else, the owner's own edit, the preview, a note app: the fill
+// stands and the paths are reported with it); failed (something did and the run was NOT held by the wrapper: the fill fails).
+export const STRAY_OUTCOMES = Object.freeze(['clean', 'warned', 'failed']);
+export const strayOutcome = (strays, contained) => (!strays || !strays.length ? 'clean' : contained ? 'warned' : 'failed');
 /** The paths that differ between two dirtyMaps and are NOT inside the grant's three folders (relative to the checkout). null before: not a git work tree. */
 export function gitStrays(before, after, grant) {
   if (!before || !after) return [];

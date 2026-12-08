@@ -44,7 +44,7 @@ import { spawn as realSpawn, execFile, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { TK_CAPS_TIME_MS, capsParts } from './tk-read.mjs';
 import { FIGURE_LIMITS } from './tk-figures.mjs';
-import { EXEC_TIME_MS, dirtyMap, gitStrays } from './tk-exec.mjs';
+import { EXEC_TIME_MS, dirtyMap, gitStrays, strayOutcome } from './tk-exec.mjs';
 
 export const ONESHOT_AGENTS = Object.freeze(['claude', 'codex']);
 // What makes `codex exec` as close to a tool-less one-shot as its flags allow (see above). Every item is checked by the tests.
@@ -627,6 +627,8 @@ export async function runOneShot(agent, prompt, { model = '', effort = '', timeo
     let child;
     // (an approved run: the whole checkout as it is now, compared when the run ends: tk-exec.mjs gitStrays)
     const dirtyBefore = execRun ? dirtyMap(grant.base) : null;
+    // HELD BY THE OS WRAPPER: the CLI was started inside its jail (a stand-in spawn in a test is not)
+    const contained = !!execRun && spawn === realSpawn && (agent === 'codex' ? held && held.run !== 'plain' : caps !== 'none');
     let out = Buffer.alloc(0);
     let total = 0;
     // THE RUN, in one of RUN_STATES, one field, moved only by runTo: running; flooded (its events passed totalBytes: stopped, its close
@@ -648,7 +650,11 @@ export async function runOneShot(agent, prompt, { model = '', effort = '', timeo
       // and is reported (never kept as if it were fine, never reverted here: it may be the owner's own edit meanwhile)
       if (execRun) {
         const strays = gitStrays(dirtyBefore, dirtyMap(grant.base), grant);
-        if (strays.length) { resolve({ ok: false, error: `the run changed files outside the figure folders (${strays.slice(0, 8).join(', ')}${strays.length > 8 ? ', …' : ''}); they were left as they are, for you to look at`, strays }); return; }
+        const outcome = strayOutcome(strays, contained);
+        if (outcome === 'failed') { resolve({ ok: false, error: `the run, which was not held by the OS wrapper, changed files outside the figure folders (${strays.slice(0, 8).join(', ')}${strays.length > 8 ? ', …' : ''}); they were left as they are, for you to look at`, strays }); return; }
+        // (warned: the wrapper refuses every such write, so it was someone else's change meanwhile; the fill stands and says so)
+        resolve(r && r.ok ? { ...r, ...(contained ? { contained: true } : {}), ...(outcome === 'warned' ? { strays } : {}) } : r);
+        return;
       }
       resolve(r);
     };

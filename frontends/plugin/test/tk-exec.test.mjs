@@ -225,6 +225,27 @@ test('runOneShot with a run: a change outside the three folders fails the fill a
   assert.equal(plain.ok, true);
 });
 
+test('the outcome of the checkout check: one named list, one function; a held run only WARNS (the fill stands), an unheld run fails', async () => {
+  assert.deepEqual(X.STRAY_OUTCOMES, ['clean', 'warned', 'failed']);
+  assert.equal(X.strayOutcome([], true), 'clean'); assert.equal(X.strayOutcome([], false), 'clean');
+  assert.equal(X.strayOutcome(['a'], true), 'warned'); assert.equal(X.strayOutcome(['a'], false), 'failed');
+  const s = site();
+  const stub = path.join(path.dirname(new URL(import.meta.url).pathname), 'oneshot-stub.mjs');
+  const log = path.join(tmp('bf-log-'), 'log');
+  fs.writeFileSync(`${log}.write`, JSON.stringify([{ path: path.join(s.dirs.plots, 'a.html'), content: '<p>x</p>' }, { path: path.join(s.base, 'stray.txt'), content: 'x' }]));
+  const { spawn } = await import('node:child_process');
+  // the REAL spawn, the CLI replaced by the stub inside a (stand-in) jail argv: this is a run the wrapper held
+  const held = await O.runOneShot('claude', 'make a plot', { caps: 'web+figures', figures: s.g, exec: { py: fake(), node: '' },
+    claudeJail: () => ({ ok: true, argv: ['/usr/bin/env', `ONESHOT_LOG=${log}`, process.execPath, stub] }) });
+  assert.equal(held.ok, true, held.error);
+  assert.equal(held.contained, true);
+  assert.deepEqual(held.strays, ['stray.txt']);
+  // a stand-in spawn is not the wrapper: the same stray fails
+  const unheld = await O.runOneShot('claude', 'make a plot', { caps: 'web+figures', figures: s.g, exec: { py: fake(), node: '' },
+    spawn: (cmd, args, o) => spawn(process.execPath, [stub, ...args], { ...o, env: { ...o.env, ONESHOT_LOG: log } }), claudeJail: () => ({ ok: true, argv: ['x'] }) });
+  assert.equal(unheld.ok, false); assert.match(unheld.error, /not held by the OS wrapper/);
+});
+
 test('the time limit of a run is the named one; a run without approval keeps its own', () => {
   assert.equal(O.timeLimitFor('web+figures', 0, true), X.EXEC_TIME_MS);
   assert.equal(O.timeLimitFor('web+figures', 1000, true), 1000);
