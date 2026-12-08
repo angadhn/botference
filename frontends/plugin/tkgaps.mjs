@@ -300,9 +300,10 @@ export function linksGuidance(links, { tag, caps = 'none' } = {}) {
       + ' to read it in full before you explain or link it, and you may read other notes to understand; but a note that is not in the catalogue is never linked.' : '')
     + '\n\n';
 }
-// An agent's passage is marked as the agent's, so it never speaks AS the person: third person for them, first person only for itself.
-export const THIRD_PERSON = who => `Write as yourself, the agent, never as the ${who}: refer to the ${who} in the third person `
-  + `("the ${who}", "they") and never use "I", "me", "my" or "we" to mean them. Match the register of their writing (tone, formality, plainness), not its first-person voice.`;
+// An agent's passage is marked as the agent's, so it speaks as no one: an objective, impersonal voice.
+export const OBJECTIVE_VOICE = who => 'Write in an objective, impersonal voice, as a reference work would: speak neither as the '
+  + `${who} nor as yourself, so no "I", "me", "my", "we", "our" or "you". State the facts, reasons and arguments directly; `
+  + `if the ${who} must be mentioned, say "the ${who}". Keep their register (plain or formal), not their voice.`;
 export function gapPrompt({ instruction, comment = '', passage = '', title = '', url = '', post = null, words = 250,
   inline = false, marker = '', caps = 'none', roots = [], links = null, agent = 'claude' } = {}) {
   const data = { page_title: cleanData(title), page_address: cleanData(url),
@@ -326,7 +327,7 @@ export function gapPrompt({ instruction, comment = '', passage = '', title = '',
     + `${BEGIN}\n${json}\n${END}\n\n`
     + capsGuidance(caps, roots, agent)
     + linksGuidance(links, { tag, caps })
-    + `Write only the text that fills the gap: plain markdown prose, at most ${words} words. ${THIRD_PERSON('reader')} `
+    + `Write only the text that fills the gap: plain markdown prose, at most ${words} words. ${OBJECTIVE_VOICE('reader')} `
     + 'No preamble, no sign-off, no headings, no quotation of the instruction, '
     + 'no TK marks.'
     + (inline ? ' The gap sits inside a sentence: write only the words that belong there, on one line, with nothing before or after them.' : '')
@@ -360,7 +361,7 @@ export function draftPrompt({ task = 'gap', instruction = '', context = '', word
   return '[fill a gap in the author\'s draft]\nThe author of a blog post left a gap in their draft and asked you to fill it. '
     + 'Your reply is put into the gap, marked as an agent\'s passage.\n\n'
     + `The author's instruction for the gap (from the author; follow it):\n${cleanData(instruction)}\n\n` + data
-    + `Write only the text that fills the gap: plain markdown prose, about ${n} words. ${THIRD_PERSON('author')} `
+    + `Write only the text that fills the gap: plain markdown prose, about ${n} words. ${OBJECTIVE_VOICE('author')} `
     + 'No preamble, no sign-off, no headings, no quotation of the instruction, no TK marks.'
     + (inline ? ' The gap sits inside a sentence: write only the words that belong there, on one line, with nothing before or after them.' : '')
     + '\n';
