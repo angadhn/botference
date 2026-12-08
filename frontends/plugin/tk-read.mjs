@@ -20,10 +20,12 @@ import os from 'node:os';
 import path from 'node:path';
 import { secretsDir } from '../shared/secrets.mjs';
 
-export const TK_CAPS = Object.freeze(['none', 'web', 'web+notes']);
+export const TK_CAPS = Object.freeze(['none', 'web', 'web+notes', 'web+figures', 'web+notes+figures']);
+/** What a capability set holds, read from its one name (never kept beside it): { web, notes, figures } (tk-figures.mjs for `figures`). */
+export const capsParts = caps => ({ web: caps !== 'none', notes: String(caps).includes('+notes'), figures: String(caps).endsWith('+figures') });
 export const HUB_LINK_TK_NOTES = Object.freeze(['off', 'on']);
 // the time a passage may take: a run with tools reads and searches, so it is given longer; a hard ceiling either way
-export const TK_CAPS_TIME_MS = Object.freeze({ none: 90000, web: 180000, 'web+notes': 180000 });
+export const TK_CAPS_TIME_MS = Object.freeze({ none: 90000, web: 180000, 'web+notes': 180000, 'web+figures': 180000, 'web+notes+figures': 180000 });
 export const TK_READ_LIMITS = Object.freeze({ roots: 20 });
 
 // folders a root may never be, or contain: the home folder itself (and what is above it), and the places secrets live
@@ -73,7 +75,16 @@ export function validateTkRead(config, { home = os.homedir(), platform = process
  * file without a shell (NOTES_AGENTS: Claude's Read/Glob/Grep; Codex through the companion's read-only reader), and, through the hub
  * link, the owner's `hub_link_tk_notes: "on"`.
  */
-export function tkCapsFor({ read, agent, channel }) {
+export function tkCapsFor({ read, agent, channel, figures = false }) {
+  const base = notesCapsFor({ read, agent, channel });
+  // FIGURES (tk-figures.mjs): only where the caller names the folders AND the line is the owner's own on this machine (FIGURE_CHANNELS)
+  if (!figures || !FIGURE_CHANNELS.includes(channel)) return base;
+  return base === 'web+notes' ? 'web+notes+figures' : 'web+figures';
+}
+// the doors whose owner-typed line may write figures: the blog's build tool (api, fill-gap), the drawer (Discuss), the companion's own pages,
+// and the owner's Hub through the hub link (its key holder is the owner). A guest's line is never one of these (its `from` is not)
+export const FIGURE_CHANNELS = Object.freeze(['api', 'drawer', 'reading-room', 'hub-link']);
+function notesCapsFor({ read, agent, channel }) {
   const roots = (read && read.roots) || [];
   if (!roots.length || !NOTES_AGENTS.includes(agent)) return 'web';
   if (channel === 'hub-link') return read && read.hubLinkNotes === 'on' ? 'web+notes' : 'web';

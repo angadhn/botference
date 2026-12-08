@@ -19,7 +19,7 @@ const tmp = () => fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'bfp-tkr
 const mac = process.platform === 'darwin' && fs.existsSync('/usr/bin/sandbox-exec');
 
 test('the capability sets: one named list, chosen by one function from the settings, the agent and the channel', () => {
-  assert.deepEqual(T.TK_CAPS, ['none', 'web', 'web+notes']);
+  assert.deepEqual(T.TK_CAPS, ['none', 'web', 'web+notes', 'web+figures', 'web+notes+figures']);
   const roots = { roots: ['/x'], hubLinkNotes: 'off' };
   assert.equal(T.tkCapsFor({ read: roots, agent: 'claude', channel: 'drawer' }), 'web+notes');
   assert.equal(T.tkCapsFor({ read: roots, agent: 'claude', channel: 'api' }), 'web+notes', 'fill-gap and tools on the machine');
@@ -33,7 +33,7 @@ test('the capability sets: one named list, chosen by one function from the setti
   assert.equal(T.tkCapsFor({ read: roots, agent: 'codex', channel: '' }), 'web', 'an unknown door: the web only');
   assert.equal(T.tkCapsFor({ read: roots, agent: 'someone-else', channel: 'drawer' }), 'web');
   assert.equal(T.tkCapsFor({ read: { roots: [], hubLinkNotes: 'on' }, agent: 'claude', channel: 'drawer' }), 'web', 'no roots: no notes (no default guessed)');
-  assert.deepEqual(T.TK_CAPS_TIME_MS, { none: 90000, web: 180000, 'web+notes': 180000 });
+  assert.deepEqual(T.TK_CAPS_TIME_MS, { none: 90000, web: 180000, 'web+notes': 180000, 'web+figures': 180000, 'web+notes+figures': 180000 });
   // FAIL CLOSED: a gap that does not say who wrote its instruction (written before `from`), or says something unknown, is web only
   for (const channel of [undefined, '', 'bogus', 'hub', null]) assert.equal(T.tkCapsFor({ read: { ...roots, hubLinkNotes: 'on' }, agent: 'claude', channel }), 'web', String(channel));
   assert.deepEqual(T.MACHINE_CHANNELS, ['drawer', 'reading-room', 'api']);
@@ -248,7 +248,7 @@ test('Codex notes: under the real wrapper a program reads the roots and nothing 
     for (const f of [path.join(root, 'yard.md'), path.join(base, 'canary.txt'), path.join(home, 'secret.txt')]) assert.notEqual(webUnder('/bin/cat', [f]).status, 0, `${f}: a web run reads no notes and no other temp folder`);
     assert.ok(webUnder('/bin/cat', [path.join(home, '.codex', 'auth.json')]).status === 0);
     // THE RUN NAMES THE PROFILE, and what does not fit it is refused: never another profile unsaid
-    assert.deepEqual(O.CODEX_RUNS, ['plain', 'web-helper', 'notes']);
+    assert.deepEqual(O.CODEX_RUNS, ['plain', 'web-helper', 'notes', 'figures', 'notes+figures']);
     const plain = O.codexJail({ env: { HOME: home }, work, out, bin: '/bin/cat' });
     assert.deepEqual(plain.argv.slice(0, 3), [O.SANDBOX_EXEC, '-f', O.CODEX_JAIL_PROFILE], 'plain: the profile as shipped, argument for argument');
     assert.throws(() => O.codexJail({ env: { HOME: home }, work, out, bin: '/bin/cat', run: 'anything' }), /no such run/);

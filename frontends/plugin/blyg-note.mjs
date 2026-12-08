@@ -29,6 +29,7 @@ import { isWebUrl, passageWords } from './blyg.mjs';
 import { isBotAuthor, hasMention } from './chat.mjs';
 import { stripMore } from './more.mjs';
 import { withRuns } from './export.mjs';
+import { FIGURE_PATH_RE } from './tk-figures.mjs';
 import { ownerTyped, AGENT_TEXT_MODES, READER_HAND_MODES, generatedLines, studioInstruction, handOf } from './tkgaps.mjs';
 import { urlRefusal } from './netguard.mjs';
 import { bookCiteOf, citationText, escapePassageLine, byReference, labelOf, readVersion, responseOf, RESPONSE_MODES, canRespond, TK_MARK } from './note-quotes.mjs';
@@ -557,7 +558,9 @@ export const generatedEntry = (g, format = NEW_PASSAGE_FORMAT) => ({ ...(g.model
   agent: g.agent === 'codex' ? 'codex' : 'claude',
   // (the publish path's only: the passage's agent read the owner's notes (tkgaps `used`: notes or both), which forces a look before
   // it is published, blyg-run LOOK_FORCED `notes-read`; never written into the note)
-  ...(['notes', 'both'].includes(g.used) ? { notes_read: true } : {}) });
+  ...(['notes', 'both'].includes(g.used) ? { notes_read: true } : {}),
+  // (the figure files the passage made, tk-figures.mjs: written into the note as `blyg_figures`, never in blyg_generated)
+  ...(Array.isArray(g.figures) && g.figures.length ? { figures: g.figures.map(f => String(f.path)).filter(p => FIGURE_PATH_RE.test(p)) } : {}) });
 // a placeholder for a scope while the owner's own words around it are made safe (private-use characters, never in a placeholder twice)
 const HOLD_A = '\ue000';
 const HOLD_B = '\ue001';
@@ -870,6 +873,9 @@ export function blygKeyLines({ sources = [], stubOf = null, generated = [], sile
   // one entry per agent-written passage, in note order (tkgaps.generatedLines: model, at, edited_by_author, format)
   for (const l of generatedLines(generated)) out.push(...l.split('\n'));
   if (generated.length) out.push(`blyg_prompts: ${promptsMove(DEFAULT_PROMPTS, prompts)}`);
+  // the figure files the agent passages made, as the site's publisher carries them with the note (blyg-publish: `blyg_figures`)
+  const figures = [...new Set(generated.flatMap(e => (e && Array.isArray(e.figures) ? e.figures : [])).filter(p => FIGURE_PATH_RE.test(p)))];
+  if (figures.length) out.push('blyg_figures:', ...figures.map(p => `  - ${yamlString(p)}`));
   // the addresses the owner typed bare and this writer made clickable (linkBareUrls): the site never makes them references
   const silent = [...new Set(silentLinks.map(u => safeWebUrl(u)).filter(Boolean))];
   if (silent.length) out.push('blyg_silent_links:', ...silent.map(u => `  - ${yamlString(u)}`));

@@ -94,7 +94,7 @@ export function watchRequest(text) {
 }
 
 export async function askWithMedia(prompt, options, { ask, instruction = '', context = '', url = '', read = readTweet, watch = watchVideo, now = Date.now } = {}) {
-  const links = ['web', 'web+notes'].includes(options.caps) ? mediaLinks(instruction, context, url) : [];
+  const links = options.caps !== 'none' && options.caps !== undefined ? mediaLinks(instruction, context, url) : [];
   if (!links.length) return ask(prompt, options);
   const deadline = now() + MEDIA_LIMITS.totalMs;
   const reports = await Promise.all(links.filter(x => x.kind === 'tweet').slice(0, MEDIA_LIMITS.tweets).map(x => read(x.url)));

@@ -107,3 +107,84 @@ test('fill-gap: a wikilink in the answer is reduced to its visible text (no cata
     assert.equal(r.out.text, 'See my note and Other; matrix[[0]] stays, `[[code]]` stays.', agent);
   }
 });
+
+// ---- figures (tk-figures.mjs): the caller names the essay's three folders ----
+function blogDirs(name = 'essay') {
+  const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'bf-fillfig-')));
+  made.push(base);
+  return { base, name, dirs: { code: `${base}/_code/${name}`, plots: `${base}/assets/plots/${name}`, imgs: `${base}/assets/imgs/${name}` } };
+}
+test('fill-gap with figures: Claude is given the file tools narrowed to the three folders, the guidance, and what it wrote is checked afterwards', () => {
+  const root = setup(null);
+  const b = blogDirs();
+  fs.mkdirSync(b.dirs.plots, { recursive: true });
+  fs.writeFileSync(path.join(root, 'log.write'), JSON.stringify([
+    { path: `${b.dirs.plots}/sine.html`, content: '<html><script>var a=1;</script></html>' },
+    { path: `${b.dirs.plots}/evil.html`, content: '<script src="https://evil.example/x.js"></script>' },
+    { path: `${b.dirs.plots}/run.sh`, content: 'rm -rf /' },
+    { path: `${b.dirs.plots}/out.html`, link: '/etc/hosts' },
+  ]));
+  const r = fill(root, { agent: 'claude', instruction: 'plot y = a*sin(x) with a slider for a', context: 'x [GAP]', figures: { name: b.name, dirs: b.dirs } });
+  assert.equal(r.status, 0, JSON.stringify(r.out));
+  assert.deepEqual(r.out.figures.map(f => f.path), ['assets/plots/essay/sine.html']);
+  assert.deepEqual(r.out.figures_removed.map(f => f.path).sort(), ['assets/plots/essay/evil.html', 'assets/plots/essay/out.html', 'assets/plots/essay/run.sh']);
+  assert.deepEqual(fs.readdirSync(b.dirs.plots), ['sine.html']);
+  const { argv, input } = r.log[0];
+  const settings = JSON.parse(argv[argv.indexOf('--settings') + 1]).permissions;
+  assert.ok(settings.allow.includes(`Write(/${b.dirs.plots}/*.html)`));
+  assert.ok(!settings.allow.some(a => a.includes('/etc') || a === 'Write' || a === 'Bash'));
+  assert.ok(input.includes('FIGURES.') && input.includes(`assets/plots/${b.name}/`));
+  assert.ok(argv.includes('--add-dir') && argv.includes(`${b.base}/assets/plots`));
+});
+
+test('fill-gap with figures and a plots interpreter set: the run is approved (Bash for it only), the answer says so, the guidance names the machine; not set, none of that', () => {
+  const root = setup(null);
+  const py = path.join(fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'bf-py-'))), 'bin', 'python');
+  made.push(path.dirname(path.dirname(py)));
+  fs.mkdirSync(path.dirname(py), { recursive: true }); fs.copyFileSync('/bin/sh', py);
+  const b = blogDirs();
+  const r = fill(root, { agent: 'claude', instruction: 'plot y = sin(x)', context: 'x [GAP]', figures: { name: b.name, dirs: b.dirs } }, { BOTFERENCE_PLOTS_PYTHON: py });
+  assert.equal(r.status, 0, JSON.stringify(r.out));
+  assert.equal(r.out.exec, 'approved-run');
+  const { argv, input, cwd } = r.log[0];
+  const settings = JSON.parse(argv[argv.indexOf('--settings') + 1]).permissions;
+  assert.ok(argv[argv.indexOf('--tools') + 1].split(',').includes('Bash'));
+  assert.ok(settings.allow.includes(`Bash(${py} *)`) && settings.deny.includes('Bash(git *)') && !settings.deny.includes('Bash'));
+  assert.ok(settings.allow.includes(`Write(/${b.dirs.imgs}/*.png)`), 'a run may write a picture');
+  assert.ok(input.includes('YOU MAY RUN CODE') && input.includes(py) && input.includes('THEN RUN YOUR SCRIPT'));
+  assert.equal(cwd, b.dirs.code, 'started in the essay\'s code folder');
+  assert.ok(argv.join(' ').includes(`(literal "${fs.realpathSync(py)}")`) || argv.some(a => a.includes('process-exec')), 'the wrapper allows the interpreter');
+  // the same request with nothing set: as before
+  const root2 = setup(null);
+  const r2 = fill(root2, { agent: 'claude', instruction: 'plot y = sin(x)', context: 'x [GAP]', figures: { name: b.name, dirs: b.dirs } }, { BOTFERENCE_PLOTS_PYTHON: '' });
+  assert.ok(!('exec' in r2.out));
+  assert.ok(!r2.log[0].argv[r2.log[0].argv.indexOf('--tools') + 1].split(',').includes('Bash') && !r2.log[0].input.includes('YOU MAY RUN CODE'));
+  // set in the companion's own config.json instead of the environment
+  const root3 = setup(null);
+  fs.writeFileSync(path.join(root3, '.botference', 'plugin', 'config.json'), JSON.stringify({ plots_python: py }));
+  const r3 = fill(root3, { agent: 'claude', instruction: 'plot y = sin(x)', context: 'x [GAP]', figures: { name: b.name, dirs: b.dirs } }, { BOTFERENCE_PLOTS_PYTHON: '' });
+  assert.equal(r3.out.exec, 'approved-run');
+  // never for a gap without figures
+  assert.ok(!('exec' in fill(setup(null), { agent: 'claude', instruction: 'x', context: 'x [GAP]' }, { BOTFERENCE_PLOTS_PYTHON: py }).out));
+});
+
+test('fill-gap WITHOUT figures: no file tool, no guidance (a gap is exactly what it was)', () => {
+  const root = setup(null);
+  const r = fill(root, { agent: 'claude', instruction: 'explain it', context: 'x [GAP]' });
+  assert.equal(r.status, 0);
+  assert.ok(!('figures' in r.out));
+  const { argv, input } = r.log[0];
+  assert.ok(!argv.join(' ').includes('Write(') && !input.includes('FIGURES.'));
+  assert.ok(JSON.parse(argv[argv.indexOf('--settings') + 1]).permissions.deny.includes('Write'));
+});
+
+test('fill-gap figures: a bad grant is refused before anything runs; a note task takes none', () => {
+  const root = setup(null);
+  const b = blogDirs();
+  for (const figures of [{ name: b.name, dirs: { ...b.dirs, code: '/tmp/elsewhere' } }, { name: '../x', dirs: b.dirs }, 'yes', { name: b.name }]) {
+    const r = fill(root, { agent: 'claude', instruction: 'plot it', context: 'x [GAP]', figures });
+    assert.equal(r.status, 2, JSON.stringify(r.out));
+    assert.equal(r.log.length, 0);
+  }
+  assert.equal(fill(root, { agent: 'claude', task: 'note', context: 'x', figures: { name: b.name, dirs: b.dirs } }).status, 2);
+});
