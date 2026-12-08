@@ -224,7 +224,7 @@ test('C: an ordinary turn â€” first or later, on a thread or on the page chat â€
   assert.match(block, /look it up there and READ the relevant part before you answer/);
   assert.match(block, /If it is not in the library, say so in one sentence and say the answer is from memory/);
   assert.match(block, /do not fetch a copy of a book from the web/);
-  assert.ok(block.split('\n').length <= 10 && block.length < 1700, 'a few lines, not a wall: ' + block.length);
+  assert.ok(block.split('\n').length <= 10 && block.length < 1800, 'a few lines, not a wall: ' + block.length);
 });
 test('C: the four turns that are about no page (summary, card, tidy, library) do not carry it', () => {
   const block = chat.shelfBlock(store.DIR);

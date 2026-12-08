@@ -183,6 +183,7 @@ export const HUB_LINK_ROUTES = Object.freeze({
   'library-section': Object.freeze({ path: '/hub-link/library-section', does: 'one section\'s text (a PDF page, a book chapter) with the threads placed in it' }),
   'library-figure': Object.freeze({ path: '/hub-link/library-figure', does: 'one raster picture of a book (a figure) or of a PDF page, whole or refused, in base64' }),
   'library-place': Object.freeze({ path: '/hub-link/library-place', does: 'keeps where the owner is in a book or paper (section and offset)' }),
+  'library-holding': Object.freeze({ path: '/hub-link/library-holding', does: 'frees up space for a document on the Not reading shelf by moving its saved text and pictures to a trash folder (plan, trim, restore), or lists and empties the old trash' }),
   'library-bookmark': Object.freeze({ path: '/hub-link/library-bookmark', does: 'adds, renames or removes a bookmark in a book or paper (kept beside the records); answers the document\'s bookmarks' }),
   'library-notes': Object.freeze({ path: '/hub-link/library-notes', does: 'a book or paper\'s running note (a draft in the owner\'s site): its status, whether comments are added to it, its title' }),
   'library-shelf': Object.freeze({ path: '/hub-link/library-shelf', does: 'puts a book or paper on the shelf reading or not-reading (kept beside the records)' }),
@@ -191,7 +192,7 @@ export const HUB_LINK_ROUTES = Object.freeze({
   image: Object.freeze({ path: '/hub-link/image', does: 'saves a picture into the site\'s image folder (metadata taken out) and answers its address for the markdown', body: 'image' }),
 });
 /** The routes of the Library's reader: read only (a place is the one write, to its own file). */
-export const LIBRARY_ROUTE_NAMES = Object.freeze(['library', 'library-doc', 'library-section', 'library-figure', 'library-place', 'library-shelf', 'library-notes', 'library-bookmark']);
+export const LIBRARY_ROUTE_NAMES = Object.freeze(['library', 'library-doc', 'library-section', 'library-figure', 'library-place', 'library-shelf', 'library-notes', 'library-bookmark', 'library-holding']);
 /** The routes that only read, and are asked once per drawn picture or plot: they share the Library's per-minute allowance and need no readable reply records. */
 export const READ_ROUTE_NAMES = Object.freeze([...LIBRARY_ROUTE_NAMES, 'figure']);
 const ROUTE_BY_PATH = new Map(Object.entries(HUB_LINK_ROUTES).map(([name, r]) => [r.path, name]));
@@ -886,6 +887,19 @@ export function createHubLink(deps) {
       if (!(typeof data.key === 'string' && /^[0-9a-f]{40}$/.test(data.key))) return { status: 400, body: { ok: false, error: 'key must be a record key from library' } };
       const r = deps.library.doc(data.key);
       return r.code ? { status: 404, body: { ok: false, error: r.code, say: HUB_LINK_SAY['unknown-library'] } } : { status: 200, body: { ok: true, ...r, ...(deps.libraryNotes ? { notes: deps.libraryNotes.status(data.key) } : {}) } };
+    },
+    async 'library-holding'(data) {
+      if (!deps.space) return { status: 404, body: { ok: false, error: 'not found' } };
+      const ops = ['plan', 'trim', 'restore', 'trash', 'empty'];
+      if (!ops.includes(data.op)) return { status: 400, body: { ok: false, error: `op must be one of ${ops.join(', ')}` } };
+      if (data.op === 'trash' || data.op === 'empty') {
+        if (data.op === 'empty' && typeof data.dry !== 'boolean') return { status: 400, body: { ok: false, error: 'dry must be true or false' } };
+        const r = data.op === 'trash' ? { ok: true, entries: deps.space.trashList() } : deps.space.purge({ dry: data.dry });
+        return { status: 200, body: { ...r, ok: true } };
+      }
+      if (!(typeof data.key === 'string' && /^[0-9a-f]{40}$/.test(data.key))) return { status: 400, body: { ok: false, error: 'key required' } };
+      const r = deps.space[data.op](data.key);
+      return r.code ? { status: r.code === 'unknown' ? 404 : r.code === 'failed' ? 500 : 409, body: { ok: false, error: r.code, say: r.say } } : { status: 200, body: { ...r, ok: true } };
     },
     async 'library-bookmark'(data) {
       if (!deps.library) return { status: 404, body: { ok: false, error: 'not found' } };

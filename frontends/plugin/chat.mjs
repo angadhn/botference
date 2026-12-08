@@ -270,7 +270,7 @@ companion refuses file-writing outright.`;
 export function shelfBlock(dir) {
   return `[the reader's library]
 Their other documents (books, papers, pages they have read) are on this machine, under ${dir} :
-  index.json — one row per document, keyed by <key>: {url, title, author, kind (article|pdf|gdocs|book), tags; a paper also text_layer (text|scanned|mixed), arxiv_id, doi, source}. Grep it for a title or an author.
+  index.json — one row per document, keyed by <key>: {url, title, author, kind (article|pdf|gdocs|book), tags; a paper also text_layer (text|scanned|mixed), arxiv_id, doi, source}. Grep it for a title or an author. trimmed:true = its text and pictures are not here now (moved to save space; opening it again brings them back): say so.
   snapshots/<key>.html — the full text, one <section> per page ("Page N") or per book chapter ("Section N: title", N counting the book's files in reading order, so match the printed title too). A book's figures are image files named in its snapshot as "[figure <key>-figs/<file>: caption]", under snapshots/ ; open one to look at it.
   snapshots/<key>-p<N>.png (or .jpg) — a picture of page N of a paper, one for every page.
   snapshots/<key>-src/ — the author's LaTeX, only where the row says source "held"; manifest.json names the main .tex.

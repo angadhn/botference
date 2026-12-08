@@ -79,6 +79,7 @@ import { listPosts, readPost } from './hub-posts.mjs';
 import { createHubLink, HUB_LINK_REPLIES_FILE, HUB_COMPOSE_TITLE, composeUrlOf, blocksOf as hubBlocksOf } from './hub-link.mjs';
 import { createLibrary } from './hub-library.mjs';
 import { createLibraryNotes } from './library-notes.mjs';
+import { createLibrarySpace } from './library-space.mjs';
 import { createClipper } from './clip.mjs';
 import { validateClippings, listClippings, findClipping, passageInClipping, passageOfClipping, clippingPublishable } from './clippings.mjs';
 import { createSpeech } from './hub-speech.mjs';
@@ -3436,7 +3437,8 @@ const hubPosts = {
     } });
   },
 };
-const hubLibrary = createLibrary({ store, blocksOf: hubBlocksOf });
+const hubLibrary = createLibrary({ store, blocksOf: hubBlocksOf, sizes: keys => hubSpace.freeableFor(keys) });
+const hubSpace = createLibrarySpace({ store, shelfOf: key => hubLibrary.shelfOf(key), kindOk: key => hubLibrary.has(key) });
 const hubLibraryNotes = createLibraryNotes({ store });
 const hubLink = createHubLink({
   posts: hubPosts,
@@ -3444,6 +3446,7 @@ const hubLink = createHubLink({
   // a plot an agent made, for the Hub's preview: read by the same function as GET /figure (tk-figure-serve.mjs)
   figures: rel => { const home = validateHome(store.readConfig().blyg_home); return readFigure(home.ok && home.settings && home.settings.top, rel); },
   libraryNotes: hubLibraryNotes,
+  space: hubSpace,
   bindLibrary: ({ key, section, quote, start }) => {
     const b = hubLibrary.bind(key, { section, quote, start });
     return b.ok ? { verdict: 'verified', url: b.url, library: key, anchor: b.anchor, text: b.text }
@@ -3599,6 +3602,11 @@ function ensureLibrary(url) {
 // owner is the only person who can reach the port.
 // owner-only: the acts that spend the owner's machine (bots, relays) or write
 // outside .botference (the Obsidian vault), plus destroying other people's work
+// a document whose text and pictures were moved to the trash (library-space.mjs) is `full` again the moment the reader sends them again: opening it in
+// the extension re-saves them, and the record (its threads, ids) is not touched by that: only the holding moves, through the one function
+function backOnMachine(url) {
+  try { const k = store.pageKey(url); if (store.holdingOf(k) === 'trimmed') store.setHolding(k, 'full'); } catch (e) { console.warn(`[holding] ${String((e && e.message) || e).slice(0, 100)}`); }
+}
 function notOwner(req, res) {
   if (hosted.isOwner(req)) return false;
   req.resume(); // the body is never read: drain it so the client sees the 403
@@ -5730,6 +5738,7 @@ export function handler(req, res) {
       const key = store.pageKey(data.url);
       const kept = html.replace(/\[figure (fig-[0-9a-f]{12}\.(?:png|jpg|gif|webp))/g, `[figure ${key}-figs/$1`);
       store.saveSnapshot(data.url, kept, typeof data.sig === 'string' ? data.sig : '');
+      backOnMachine(data.url);
       // a paper: text or scan, its arXiv id and DOI, and its source asked for (paper-source.mjs notePaperSaved)
       const paper = isPaper ? notePaperSaved(data.url, { html: kept, pages: data.pages, meta: String(data.meta || '').slice(0, 2000) }) : null;
       if (paper && paper.source === 'wanted' && paperSourcePolicy() === 'auto') paperQueue.enqueue(data.url);
@@ -5754,6 +5763,7 @@ export function handler(req, res) {
       try { buf = Buffer.from(raw, 'base64'); } catch { buf = Buffer.alloc(0); }
       if (!buf.length) return fail(res, 400, 'image data required');
       const r = store.saveBookFigure(data.url, buf, String(data.name || ''));
+      if (r.ok && r.stored) backOnMachine(data.url);
       if (!r.ok) return ok(res, { stored: false, reason: r.reason });
       return ok(res, { stored: r.stored, name: r.name, bytes: buf.length });
     });
@@ -5790,6 +5800,7 @@ export function handler(req, res) {
       const ext = pngLike(buf) ? 'png' : (jpegLike(buf) ? 'jpg' : '');
       if (!ext) return fail(res, 400, 'not a PNG or JPEG');
       const r = store.savePageImage(data.url, n, buf, ext);
+      if (r && r.stored) backOnMachine(data.url);
       return ok(res, {
         stored: r.stored, unchanged: r.unchanged, page: n,
         bytes: buf.length, path: r.file, ...(r.reason ? { reason: r.reason } : {}),

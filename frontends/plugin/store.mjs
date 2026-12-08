@@ -470,6 +470,35 @@ export function readPageByKey(key) {
   return raw && raw.url ? readPage(raw.url) : null;
 }
 
+// --- a document's HOLDING: whether its heavy, regenerable parts are on this machine -------------------------
+// ONE field with one named list. `full`: the saved text, its page pictures, a book's figures and a paper's LaTeX are here. `trimmed`: they were
+// MOVED to the trash folder (library-space.mjs) to free the disk, and the record (every thread, quote, anchor, id), the shelf, the place, the
+// bookmarks and the notes are all still here. It is its own small file (`library-holdings.json`, 0600, only the trimmed ones), never on the page
+// record: a record is the conversation's and a write there bumps `updated_at` (every list's order) and rewrites the thread JSON. The one function
+// that moves it is setHolding, which refuses anything not in HOLDING_MOVES. The index row says `trimmed: true` so an agent knows a missing
+// snapshot is on purpose.
+export const HOLDINGS = Object.freeze(['full', 'trimmed']);
+export const HOLDING_MOVES = Object.freeze({ full: ['trimmed'], trimmed: ['full'] });
+const HOLDINGS_FILE = path.join(DIR, 'library-holdings.json');
+const readHoldings = () => { const h = readJson(HOLDINGS_FILE, {}); return h && typeof h === 'object' && !Array.isArray(h) ? h : {}; };
+export const holdingOf = key => (readHoldings()[safeKey(key)] === 'trimmed' ? 'trimmed' : 'full');
+/** The one place a holding changes. → { ok, from, to } | { ok: false, reason }. Moving to where it already is is refused, never silent. */
+export function setHolding(key, to) {
+  const k = safeKey(key);
+  if (k.length !== 40) return { ok: false, reason: 'not a document key' };
+  if (!HOLDINGS.includes(to)) return { ok: false, reason: `no such holding: ${String(to).slice(0, 20)}` };
+  const from = holdingOf(k);
+  if (!HOLDING_MOVES[from].includes(to)) return { ok: false, reason: `a document held ${from} does not become ${to}`, from };
+  const all = readHoldings();
+  const idx = readIndex();
+  for (const x of Object.keys(all)) if (!idx[x] && x !== k) delete all[x];
+  if (to === 'trimmed') all[k] = 'trimmed'; else delete all[k];
+  writeJson(HOLDINGS_FILE, all, { mode: 0o600 });
+  // the index row says it too, without touching the record or its recency
+  if (idx[k]) { if (to === 'trimmed') idx[k].trimmed = true; else delete idx[k].trimmed; writeIndex(idx); }
+  return { ok: true, from, to };
+}
+
 // the index is derived state: rewritten from the page record on every save,
 // so a hand-deleted page file can never leave a phantom row behind
 export function savePage(page) {
@@ -502,6 +531,8 @@ export function savePage(page) {
     ...(page.arxiv_id ? { arxiv_id: page.arxiv_id, ...(page.arxiv_version ? { arxiv_version: page.arxiv_version } : {}) } : {}),
     ...(page.doi ? { doi: page.doi } : {}),
     ...(page.source_state && page.source_state !== 'none' ? { source: page.source_state } : {}),
+    // its text and pictures were moved off this machine to free the disk (library-space.mjs): kept in the row so an agent says so
+    ...(holdingOf(pageKey(page.url)) === 'trimmed' ? { trimmed: true } : {}),
     // omitted rather than empty: most pages have none, and the index is read
     // on every list draw
     ...(tags.length ? { tags } : {}),

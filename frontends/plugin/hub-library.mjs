@@ -129,7 +129,7 @@ export function indexOfSections(sections) {
  * deps: { store (the companion's store.mjs namespace), blocksOf(msg) → { blocks, cut } (hub-link.mjs), dir (the data folder, for the
  * places file), now() }.
  */
-export function createLibrary({ store, blocksOf = () => ({ blocks: [], cut: false }), dir = store.DIR, now = () => new Date() }) {
+export function createLibrary({ store, blocksOf = () => ({ blocks: [], cut: false }), dir = store.DIR, now = () => new Date(), sizes = null }) {
   const placesFile = path.join(dir, 'library-places.json');
   const shelvesFile = path.join(dir, 'library-shelves.json');
   const bookmarksFile = path.join(dir, 'library-bookmarks.json');
@@ -164,11 +164,13 @@ export function createLibrary({ store, blocksOf = () => ({ blocks: [], cut: fals
     const n = Math.max(1, Math.min(Number(limit) || LIBRARY_LIMITS.page, LIBRARY_LIMITS.page));
     const from = Math.max(0, Number(offset) || 0);
     const places = readJson(placesFile, {}) || {};
+    const pageKeys = rows.slice(from, from + n).map(([k]) => k);
+    const freeable = shelf === 'not-reading' && sizes ? sizes(pageKeys) : {};
     const shown = rows.slice(from, from + n).map(([key, v]) => {
       const page = store.readPageByKey(key);
       const open = page ? (page.threads || []).filter(isOpen).length : 0;
       return { key, title: line(v.title, LIBRARY_LIMITS.titleChars) || '(untitled)', ...(v.author ? { author: line(v.author, LIBRARY_LIMITS.authorChars) } : {}), kind: v.kind,
-        shelf: shelfOf(key, shelves), ...(places[key] && places[key].label ? { place: line(places[key].label, 90) } : {}), open_threads: open, has_text: store.hasSnapshot(key) && textSections(docOf(key)).length > 0, updated_at: String(v.updated_at || '') };
+        shelf: shelfOf(key, shelves), ...(store.holdingOf(key) === 'trimmed' ? { holding: 'trimmed' } : (freeable[key] > 0 ? { freeable: freeable[key] } : {})), ...(places[key] && places[key].label ? { place: line(places[key].label, 90) } : {}), open_threads: open, has_text: store.hasSnapshot(key) && textSections(docOf(key)).length > 0, updated_at: String(v.updated_at || '') };
     });
     return { total: rows.length, next: from + n < rows.length ? from + n : null, books: shown };
   }
@@ -213,6 +215,14 @@ export function createLibrary({ store, blocksOf = () => ({ blocks: [], cut: fals
     return { id: String(t.id), status: store.isResolved(t) ? 'resolved' : 'open', quote: String(t.quote || '').slice(0, LIBRARY_LIMITS.quoteChars),
       anchored: !where.unanchored, ...(where.unanchored ? {} : { start: where.start, end: where.end }), msgs };
   }
+  // a TRIMMED document has no text to place its comments in: they are listed by where the record says they were made (a paper's page, a book's chapter),
+  // each with its quoted passage, in reading order. Nothing is read from the saved text, because there is none.
+  function keptThreads(page, kind) {
+    const label = t => (kind === 'pdf' ? (Number(t.page) > 0 ? `p. ${Number(t.page)}` : '') : (Number(t.chapter_no) > 0 ? `ch. ${Number(t.chapter_no)}${t.section ? `, ${line(t.section, 50)}` : ''}` : line(t.section, 60)));
+    const at = t => (kind === 'pdf' ? Number(t.page) || 0 : Number(t.chapter_no) || 0);
+    return (page.threads || []).filter(t => t && (t.msgs || []).length).sort((a, b) => at(a) - at(b))
+      .slice(0, LIBRARY_LIMITS.threadsMax).map(t => ({ ...threadView(t, { unanchored: true }), label: label(t) }));
+  }
   function placements(page, doc, kind) {
     return (page.threads || []).filter(t => t && (t.msgs || []).length).map(t => ({ t, where: place(t, doc, kind) }));
   }
@@ -236,6 +246,7 @@ export function createLibrary({ store, blocksOf = () => ({ blocks: [], cut: fals
     const pics = kind === 'pdf' ? store.pageImagesOf(key) : [];
     return { key, kind, title: line(page.title, LIBRARY_LIMITS.titleChars) || '(untitled)',
       ...(page.article_meta && page.article_meta.author ? { author: line(page.article_meta.author, LIBRARY_LIMITS.authorChars) } : {}),
+      holding: store.holdingOf(key), ...(store.holdingOf(key) === 'trimmed' ? { kept: keptThreads(page, kind) } : {}),
       has_text: secs.length > 0, notice: d.notice,
       sections: secs.slice(0, LIBRARY_LIMITS.sectionsMax).map(s => ({ n: s.n, title: s.title, ...(counts[s.n] ? { open: counts[s.n] } : {}) })),
       sections_cut: secs.length > LIBRARY_LIMITS.sectionsMax, unplaced, pictures: pics.length,
@@ -422,5 +433,5 @@ export function createLibrary({ store, blocksOf = () => ({ blocks: [], cut: fals
     return { ok: true, url: page.url, anchor, text: rawOf(sec) };
   }
 
-  return { list, doc, section, figure, getPlace, setPlace, bookmark, bookmarksOf, setShelf, shelfOf, bind, docOf };
+  return { has: key => kindOk(pageOf(key)), list, doc, section, figure, getPlace, setPlace, bookmark, bookmarksOf, setShelf, shelfOf, bind, docOf };
 }

@@ -386,7 +386,7 @@ test('F: the shelf block says where the pictures and the LaTeX are, the cheap or
   assert.match(b, /read the LaTeX if there is some, else look at the page picture/);
   assert.match(b, /text_layer "scanned" has pictures only/);
   assert.match(b, /text_layer \(text\|scanned\|mixed\), arxiv_id, doi, source/);
-  assert.ok(b.split('\n').length <= 10 && b.length < 1700, `${b.split('\n').length} lines, ${b.length} chars`);
+  assert.ok(b.split('\n').length <= 10 && b.length < 1800, `${b.split('\n').length} lines, ${b.length} chars`);
 });
 
 // ---- G ------------------------------------------------------------------------
