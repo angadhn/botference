@@ -51,6 +51,7 @@ import { runOneShot, codexJail, claudeJail, CLAUDE_FETCH_RULES_VERSION } from '.
 import { validateTkRead, tkCapsFor, ownerHosts, capsParts, FIGURE_CHANNELS } from './tk-read.mjs';
 import { checkGrant, figureDirs, figureNameTaken, essayNameFor } from './tk-figures.mjs';
 import { execFor, grantForRun } from './tk-exec.mjs';
+import { readFigure, figureHeaders } from './tk-figure-serve.mjs';
 import { loadCatalogue } from './tk-links.mjs';
 import { spawn as spawnChild, execFileSync } from 'node:child_process';
 import { loadHostedAuth, createAccess, AccessConfigError, connectionRecord, connectionLive, verdictOfRequest } from './access.mjs';
@@ -4196,6 +4197,16 @@ export function handler(req, res) {
       by: q.get('by') || '',
     });
     return res.writeHead(200, viewHead(nonce, html)).end(html);
+  }
+
+  // A PLOT THE AGENT MADE, shown live (tk-figure-serve.mjs): the owner only, one file of the site checkout's plots tree, checked by the
+  // limits of tk-figures, answered with a CSP that sandboxes it (an opaque origin, scripts only) and no caching
+  if (req.method === 'GET' && url === '/figure') {
+    if (!hosted.isOwner(req)) return fail(res, 404, 'unknown page');
+    const home = validateHome(store.readConfig().blyg_home);
+    const r = readFigure(home.ok && home.settings && home.settings.top, queryOf(req.url).get('path') || '');
+    if (!r.ok) return fail(res, r.status, r.error);
+    return res.writeHead(200, figureHeaders(r.html.length)).end(r.html);
   }
 
   if (req.method === 'GET' && url === '/health') {

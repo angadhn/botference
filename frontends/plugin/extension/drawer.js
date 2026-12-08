@@ -3769,14 +3769,107 @@ ${bubbleShellHtml()}`;
     const GAP_ACT_TIPS = { refill: 'ask the agent to write it again', edit: 'change the words by hand (still shown as the agent\'s draft)',
       adopt: 'accept this text as it stands: it still publishes marked as written with an AI', remove: 'take this passage out' };
     const gapKeyOf = (target, r, g) => target + '|' + r.ts + '|' + g.id;
-    // A PLOT IN A PASSAGE (tk-figures.mjs): the passage embeds it as a standalone <iframe> of the site's own /assets/plots/ file. This panel
-    // never frames it (the file is the agent's, on the owner's disk, and the panel sits in a page of someone else's): the line is shown as
-    // one plain sentence naming the file, and the figure is drawn in the preview of the post and on the published page, in the site's
-    // sandboxed, script-only frame. Anything else that looks like HTML stays text, as every message does.
-    function figureLines(text) {
-      return text.replace(/^[ \t]*<iframe\s[^\n]*?src="\/assets\/plots\/([A-Za-z0-9._\/-]+)"[^\n]*<\/iframe>[ \t]*$/gim,
-        (m, file) => '*[Interactive figure: ' + file + ' (drawn in the preview of the post and on the published page, not in this panel)]*');
+    // A PLOT IN A PASSAGE (tk-figures.mjs): the passage embeds it as a standalone <iframe> of the site's own /assets/plots/ file. The panel
+    // sits in a page of someone else's, so it never frames the site's file or runs the agent's script as itself. It asks the companion for
+    // the one plot page (owner only, path and content checked there: tk-figure-serve.mjs), and draws it in THE EXTENSION'S OWN SANDBOXED
+    // PAGE (figure.html: manifest "sandbox", an opaque origin, no cookies, no storage, no network) in an iframe with sandbox="allow-scripts"
+    // and no same-origin. If the host page's own policy will not frame an extension page, the passage says so and links to the same page
+    // served by the companion (which carries its own sandbox header). Anything else that looks like HTML stays text, as every message does.
+    const FIG_LINE = /^[ \t]*<iframe\s[^\n]*?src="\/(assets\/plots\/[A-Za-z0-9._\/-]+)"[^\n]*<\/iframe>[ \t]*$/gim;
+    const FIG_READY_MS = 3000;
+    // ONE figure's view, one named list, one field, one function that moves it (figMove) and refuses an illegal move:
+    //   loading  the page is being fetched from the companion
+    //   framing  the frame is in the panel and has not said it is alive
+    //   frame    the frame answered: the plot is drawn in it
+    //   link     the host page would not frame it: a link opens the same page in a tab
+    //   failed   the companion has no such figure (not made here, not yet on this machine) or refused it: its own words
+    const FIG_VIEWS = ['loading', 'framing', 'frame', 'link', 'failed'];
+    const FIG_MOVES = { loading: ['framing', 'link', 'failed'], framing: ['framing', 'frame', 'link'], frame: ['framing'], link: [], failed: [] };
+    function figMove(f, to) {
+      if (FIG_VIEWS.indexOf(to) === -1 || FIG_MOVES[f.view].indexOf(to) === -1) throw new Error('figure: cannot go from ' + f.view + ' to ' + to);
+      f.view = to;
     }
+    const figs = new Map();   // the plot's path → { view, html, url, error, timer, win }
+    function figureParts(text) {
+      const parts = [];
+      let at = 0;
+      text.replace(FIG_LINE, (m, file, off) => {
+        const tag = m.match(/<iframe\s[^>]*>/i);
+        const attr = n => { const x = tag && tag[0].match(new RegExp('\\b' + n + '="([^"]*)"', 'i')); return x ? x[1] : ''; };
+        const h = parseInt(attr('height'), 10);
+        parts.push({ md: text.slice(at, off) }, { fig: file, title: attr('title'), height: h >= 200 && h <= 1600 ? h : 500 });
+        at = off + m.length;
+        return m;
+      });
+      parts.push({ md: text.slice(at) });
+      return parts.filter(x => x.fig || x.md.trim());
+    }
+    function figureHtml(part) {
+      return `<div class="gapfig" data-fig="${esc(part.fig)}" data-fig-title="${esc(part.title)}" data-fig-height="${part.height}"></div>`;
+    }
+    function fillFigures(scope) {
+      scope.querySelectorAll('.gapfig[data-fig]').forEach(el => {
+        const path = el.getAttribute('data-fig');
+        let f = figs.get(path);
+        if (!f) {
+          f = { view: 'loading', html: '', url: '', error: '', timer: null, win: null };
+          figs.set(path, f);
+          Promise.resolve(opts.fetchFigure ? opts.fetchFigure(path) : null).then(r => {
+            if (f.view !== 'loading') return;
+            f.url = (r && r.url) || '';
+            if (r && r.ok && r.data && typeof r.data.html === 'string') { f.html = r.data.html; figMove(f, 'framing'); }
+            else { f.error = (r && r.error) || 'could not be loaded'; figMove(f, 'failed'); }
+            fillFigures(D.shadow);
+          }).catch(() => { if (f.view === 'loading') { f.error = 'could not be loaded'; figMove(f, 'failed'); fillFigures(D.shadow); } });
+        }
+        paintFigure(el, f, el.getAttribute('data-fig-title') || 'Interactive figure', Number(el.getAttribute('data-fig-height')) || 500, path);
+      });
+    }
+    function paintFigure(el, f, title, height, path) {
+      el.textContent = '';
+      const say = (cls, text) => { const d = document.createElement('div'); d.className = 'gaptext ' + cls; d.textContent = text; el.appendChild(d); return d; };
+      if (f.view === 'loading') { say('wait', 'loading the figure…'); return; }
+      if (f.view === 'failed') { say('reason', 'The interactive figure (' + path + ') is not shown here: ' + f.error + '.'); return; }
+      if (f.view === 'link') {
+        const d = say('', 'The page you are on does not allow the figure to be drawn in this panel. ');
+        if (f.url) { const a = document.createElement('a'); a.href = f.url; a.target = '_blank'; a.rel = 'noopener noreferrer'; a.textContent = 'Open the figure in a tab'; d.appendChild(a); }
+        return;
+      }
+      // framing or frame: a fresh frame (a re-drawn panel makes a new element, which loads again)
+      const fr = document.createElement('iframe');
+      fr.className = 'figframe';
+      fr.setAttribute('sandbox', 'allow-scripts');
+      fr.setAttribute('referrerpolicy', 'no-referrer');
+      fr.setAttribute('title', title);
+      fr.style.height = height + 'px';
+      if (f.view === 'frame') figMove(f, 'framing');
+      clearTimeout(f.timer);
+      f.win = null;
+      let frameUrl = '';
+      try { frameUrl = typeof opts.figureFrameUrl === 'function' ? String(opts.figureFrameUrl() || '') : ''; } catch { frameUrl = ''; }
+      if (!frameUrl) { clearTimeout(f.timer); figMove(f, 'link'); paintFigure(el, f, title, height, path); return; }
+      fr.src = frameUrl;
+      el.appendChild(fr);
+      f.win = fr;
+      f.timer = setTimeout(() => {
+        // no sign of life: the host page's policy refused the frame
+        if (f.view === 'framing' && f.win === fr) { figMove(f, 'link'); fillFigures(D.shadow); }
+      }, FIG_READY_MS);
+      el.setAttribute('data-fig-view', f.view);
+    }
+    // the frame says it is alive: it is sent the page, once, and the plot is drawn
+    window.addEventListener('message', e => {
+      if (!e.data || e.data.bfFigure !== 'ready') return;
+      for (const f of figs.values()) {
+        if (f.view === 'framing' && f.win && f.win.contentWindow === e.source) {
+          clearTimeout(f.timer);
+          figMove(f, 'frame');
+          try { f.win.contentWindow.postMessage({ bfFigureHtml: f.html }, '*'); } catch { /* gone */ }
+          const holder = f.win.closest ? f.win.closest('.gapfig') : null;
+          if (holder) holder.setAttribute('data-fig-view', 'frame');
+        }
+      }
+    });
     function setGapEdit(key) { D.gapEdit = key || null; render(); return true; }
     function gapBlockHtml(target, r, g) {
       if (g.mode === 'removed') return '';
@@ -3793,7 +3886,8 @@ ${bubbleShellHtml()}`;
           + `<button class="rebtn" data-act="gap-cancel" type="button">cancel</button></div>`
         : g.mode === 'pending' ? '<div class="gaptext wait">the agent is writing this passage…</div>'
         : g.mode === 'failed' ? `<div class="gaptext reason">${esc(String(g.reason || 'not written'))}</div>`
-        : `<div class="ctext md gaptext" data-md="${esc(mdSlot(figureLines(String(g.text || ''))))}"></div>`;
+        : figureParts(String(g.text || '')).map(x => x.fig ? figureHtml(x)
+          : `<div class="ctext md gaptext" data-md="${esc(mdSlot(x.md))}"></div>`).join('');
       const acts = editing ? '' : (GAP_ACTS[g.mode] || []).map(a =>
         `<button class="rebtn gapbtn" data-act="gap" data-op="${a}" data-gap-key="${esc(key)}" data-target="${esc(target)}" data-ts="${esc(r.ts)}" data-gap="${esc(g.id)}" type="button" title="${esc(GAP_ACT_TIPS[a])}">${GAP_ACT_WORDS[a]}</button>`).join('');
       return `<div class="gapblock ${esc(g.mode)}" data-gap="${esc(g.id)}">`
@@ -7414,6 +7508,7 @@ ${bubbleShellHtml()}`;
         renderBubbles();
         scheduleOrderNumbers();
         fillMarkdown(D.shadow);
+        fillFigures(D.shadow);
         // …and then the code blocks get their Run buttons and their results,
         // which need the markdown to exist first and the record to say what the
         // last run of each block printed

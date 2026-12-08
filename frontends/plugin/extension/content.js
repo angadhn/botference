@@ -2939,6 +2939,9 @@
     ensureMathFonts();
     return Drawer.create({
       hostname: HOSTNAME,
+      // a plot an agent made in a /tk passage: the one plot page, from the companion, for the drawer to draw in its sandboxed frame
+      fetchFigure: path => bg({ t: 'figure', path }),
+      figureFrameUrl: () => chrome.runtime.getURL('figure.html'),
       // the handle this browser signs with; refined by whoami() the moment the
       // background answers (drawer.setAuthor)
       author: AUTHOR,
