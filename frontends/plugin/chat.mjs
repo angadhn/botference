@@ -270,8 +270,11 @@ companion refuses file-writing outright.`;
 export function shelfBlock(dir) {
   return `[the reader's library]
 Their other documents (books, papers, pages they have read) are on this machine, under ${dir} :
-  index.json — one row per document, keyed by <key>: {url, title, author, kind (article|pdf|gdocs|book), tags}. Grep it for a title or an author.
+  index.json — one row per document, keyed by <key>: {url, title, author, kind (article|pdf|gdocs|book), tags; a paper also text_layer (text|scanned|mixed), arxiv_id, doi, source}. Grep it for a title or an author.
   snapshots/<key>.html — the full text, one <section> per page ("Page N") or per book chapter ("Section N: title", N counting the book's files in reading order, so match the printed title too). A book's figures are image files named in its snapshot as "[figure <key>-figs/<file>: caption]", under snapshots/ ; open one to look at it.
+  snapshots/<key>-p<N>.png (or .jpg) — a picture of page N of a paper, one for every page.
+  snapshots/<key>-src/ — the author's LaTeX, only where the row says source "held"; manifest.json names the main .tex.
+Cheapest first: grep for the passage, read that one section or page, and open a page picture only when the text is not enough. A PDF's text layer scrambles equations: for the exact form of a formula or its wording, read the LaTeX if there is some, else look at the page picture. A paper with text_layer "scanned" has pictures only.
 When the reader refers to another work they have (a book, a paper, "the X paper", "chapter 4 of Y's book"), look it up there and READ the relevant part before you answer. If it is not in the library, say so in one sentence and say the answer is from memory; do not fetch a copy of a book from the web instead.
 `;
 }

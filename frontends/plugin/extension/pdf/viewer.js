@@ -585,6 +585,12 @@ async function run() {
     window.__BFP_PDF_DATE = Adapters && meta && meta.info
       ? Adapters.pdfDate(meta.info.CreationDate) : '';
     setOwnTitle((meta && meta.info && meta.info.Title) || '');
+    // a line of what the file says about itself, for the companion to look for
+    // an arXiv stamp or a DOI in (a paper is saved when opened: savePaperWhenReady)
+    const info = (meta && meta.info) || {};
+    let xmp = '';
+    try { xmp = [meta && meta.metadata && meta.metadata.get('prism:doi'), meta && meta.metadata && meta.metadata.get('dc:identifier')].filter(Boolean).map(x => 'doi:' + x).join(' '); } catch { xmp = ''; }
+    paperMeta = [info.Title, info.Subject, info.Keywords, xmp].filter(x => typeof x === 'string' && x).join(' | ').slice(0, 1000);
   } catch { setOwnTitle(''); }
   $('doc-meta').textContent = pdfDoc.numPages + (pdfDoc.numPages === 1 ? ' page' : ' pages');
   tellAnnotator();
@@ -607,8 +613,8 @@ async function run() {
   // over a page that will never select.
   const words = Adapters ? Adapters.pdfPagesFromDom(document).reduce((n, p) => n + p.lines.length, 0) : 1;
   if (!words) {
-    notice('This PDF has no selectable text — it is a scan. You can read it here, ' +
-           'but there is nothing to highlight and the bots cannot be given its words.');
+    notice('This PDF is a scan with no text; agents can only see page pictures. ' +
+           'You can read it here, but there is nothing to highlight.');
   }
 
   // …and last, what the file already had to say. After the text layers, always:
@@ -639,6 +645,7 @@ function escapeHtml(s) {
 // decides what is already known (`origin`, store.mjs). One direction of
 // knowledge, as with the title and the snapshot.
 let Ann = null;                     // pdf/annots.js, loaded when it is needed
+let paperMeta = '';                 // the file's own title / subject / keywords, one line (savePaperWhenReady)
 
 // Lazily, and only on a document that has something to read or write: a paper
 // with no annotations in it never loads this file, and the writer (half a
@@ -1066,7 +1073,11 @@ function download(bytes, name) {
 const SHOT_EDGE = 1700;
 const SHOT_MAX = 4 * 1024 * 1024;
 const b64Bytes = s => Math.floor(String(s).length * 3 / 4);
-async function capturePage(n) {
+// `opts.maxBytes` (the background walk over every page, content.js
+// savePaperPictures) asks for a lighter ceiling than a page the reader
+// commented on: over it, the JPEG; still over, no picture (null)
+async function capturePage(n, opts) {
+  const ceiling = Math.min(SHOT_MAX, Number(opts && opts.maxBytes) || SHOT_MAX);
   const want = Math.floor(Number(n) || 0);
   if (!pdfDoc || want < 1 || want > pdfDoc.numPages) return null;
   const known = pages.find(p => p.n === want);
@@ -1100,8 +1111,9 @@ async function capturePage(n) {
   let ext = 'png';
   let data = '';
   try { data = canvas.toDataURL('image/png'); } catch { return null; }
-  if (b64Bytes(data) > SHOT_MAX) {
+  if (b64Bytes(data) > ceiling) {
     try { data = canvas.toDataURL('image/jpeg', 0.85); ext = 'jpg'; } catch { return null; }
+    if (b64Bytes(data) > ceiling) return null;
   }
   const comma = data.indexOf(',');
   if (comma < 0) return null;
@@ -1262,6 +1274,24 @@ function refuseLocal(reason) {
   if (a) a.addEventListener('click', openOriginal);
 }
 
+// A paper is saved because it was OPENED, not because the reader commented: the
+// record, its text under a receipt, then a picture of every page in the
+// background (content.js openedPaper). Not awaited, so reading never waits on
+// the companion; the answers are left where a test can wait for them. Called
+// when the text layers are all laid out AND the annotator is loaded — which
+// the three boot paths below reach in different orders.
+async function savePaperWhenReady() {
+  if (!pdfDoc || !window.__bfp || !window.__bfp.openedPaper) return;
+  try {
+    const run = window.__bfp.openedPaper({ pages: pdfDoc.numPages, meta: paperMeta });
+    window.__BFP_PAPER_SAVED = run.saved;
+    window.__BFP_PAPER_PICTURES = run.pictures;
+    const r = await run.saved;
+    const layer = r && r.paper && r.paper.text_layer;
+    if (layer === 'mixed') notice('Some pages of this PDF are scans; agents can only see page pictures of those.');
+  } catch (e) { console.warn('[botference] the paper was not saved:', (e && e.message) || e); }
+}
+
 async function boot() {
   // 1. the parser, and nothing else — adapters.js defines globals and acts on
   //    nothing, so loading it before an identity exists is safe.
@@ -1288,6 +1318,7 @@ async function boot() {
   if (!LOCAL) {
     await publishAndInject(SRC);
     await run();
+    savePaperWhenReady();
     return;
   }
 
@@ -1316,6 +1347,7 @@ async function boot() {
   if (known) {
     await publishAndInject(known);
     await run();
+    savePaperWhenReady();
     return;
   }
 
@@ -1343,6 +1375,7 @@ async function boot() {
   // the document is already fully rendered, so the freshly injected annotator
   // is told once that there is everything to anchor to
   tellAnnotator();
+  savePaperWhenReady();
 }
 
 // publish → inject, in that order, always: content.js decides which page it is

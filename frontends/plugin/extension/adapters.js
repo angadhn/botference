@@ -1059,6 +1059,8 @@
   // Bump when the SHAPE of the snapshot changes (headings, figure lines): a book
   // saved under an older shape is then saved again on its next opening.
   const BOOK_SNAPSHOT_VERSION = 'b2';
+  // …and a paper's (a PDF's): bump when pdfSnapshotHtml's shape changes, so a saved paper is saved again
+  const PDF_SNAPSHOT_VERSION = 'p1';
   // The figure limits the viewer applies BEFORE sending (the companion holds its
   // own, store.mjs BOOK_FIGURE_*, and they are the ones that bind): raster types
   // only — never SVG or anything a browser could run — and no icons or rules.
@@ -1706,7 +1708,7 @@
     pdfPagesFromDom, pdfContextText, pdfSnapshotHtml, pdfPageOfNode,
     pdfPageLabel, PDF_VIEWER_PATH, PDF_PAGE_ATTR,
     // books (EPUB)
-    BOOK_VIEWER_PATH, BOOK_CH_ATTR, BOOK_SNAPSHOT_MAX, BOOK_SNAPSHOT_VERSION,
+    BOOK_VIEWER_PATH, BOOK_CH_ATTR, BOOK_SNAPSHOT_MAX, BOOK_SNAPSHOT_VERSION, PDF_SNAPSHOT_VERSION,
     BOOK_FIGURE_TYPES, BOOK_FIGURE_MIN_BYTES, BOOK_FIGURE_MAX_BYTES, BOOK_FIGURES_MAX_COUNT, BOOK_FIGURES_MAX_TOTAL, isBookIdentUrl, bookViewerSrc, bookWhere,
     bookLines, bookChaptersFromDom, bookSnapshotHtml, bookContextText,
     // local PDFs: the durable identity is the words; the byte hash is the
