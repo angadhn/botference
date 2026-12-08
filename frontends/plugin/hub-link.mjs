@@ -126,6 +126,7 @@ export function targetOf(data) {
     if (!Number.isInteger(data.section) || data.section < 0 || data.section > 1_000_000) return { error: 'section must be a whole number' };
     if (data.start !== undefined && !(Number.isInteger(data.start) && data.start >= 0 && data.start <= 10_000_000)) return { error: 'start must be a whole number' };
     if (data.add_to !== undefined) return { error: 'a comment on a book or paper is never added to a post' };
+    if (data.notes !== undefined && typeof data.notes !== 'boolean') return { error: 'notes must be true or false' };
     if (data.intent !== 'draft') return { error: 'a comment on a book or paper is saved, never published: intent must be draft' };
   }
   return { kind };
@@ -178,11 +179,12 @@ export const HUB_LINK_ROUTES = Object.freeze({
   'library-section': Object.freeze({ path: '/hub-link/library-section', does: 'one section\'s text (a PDF page, a book chapter) with the threads placed in it' }),
   'library-figure': Object.freeze({ path: '/hub-link/library-figure', does: 'one raster picture of a book (a figure) or of a PDF page, whole or refused, in base64' }),
   'library-place': Object.freeze({ path: '/hub-link/library-place', does: 'keeps where the owner is in a book or paper (section and offset)' }),
+  'library-notes': Object.freeze({ path: '/hub-link/library-notes', does: 'a book or paper\'s running note (a draft in the owner\'s site): its status, whether comments are added to it, its title' }),
   'library-shelf': Object.freeze({ path: '/hub-link/library-shelf', does: 'puts a book or paper on the shelf reading or not-reading (kept beside the records)' }),
   image: Object.freeze({ path: '/hub-link/image', does: 'saves a picture into the site\'s image folder (metadata taken out) and answers its address for the markdown', body: 'image' }),
 });
 /** The routes of the Library's reader: read only (a place is the one write, to its own file). */
-export const LIBRARY_ROUTE_NAMES = Object.freeze(['library', 'library-doc', 'library-section', 'library-figure', 'library-place', 'library-shelf']);
+export const LIBRARY_ROUTE_NAMES = Object.freeze(['library', 'library-doc', 'library-section', 'library-figure', 'library-place', 'library-shelf', 'library-notes']);
 const ROUTE_BY_PATH = new Map(Object.entries(HUB_LINK_ROUTES).map(([name, r]) => [r.path, name]));
 
 /** A reply's state as the Hub is told it, DERIVED by linkStateOf from the record, the page and the queue (never stored):
@@ -743,7 +745,7 @@ export function createHubLink(deps) {
       logState(rid, 'refused', code);
       return { status: 422, body: { ok: false, error: 'refused', rid, state: 'refused', reason: code, say: HUB_LINK_SAY[code] } };
     }
-    const filed = deps.fileReply({ bound: b, quote, comment });
+    const filed = deps.fileReply({ bound: b, quote, comment, notes: kind === 'library' && data.notes === true });
     if (!filed || !filed.thread_id) {
       const code = (filed && HUB_LINK_SAY[filed.code]) ? filed.code : 'not-writable';
       logState(rid, 'refused', code);
@@ -874,7 +876,17 @@ export function createHubLink(deps) {
       if (!deps.library) return { status: 404, body: { ok: false, error: 'not found' } };
       if (!(typeof data.key === 'string' && /^[0-9a-f]{40}$/.test(data.key))) return { status: 400, body: { ok: false, error: 'key must be a record key from library' } };
       const r = deps.library.doc(data.key);
-      return r.code ? { status: 404, body: { ok: false, error: r.code, say: HUB_LINK_SAY['unknown-library'] } } : { status: 200, body: { ok: true, ...r } };
+      return r.code ? { status: 404, body: { ok: false, error: r.code, say: HUB_LINK_SAY['unknown-library'] } } : { status: 200, body: { ok: true, ...r, ...(deps.libraryNotes ? { notes: deps.libraryNotes.status(data.key) } : {}) } };
+    },
+    async 'library-notes'(data) {
+      if (!deps.library || !deps.libraryNotes) return { status: 404, body: { ok: false, error: 'not found' } };
+      if (!(typeof data.key === 'string' && /^[0-9a-f]{40}$/.test(data.key))) return { status: 400, body: { ok: false, error: 'key required' } };
+      if (data.add === undefined && data.title === undefined) return { status: 200, body: { ok: true, notes: deps.libraryNotes.status(data.key) } };
+      if (data.title !== undefined && typeof data.title !== 'string') return { status: 400, body: { ok: false, error: 'title must be text' } };
+      if (data.add !== undefined && !['on', 'off'].includes(data.add)) return { status: 400, body: { ok: false, error: 'add must be on or off' } };
+      if (data.add !== undefined) { const r = deps.libraryNotes.setAdd(data.key, data.add); if (r.code) return { status: r.code === 'unknown' ? 404 : 400, body: { ok: false, error: r.code } }; }
+      if (data.title !== undefined) { const r = await deps.libraryNotes.setTitle(data.key, data.title); if (!r.ok) return { status: r.code === 'unknown' ? 404 : r.code === 'not-staged' ? 409 : 400, body: { ok: false, error: r.code, ...(r.say ? { say: r.say } : {}) } }; }
+      return { status: 200, body: { ok: true, notes: deps.libraryNotes.status(data.key) } };
     },
     async 'library-section'(data) {
       if (!deps.library) return { status: 404, body: { ok: false, error: 'not found' } };
