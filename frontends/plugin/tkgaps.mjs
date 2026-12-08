@@ -303,7 +303,7 @@ export function linksGuidance(links, { tag, caps = 'none' } = {}) {
 // An agent's passage is marked as the agent's, so it speaks as no one: an objective, impersonal voice.
 export const OBJECTIVE_VOICE = who => 'Write in an objective, impersonal voice, as a reference work would: speak neither as the '
   + `${who} nor as yourself, so no "I", "me", "my", "we", "our" or "you". State the facts, reasons and arguments directly; `
-  + `if the ${who} must be mentioned, say "the ${who}". Keep their register (plain or formal), not their voice.`;
+  + `if the ${who} must be mentioned, use their name when the note or page gives it, else "the ${who}". Keep their register (plain or formal), not their voice.`;
 export function gapPrompt({ instruction, comment = '', passage = '', title = '', url = '', post = null, words = 250,
   inline = false, marker = '', caps = 'none', roots = [], links = null, agent = 'claude' } = {}) {
   const data = { page_title: cleanData(title), page_address: cleanData(url),
