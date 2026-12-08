@@ -46,7 +46,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { writeJson, readJsonState, warnUnreadable } from './fsjson.mjs';
 import { SITE_REFUSALS, RUN_LIVE, RUN_FINISHED, FAILED_MODES, INTERRUPTED_MODES, CONTINUE_FOR, publishedNothing, stepNamed, IllegalMove, EXTENTS, JOINS, settingChangedSay, verifyOnlyFailed } from './blyg-run.mjs';
-import { eligibleThread, isStandAlonePage, isPublishedThread, includedMsgs, SCOPES, PROMPT_MODES, withoutQuoteMarks } from './blyg-note.mjs';
+import { isBlygId, eligibleThread, isStandAlonePage, isPublishedThread, includedMsgs, SCOPES, PROMPT_MODES, withoutQuoteMarks } from './blyg-note.mjs';
 
 export const ENTRY_STATES = Object.freeze(['queued', 'filling', 'needs_look', 'running', 'reverifying', 'giving_up', 'published', 'failed', 'cancelled']);
 export const ENTRY_MOVES = Object.freeze({
@@ -70,6 +70,12 @@ export const OPEN_STATES = Object.freeze(['queued', 'filling', 'needs_look', 'ru
 /** …and while the owner can still cancel it (nothing of it has been written). */
 export const CANCELLABLE = Object.freeze(['queued', 'filling', 'needs_look']);
 export const PRESENCES = Object.freeze(['away', 'promised_look', 'asked_to_look']);
+/** WHAT AN ENTRY WAS PRESSED FOR, one value set at birth (`entry.source`; absent: thread):
+ *    thread  one thread of a page record (every press above), rebuilt from the page when its turn comes
+ *    note    an edit of one published note's body from the Hub's "Published" view (pressNote): `entry.note` = { id, rel, expect_sha,
+ *            body, title, changelog }; it has no page and no thread, its `page_url` is `note:<blyg id>` so it only ever waits behind
+ *            an earlier entry of that same post, and the runner is given blyg-run startNote (the note's hash checked again then) */
+export const ENTRY_SOURCES = Object.freeze(['thread', 'note']);
 export const QUEUE_STATES = Object.freeze(['running', 'paused_for_run', 'paused_for_site', 'paused_for_error', 'waiting_for_site']);
 export const QUEUE_MOVES = Object.freeze({
   running: Object.freeze(['paused_for_run', 'paused_for_site', 'paused_for_error', 'waiting_for_site']),
@@ -137,6 +143,13 @@ function entryProblem(e) {
   if (!Number.isInteger(e.seq) || !ENTRY_STATES.includes(e.state) || !isStr(e.page_url) || !isStr(e.thread_id)) return 'fields';
   if (!OPEN_STATES.includes(e.state)) return '';   // a finished entry is only shown
   if (!PRESENCES.includes(e.presence)) return 'presence';
+  if (e.source !== undefined && !ENTRY_SOURCES.includes(e.source)) return 'source';
+  if (e.source === 'note') {
+    const n = e.note;
+    if (!n || typeof n !== 'object' || !isBlygId(n.id) || !isStr(n.rel) || !n.rel || !/^[0-9a-f]{64}$/.test(n.expect_sha) || !isStr(n.body) || !(n.title === null || isStr(n.title)) || !isStr(n.changelog)) return 'note';
+    if ((e.state === 'running' || e.state === 'reverifying' || e.state === 'giving_up') && !isStr(e.run_id)) return 'run';
+    return '';
+  }
   const a = e.args;
   if (!a || typeof a !== 'object' || !SCOPES.includes(a.scope) || !EXTENTS.includes(a.extent) || !isStr(a.upto) || (a.extent === 'upto') !== !!a.upto
     || !(a.join === '' || JOINS.includes(a.join)) || !(a.outside === '' || a.outside === 'replace') || !isStr(a.post) || !isStr(a.post_version)
@@ -311,16 +324,23 @@ export function createQueue(deps) {
     // (`shown` is the setting in force: the look promised at the press is carried by `presence`, the stricter of the two applying)
     const r = await pub.start({ page: p, threadId: e.thread_id, scope: a.scope, shown: deps.confirmNow(), join: a.join, post: a.post, postVersion: a.post_version,
       outside: e.presence === 'asked_to_look' ? 'replace' : a.outside, extent: a.extent, upto: a.upto, id, presence: presenceFor(e), drawerText, prompts: a.prompts || '' });
+    return settleStart(e, r, id);
+  }
+  // an entry pressed for a NOTE (pressNote): the runner is given the note edit, nothing else of it is a page's
+  async function startNoteEntry(e) {
+    const id = crypto.randomBytes(8).toString('hex');
+    moveEntry(e, 'running', { run_id: id, started_by: 'queue' });
+    const n = e.note;
+    const r = await pub.startNote({ id, rel: n.rel, expectSha: n.expect_sha, body: n.body, title: n.title, changelog: n.changelog, shown: deps.confirmNow(), presence: presenceFor(e) });
+    return settleStart(e, r, id);
+  }
+  // how a start that the runner answered is taken, for an entry of either source
+  function settleStart(e, r, id) {
     if (r.ok && e.pressed_by === 'hub-link' && pub.log) pub.log.write(id, { ev: 'note', text: 'pressed from the owner\'s Hub (hub link)' });
     if (r.ok) { if (e.state === 'running' && pub.book.run.id === id) reconcile(e); return r; }
     if (e.state !== 'running') return r;
-    // a refusal about the SITE or this machine (a failed pre-flight, a broken setting): the post goes back to its place and the queue
-    // pauses with that sentence until the owner tries again; only a refusal about the post itself fails it
-    // (the site's lock refusal — another publish took the site between the look at its lock and this start — waits, as holdForSite does)
     if (r.about === 'site' && (siteBusy() || String(r.error || '').includes(LOCK_SAY))) { moveEntry(e, 'queued'); if (rec.state === 'running') { moveQueue('waiting_for_site', { say: SITE_BUSY_SAY }); siteWatch(); } return r; }
     if (r.about === 'site') { moveEntry(e, 'queued'); pauseFor('paused_for_site', { say: String(r.error || '') }); return r; }
-    // (a forced look found before anything was written: set aside; a post the owner asked to look at that met the outside question
-    // is set aside again, and the owner answers it in the dialog when they open it)
     if (r.park || r.outside) moveEntry(e, 'needs_look', { why: NEEDS_LOOK_WHY.includes(r.park) ? r.park : 'outside' });
     else moveEntry(e, 'failed', { failure: { say: String(r.error || '').slice(0, 400) } });
     return r;
@@ -330,6 +350,7 @@ export function createQueue(deps) {
   // choice is what proceeds: a comment of the post whose published text is unknown is taken as it is in the drawer now (shown, said),
   // and a note changed outside the plugin is replaced (said; Cancel there puts it back exactly)
   async function turn(e) {
+    if (e.source === 'note') { await startNoteEntry(e); return; }
     const got = pageFor(e);
     if (!got) { moveEntry(e, 'failed', { failure: { say: GONE_SAY } }); return; }
     const asked = e.presence === 'asked_to_look';
@@ -550,6 +571,24 @@ export function createQueue(deps) {
     soon();
     return { ok: true, queued: viewOf(e), replaced: false };
   }
+  /**
+   * A NOTE EDIT from the Hub's "Published" view: always queued (the owner is away), behind whatever is running or waiting, never at once.
+   * `note`: { id, rel, expect_sha, body, title (null: unchanged), changelog ('' none), label }. One open edit per post.
+   */
+  function pressNote({ note }) {
+    const inForce = deps.confirmNow();
+    if (!inForce) return { ok: false, status: 409, error: 'Publishing is not set up on your computer.' };
+    if (open().some(e => e.source === 'note' && e.note.id === note.id)) return { ok: false, status: 409, error: 'An edit of this post is already waiting or being published.' };
+    if (open().length >= max) return { ok: false, status: 409, error: FULL_SAY };
+    const e = { id: crypto.randomBytes(6).toString('hex'), seq: ++rec.seq, state: 'queued', presence: inForce === 'always' ? 'promised_look' : 'away', pressed_by: 'hub-link',
+      at: clock().toISOString(), pressed_at: clock().toISOString(), page_url: `note:${note.id}`, page_title: '', thread_id: 'note', label: words(note.label, 12), kind: 'edit',
+      post: '', source: 'note', args: null, snapshot: null, replaced: 0,
+      note: { id: note.id, rel: note.rel, expect_sha: note.expect_sha, body: note.body, title: note.title === undefined ? null : note.title, changelog: note.changelog || '' } };
+    rec.entries.push(e);
+    persist(); announce();
+    soon();
+    return { ok: true, queued: viewOf(e) };
+  }
   function birth({ page, here, args, presence, state, by = 'owner' }) {
     const e = { id: crypto.randomBytes(6).toString('hex'), seq: ++rec.seq, state, presence, pressed_by: by, at: clock().toISOString(), pressed_at: clock().toISOString(),
       page_url: page.url, page_title: words(page.title, 12), thread_id: here.id, label: labelOf(here), kind: isPublishedThread(here) || args.join === 'add' ? 'edit' : 'new',
@@ -593,7 +632,7 @@ export function createQueue(deps) {
   function viewOf(e) {
     const at = order().indexOf(e);
     const ahead = at < 0 ? 0 : at + (runnerBusy() ? 1 : 0);
-    return { id: e.id, state: e.state, presence: e.presence || 'away', page_url: e.page_url, page_title: e.page_title || '', thread_id: e.thread_id, label: e.label || '', kind: e.kind || 'new',
+    return { id: e.id, state: e.state, presence: e.presence || 'away', page_url: e.page_url, page_title: e.page_title || '', thread_id: e.thread_id, label: e.label || '', kind: e.kind || 'new', source: ENTRY_SOURCES.includes(e.source) ? e.source : 'thread',
       pressed_at: e.pressed_at || '', at: e.at, ahead, run: e.run_id || '', started_by: e.started_by || '', why: e.why || '', replaced: e.replaced || 0,
       result: e.result || null, failure: e.failure || null, paused_by: pausedBy(e), pressed_by: PRESSED_BY.includes(e.pressed_by) ? e.pressed_by : 'owner',
       verify_tries: e.verify_tries || 0, retry_at: e.state === 'reverifying' ? (e.retry_at || '') : '',
@@ -637,5 +676,5 @@ export function createQueue(deps) {
   soon();
 
   siteWatch();   // a queue that was waiting for the site when the companion stopped looks again
-  return { press, cancel, resume, runAction, view, onMove, pump, moveEntry, moveQueue, get record() { return rec; }, stop() { if (fillTimer) clearInterval(fillTimer); fillTimer = null; if (verifyTimer) clearInterval(verifyTimer); verifyTimer = null; if (siteTimer) clearInterval(siteTimer); siteTimer = null; } };
+  return { press, pressNote, cancel, resume, runAction, view, onMove, pump, moveEntry, moveQueue, get record() { return rec; }, stop() { if (fillTimer) clearInterval(fillTimer); fillTimer = null; if (verifyTimer) clearInterval(verifyTimer); verifyTimer = null; if (siteTimer) clearInterval(siteTimer); siteTimer = null; } };
 }

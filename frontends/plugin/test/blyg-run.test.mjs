@@ -1896,7 +1896,7 @@ test('ADD TO THE EARLIER POST, given up: the note is put back exactly as version
 
 // ---- a new version's changelog line from a model (a stand-in asker: no model is ever called here) --------------------------------
 test('THE CHANGELOG LINE: a model\'s line is used when it passes, else the fixed one; only the two texts of the post reach it; never longer than the bound', async t => {
-  assert.deepEqual(R.CHANGELOG_FROM, ['program-fixed', 'program-model']);
+  assert.deepEqual(R.CHANGELOG_FROM, ['program-fixed', 'program-model', 'owner']);
   assert.equal(R.changelogFromMove('program-fixed', 'program-model'), 'program-model');
   assert.throws(() => R.changelogFromMove('program-model', 'program-fixed'), R.IllegalMove);
   const cases = [

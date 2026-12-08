@@ -33,6 +33,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { writeJson, readJsonState, warnUnreadable } from './fsjson.mjs';
 import { createRequire } from 'node:module';
+import { encodedBytes, checkFields, rewriteNote, EDIT_SAY, STALE_SAY, UNCHANGED_SAY, POST_LIMITS } from './hub-posts.mjs';
 import { ENTRY_STATES, OPEN_STATES, hubChoicesOf } from './blyg-queue.mjs';
 import { RUNNING_MODES } from './blyg-run.mjs';
 import { isPublishableMsg, PROMPT_MODES } from './blyg-note.mjs';
@@ -157,6 +158,10 @@ export const HUB_LINK_ROUTES = Object.freeze({
   'transcribe-claude': Object.freeze({ path: '/hub-link/transcribe-claude', does: 'transcribes a recording with Claude Code: a job', body: 'audio' }),
   transcript: Object.freeze({ path: '/hub-link/transcript', does: 'a speech job: pending, done with its text, or failed' }),
   // a picture from the reply box's "Add image" (hub-image.mjs): the body is the JPEG itself; signed like a recording
+  // "Published" in the Hub (hub-posts.mjs): the owner's published short posts, one post's body, and an edit of one (queued like an addition)
+  posts: Object.freeze({ path: '/hub-link/posts', does: 'a page of the published posts, newest first: id, first words or title, date, address' }),
+  post: Object.freeze({ path: '/hub-link/post', does: 'one published post for editing: its body, its title when it has one, and the hash of its note' }),
+  edit: Object.freeze({ path: '/hub-link/edit', does: 'rewrites one published post\'s body (and one-line title) in its own note, if its hash is still the one given, and queues it to publish as a new version' }),
   image: Object.freeze({ path: '/hub-link/image', does: 'saves a picture into the site\'s image folder (metadata taken out) and answers its address for the markdown', body: 'image' }),
 });
 const ROUTE_BY_PATH = new Map(Object.entries(HUB_LINK_ROUTES).map(([name, r]) => [r.path, name]));
@@ -526,6 +531,22 @@ export const HUB_LINK_SAY = Object.freeze({
   'passages-per-hour': 'Your computer has written as many agent passages for this post as it will in an hour. Try again later.',
 });
 
+/** THE EDITS' FILE (`hub-link-edits.json`, 0600, atomic): rid → { rid, at, post_id, entry_id, label }, kept 30 days. No state is stored: see editView. */
+export function createEditStore({ file, now = () => new Date(), keepDays = 30 }) {
+  let recs = {};
+  if (file) { const got = readJsonState(file); if (got.state === 'ok' && got.value && typeof got.value === 'object' && !Array.isArray(got.value)) recs = got.value; else if (got.state === 'unreadable') warnUnreadable(file, got.error); }
+  const save = () => { if (file) writeJson(file, recs, { mode: 0o600 }); };
+  return {
+    get: rid => (Object.hasOwn(recs, rid) ? recs[rid] : null),
+    add(rec) {
+      const cut = now().getTime() - keepDays * 86400 * 1000;
+      for (const [k, v] of Object.entries(recs)) if (Date.parse(v.at) < cut) delete recs[k];
+      recs[rec.rid] = rec; save();
+    },
+    since: ms => Object.values(recs).filter(r => Date.parse(r.at) >= now().getTime() - ms).length,
+  };
+}
+
 /**
  * deps: {
  *   keyDir, repliesFile, now() → Date,
@@ -624,6 +645,25 @@ export function createHubLink(deps) {
     if (rec.step === 'pressed' && PROMPT_MODES.includes(rec.prompts)) v.prompts = rec.prompts;
     return v;
   }
+  // ---- EDITS of published posts (hub-posts.mjs): rid → { rid, at, post_id, entry_id, label }. NO mode is kept here: an edit's state is DERIVED from
+  // its queue entry through the same entryState/ENTRY_TO_LINK as a reply's (HUB_LINK_STATES), so there is one list and nothing to drift.
+  const edits = createEditStore({ file: deps.editsFile || (deps.repliesFile ? deps.repliesFile.replace(/\.json$/, '') + '-edits.json' : ''), now: clock });
+  /** An edit as the Hub is told it: { rid, edit: true, state, post_id, label, say?, address?, paused? }. `unknown` when no such edit. */
+  function editView(rid, q = deps.queue()) {
+    const rec = edits.get(rid);
+    if (!rec) return { rid, state: 'unknown' };
+    const e = (q.entries || []).find(x => x && x.id === rec.entry_id) || null;
+    const v = { rid, edit: true, post_id: rec.post_id, label: rec.label };
+    if (!e) return { ...v, state: 'failed', say: 'Your computer no longer has a record of this edit. Look at the post to see whether it went out.' };
+    const state = entryState(e, q.run, q.state);
+    v.state = state;
+    if (state === 'queued') v.ahead = Number(e.ahead) || 0;
+    if (state === 'published') v.address = String((e.result && e.result.address) || '');
+    if (state === 'paused') v.paused = { can: hubChoicesOf(q.run && q.run.can) };
+    if (state === 'failed' && e.failure && e.failure.say) v.say = scrubPaths(e.failure.say).slice(0, 400);
+    else if (state === 'failed' && e.failure && e.failure.line) v.say = scrubPaths(e.failure.line).slice(0, 400);
+    return v;
+  }
   const logState = (rid, what, extra = '') => say(`${ridTag(rid)} ${what}${extra ? ` ${extra}` : ''}`);
 
   /** AN ADDITION THE QUEUE TOOK OUT (its earlier post could no longer take it when its turn came: blyg-queue cancelled_for
@@ -697,6 +737,14 @@ export function createHubLink(deps) {
   async function pausedAction(data, action) {
     const rid = data.rid;
     if (!ridOk(rid)) return { status: 400, body: { ok: false, error: 'rid required' } };
+    if (edits.get(rid)) {
+      const ev = editView(rid);
+      if (ev.state !== 'paused') return { status: 409, body: { ok: false, error: 'not paused', ...ev } };
+      const r = typeof deps.runAction === 'function' ? await deps.runAction({ entry: edits.get(rid).entry_id, action }) : { ok: false, status: 409, error: 'not available' };
+      logState(rid, action, r && r.ok ? '' : 'refused');
+      if (!r || !r.ok) return { status: 409, body: { ok: false, error: 'it cannot be done from here', say: scrubPaths(String((r && r.error) || '')).slice(0, 300), ...editView(rid) } };
+      return { status: 200, body: { ok: true, ...editView(rid) } };
+    }
     const rec = store.get(rid);
     if (!rec) return { status: 404, body: { ok: false, error: 'unknown rid', rid, state: 'unknown' } };
     const q = deps.queue();
@@ -789,6 +837,55 @@ export function createHubLink(deps) {
       return { status: 200, body: { ok: true, ...v } };
     },
 
+    // ---- "Published": the owner's posts (hub-posts.mjs), read only; no record is touched ----
+    async posts(data) {
+      if (!deps.posts) return { status: 404, body: { ok: false, error: 'not found' } };
+      const offset = data.offset === undefined ? 0 : data.offset, limit = data.limit === undefined ? POST_LIMITS.page : data.limit;
+      if (!Number.isInteger(offset) || offset < 0 || !Number.isInteger(limit) || limit < 1) return { status: 400, body: { ok: false, error: 'offset and limit must be whole numbers' } };
+      const r = deps.posts.list({ offset, limit });
+      if (!r) return { status: 409, body: { ok: false, error: 'not-set-up', say: HUB_LINK_SAY['not-set-up'] } };
+      return { status: 200, body: { ok: true, ...r } };
+    },
+    async post(data) {
+      if (!deps.posts) return { status: 404, body: { ok: false, error: 'not found' } };
+      if (typeof data.id !== 'string' || !POST_ID_RE.test(data.id)) return { status: 400, body: { ok: false, error: 'id must be a post id' } };
+      const r = deps.posts.read(data.id);
+      if (!r) return { status: 409, body: { ok: false, error: 'not-set-up', say: HUB_LINK_SAY['not-set-up'] } };
+      if (!r.ok) return { status: r.code === 'not-found' ? 404 : 409, body: { ok: false, error: r.code, say: r.say } };
+      return { status: 200, body: { ok: true, id: r.id, hash: r.hash, date: r.date, permalink: r.permalink, body: r.body,
+        title: r.title.present ? r.title.value : null, has_title: r.title.present } };
+    },
+    // THE EDIT: the note must still have the hash the Hub loaded; the body (and one-line title) are written into that one note and the
+    // edit is queued like a reply (blyg-queue pressNote). Idempotent by rid: a repeat answers the state as it is.
+    async edit(data, key) {
+      if (!deps.posts || typeof deps.pressNote !== 'function') return { status: 404, body: { ok: false, error: 'not found' } };
+      const rid = data.rid;
+      if (!ridOk(rid)) return { status: 400, body: { ok: false, error: 'rid must be 8 to 64 letters, digits, - or _' } };
+      if (edits.get(rid)) return { status: 200, body: { ok: true, ...editView(rid), repeated: true } };
+      if (typeof data.id !== 'string' || !POST_ID_RE.test(data.id)) return { status: 400, body: { ok: false, error: 'id must be a post id' } };
+      if (typeof data.hash !== 'string' || !/^[0-9a-f]{64}$/.test(data.hash)) return { status: 400, body: { ok: false, error: 'hash must be the 64-hex hash the post was loaded with' } };
+      const refused = (status, error, say) => { logState(rid, 'edit-refused', error); return { status, body: { ok: false, error, state: 'refused', rid, say } }; };
+      if (key.publish !== 'one-click') return refused(409, 'drafts-only', HUB_LINK_SAY['drafts-only']);
+      const read = deps.posts.read(data.id);
+      if (!read) return refused(409, 'not-set-up', HUB_LINK_SAY['not-set-up']);
+      if (!read.ok) return refused(read.code === 'not-found' ? 404 : 409, read.code, read.say);
+      // THE HASH: what the Hub loaded must be what is on disk now
+      if (read.hash !== data.hash) return { status: 409, body: { ok: false, error: 'stale', state: 'refused', rid, say: STALE_SAY } };
+      const f = checkFields({ body: data.body, title: data.title, note: data.note }, read.title.present);
+      if (!f.ok) return refused(400, f.code, f.say);
+      const re = rewriteNote(read.text, { body: f.body, title: f.title });
+      if (!re.ok) return refused(409, re.code, EDIT_SAY[re.code] || EDIT_SAY['title-shape']);
+      if (re.text === read.text) return refused(409, 'unchanged', UNCHANGED_SAY);
+      if (store.pressesSince(86400 * 1000) + edits.since(86400 * 1000) + holding.presses >= HUB_LINK_LIMITS.publishesPerDay) return refused(429, 'publishes-per-day', HUB_LINK_SAY['publishes-per-day']);
+      holding.presses++;
+      let r;
+      try { r = await deps.pressNote({ note: { id: data.id, rel: read.rel, expect_sha: read.hash, body: f.body, title: f.title, changelog: f.note, label: read.label } }); } finally { holding.presses--; }
+      if (!r || !r.ok || !r.queued) return refused(409, 'queue-refused', scrubPaths(String((r && r.error) || HUB_LINK_SAY['queue-refused'])).slice(0, 300));
+      edits.add({ rid, at: clock().toISOString(), post_id: data.id, entry_id: String(r.queued.id), label: String(read.label || '').slice(0, 90) });
+      logState(rid, 'edit-queued');
+      return { status: 200, body: { ok: true, ...editView(rid) } };
+    },
+
     async reply(data, key) {
       const rid = data.rid;
       if (!ridOk(rid)) return { status: 400, body: { ok: false, error: 'rid must be 8 to 64 letters, digits, - or _' } };
@@ -831,7 +928,7 @@ export function createHubLink(deps) {
       }
       for (const rid of new Set(rids)) settle(rid);
       const q = deps.queue();
-      return { status: 200, body: { ok: true, replies: [...new Set(rids)].map(rid => viewOf(rid, q, { text })) } };
+      return { status: 200, body: { ok: true, replies: [...new Set(rids)].map(rid => (edits.get(rid) ? editView(rid, q) : viewOf(rid, q, { text }))) } };
     },
 
     async publish(data, key) {
@@ -886,6 +983,14 @@ export function createHubLink(deps) {
     async cancel(data) {
       const rid = data.rid;
       if (!ridOk(rid)) return { status: 400, body: { ok: false, error: 'rid required' } };
+      if (edits.get(rid)) {
+        const ev = editView(rid);
+        if (!['queued', 'blocked'].includes(ev.state)) return { status: ev.state === 'cancelled' ? 200 : 409, body: { ok: ev.state === 'cancelled', error: 'it can no longer be cancelled', ...ev } };
+        const c = deps.cancel(edits.get(rid).entry_id);
+        if (!c || !c.ok) return { status: 409, body: { ok: false, error: 'it can no longer be cancelled', ...editView(rid) } };
+        logState(rid, 'edit-cancelled');
+        return { status: 200, body: { ok: true, ...editView(rid) } };
+      }
       const rec = store.get(rid);
       // NEVER SEEN: the reply may still be on its way (the Hub cancels what it is not sure arrived). Remembered as withdrawn, so that
       // reply is refused as cancelled when it comes.
@@ -1009,7 +1114,7 @@ export function createHubLink(deps) {
     if (!data || typeof data !== 'object' || Array.isArray(data)) return answer(res, 400, { ok: false, error: 'not a JSON object' });
     // (status too: with the records unreadable nothing true can be said about any rid, and `unknown` would be read as "not published";
     // speech touches no record)
-    if (!['ping', 'transcript', 'earlier', 'clippings', 'clipping', 'clip', 'clip-job', 'clip-remove'].includes(name) && store.state !== 'ok') { say('refused records-unreadable'); return answer(res, 503, { ok: false, error: 'the hub link records on the computer are unreadable' }); }
+    if (!['ping', 'transcript', 'earlier', 'clippings', 'clipping', 'clip', 'clip-job', 'clip-remove', 'posts', 'post'].includes(name) && store.state !== 'ok') { say('refused records-unreadable'); return answer(res, 503, { ok: false, error: 'the hub link records on the computer are unreadable' }); }
     const rid = ridOk(data.rid) ? data.rid : '';
     try {
       // one request per rid at a time: a copy arriving while the first works waits for it, then answers from the record

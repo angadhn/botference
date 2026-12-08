@@ -47,6 +47,7 @@ import crypto from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { writeJson, readJsonState } from './fsjson.mjs';
 import { validateHome, fingerprint, minimalEnv, expandArgv, filenameFor, runCommand, runCheck, TIME_LIMITS_MS, STEPS, COMMAND_FOR, EDIT_STEPS, previewUrlFor } from './blyg-home.mjs';
+import { rewriteNote, parseNote, STALE_SAY } from './hub-posts.mjs';
 import { renderShortNote, PROMPT_MODES, DEFAULT_PROMPTS, promptsFactsOf, ownText, includedMsgs, linkTargetsOf, blygItemOf, LINK_STUB_MAX, eligibleThread, isPublishedThread, isPublishableMsg, slugOf, dayOf, newBlygId, isBlygId, showsLiquid, readingOf, changelogLine, stubOfPage, stubTargetOf, isStandAlonePage, hashOf, postTextOf, changelogPrompt, changelogAnswerOk, SCOPES, LIMITS } from './blyg-note.mjs';
 import { createRunLog, LOG_DIR_NAME } from './blyg-log.mjs';
 import { samePage } from './blyg.mjs';
@@ -144,9 +145,10 @@ export const JOINS = Object.freeze(['add', 'new']);
 /** WHERE A NEW VERSION'S CHANGELOG LINE CAME FROM (both are a program's: the site marks either `"generated": true`), one value on the
  *  run (`changelog_from`), moved only by changelogFromMove:
  *    program-fixed  the fixed line written from the difference (changelogLine): always there first
- *    program-model  a model's one line about the two texts, used when changelogAnswerOk accepted it within CHANGELOG_ASK_MS */
-export const CHANGELOG_FROM = Object.freeze(['program-fixed', 'program-model']);
-export const CHANGELOG_FROM_MOVES = Object.freeze({ 'program-fixed': Object.freeze(['program-model']), 'program-model': Object.freeze([]) });
+ *    program-model  a model's one line about the two texts, used when changelogAnswerOk accepted it within CHANGELOG_ASK_MS
+ *    owner          the owner's own note, typed in the Hub's edit sheet (a note edit run only): given to the site as `--note`, never as a generated one */
+export const CHANGELOG_FROM = Object.freeze(['program-fixed', 'program-model', 'owner']);
+export const CHANGELOG_FROM_MOVES = Object.freeze({ 'program-fixed': Object.freeze(['program-model']), 'program-model': Object.freeze([]), owner: Object.freeze([]) });
 export function changelogFromMove(from, to) {
   if (!CHANGELOG_FROM.includes(to) || !(CHANGELOG_FROM_MOVES[from] || []).includes(to)) throw new IllegalMove(`changelog line: cannot go from ${from} to ${to}`);
   return to;
@@ -707,7 +709,9 @@ export function createPublisher(deps) {
     if (fingerprint(home.settings) !== run.settings_fp) return refusal('SETTINGS', 'the settings changed after this run started');
     const kind = RUN_KINDS.includes(run.kind) ? run.kind : 'new';
     const command = STEPS.includes(name) ? COMMAND_FOR[kind][name] : name;
-    const argvRaw = home.settings.commands[command];
+    let argvRaw = home.settings.commands[command];
+    // the owner's own changelog note (a Hub note edit) goes to the site as --note: the site's `--generated-note` is for a program's line only
+    if (argvRaw && run.changelog_from === 'owner') argvRaw = argvRaw.map(a => (a === '--generated-note' ? '--note' : a));
     if (!argvRaw) return kind === 'edit' && STEPS.includes(name) ? refusal('SETTINGS', `the ${command} command is not set`) : { ok: true, record: null, skipped: true };
     const abs = path.join(home.settings.top, run.note_rel);
     // the guard rides on plan, apply and publish (both forms), every time they run (retries and resumes too)
@@ -826,7 +830,7 @@ export function createPublisher(deps) {
   /** Start a run (async: the pre-flight runs without holding the companion). A refusal after `checking` began goes back to idle. */
   // `id`: the run's id, when the queue chose it (so its entry names the run before the first move is announced). `presence`: where the
   // owner is for this run, one of PRESENCES (below).
-  async function start(args) {
+  async function start(args, checked = startChecked) {
     if (RUN_LIVE.includes(book.mode)) return fail(409, `A publish is already under way (${book.mode.replace(/_/g, ' ')}). Finish it or give it up first.`);
     // the last run's step process, looked at afresh: a run forgotten while its step was still going must not get a second one beside it
     if (book.run.child && childNow(true) === 'alive') return siteFail(409, 'The earlier step is still running: stop it first.');
@@ -837,7 +841,7 @@ export function createPublisher(deps) {
     const before = book.run;
     book.move('checking');
     if (args.presence !== undefined && !PRESENCES.includes(args.presence)) r = fail(400, 'no such presence');
-    else { try { r = await startChecked({ ...args, id }); } catch (e) { log.write(id, { ev: 'note', text: `could not start: ${String((e && e.message) || e).slice(0, 400)}` }); r = fail(500, START_BROKE_SAY); } }
+    else { try { r = await checked({ ...args, id }); } catch (e) { log.write(id, { ev: 'note', text: `could not start: ${String((e && e.message) || e).slice(0, 400)}` }); r = fail(500, START_BROKE_SAY); } }
     // a start that stopped before writing anything: the run is as it was before it (a finished run's record kept for the owner)
     if (book.mode === 'checking') {
       if (before && before.mode !== 'idle' && canMove('checking', before.mode)) book.move(before.mode, before);
@@ -845,6 +849,26 @@ export function createPublisher(deps) {
     }
     if (!r.ok) log.write(id, { ev: 'note', text: `start refused (${r.status}): ${r.error}` });
     return r;
+  }
+  // THE PRE-FLIGHT, before anything is written: a broken environment fails here, in about a second, with the check's own sentence.
+  // → null (go on) | a siteFail
+  async function preflight(S, id) {
+    if (S.commands.check) {
+      const c = await (deps.check || runCheck)({ argv: S.commands.check, cwd: S.top, env: minimalEnv(S.env_pass, env) });
+      log.write(id, { ev: 'check', argv: S.commands.check, ok: !!(c && c.ok), message: (c && c.message) || '' });
+      if (!c || !c.ok) {
+        // the check's own plain sentences (the example site lists its problems as "  - …" lines under a heading)
+        const msg = String((c && c.message) || '');
+        const said = checkSentences(msg);
+        // (the companion's own words about the check itself: it timed out, could not start, or failed without a word)
+        const own = /^The check (?:did not answer|could not be started|failed \(exit)/.test(msg) ? msg : '';
+        return siteFail(409, `Your site cannot publish right now. ${said.length ? said.join(' ') : own || 'Its check did not pass; the troubleshooting details say why.'}`);
+      }
+      // the settings may not change while the check ran (they are read again, and must be the ones checked)
+      const again = settingsNow();
+      if (!again.ok || fingerprint(again.settings) !== fingerprint(S)) return siteFail(409, 'The “Where my blyg lives” settings changed while the check ran. Nothing was started.');
+    }
+    return null;
   }
   // (`drawerText`: the caller gives another comment of the post as it is in the drawer, its published text unknown: recorded as a reason)
   // `prompts`: the post's prompts choice from the press (blyg-note.mjs PROMPT_MODES); '' is the default for a new post and, for a new
@@ -871,22 +895,7 @@ export function createPublisher(deps) {
     // adding this comment to the earlier post from this page (the owner's choice): that post's new version, through the edit path
     const adding = !editing && join === 'add';
     if ((editing || adding) && !EDIT_STEPS.every(k => S.commands[k])) return fail(409, 'Publishing a new version is not set up on the companion yet (its edit commands are missing).');
-    // THE PRE-FLIGHT, before anything is written: a broken environment fails here, in about a second, with the check's own sentence
-    if (S.commands.check) {
-      const c = await (deps.check || runCheck)({ argv: S.commands.check, cwd: S.top, env: minimalEnv(S.env_pass, env) });
-      log.write(id, { ev: 'check', argv: S.commands.check, ok: !!(c && c.ok), message: (c && c.message) || '' });
-      if (!c || !c.ok) {
-        // the check's own plain sentences (the example site lists its problems as "  - …" lines under a heading)
-        const msg = String((c && c.message) || '');
-        const said = checkSentences(msg);
-        // (the companion's own words about the check itself: it timed out, could not start, or failed without a word)
-        const own = /^The check (?:did not answer|could not be started|failed \(exit)/.test(msg) ? msg : '';
-        return siteFail(409, `Your site cannot publish right now. ${said.length ? said.join(' ') : own || 'Its check did not pass; the troubleshooting details say why.'}`);
-      }
-      // the settings may not change while the check ran (they are read again, and must be the ones checked)
-      const again = settingsNow();
-      if (!again.ok || fingerprint(again.settings) !== fingerprint(S)) return siteFail(409, 'The “Where my blyg lives” settings changed while the check ran. Nothing was started.');
-    }
+    { const pf = await preflight(S, id); if (pf) return pf; }
     // the owner was shown one setting's wording; if the one in force is another, nothing starts (a stale drawer must not promise a look
     // first when one click publishes, or the reverse)
     if (shown !== S.confirm) return fail(409, settingChangedSay(shown, S.confirm));
@@ -1253,6 +1262,50 @@ export function createPublisher(deps) {
         forms_moved: !!rendered.formsMoved, outside_replaced: !!note.outside, drawer_text: !!drawerText, extent: cut.extent, points, further, ...(linkStub ? { link_stub: linkStub } : {}) } });
   }
 
+  // ---- a NOTE EDIT from the Hub's "Published" view (hub-posts.mjs) -----------------------------------------------------------------
+  // The post's body (and its one-line title) rewritten in its own note, through the same drafted → plan → apply → publish run and the
+  // site's edit commands as any new version. No page, no thread: the run's `source` is 'note'.
+  const startNote = args => start(args, startNoteChecked);
+  async function startNoteChecked({ id, rel, expectSha, body, title = null, changelog = '', shown, presence = 'away' }) {
+    if (!PRESENCES.includes(presence)) return fail(400, 'no such presence');
+    const home = settingsNow();
+    if (!home.ok) { log.write(id, { ev: 'note', text: `settings: ${home.errors.join(' | ')}` }); return siteFail(409, 'Publish as blyg is not set up correctly on the companion: its “Where my blyg lives” setting does not pass its check. Open that setting on the companion to see why.'); }
+    const S = home.settings;
+    if (!EDIT_STEPS.every(k => S.commands[k])) return fail(409, 'Publishing a new version is not set up on the companion yet (its edit commands are missing).');
+    { const pf = await preflight(S, id); if (pf) return pf; }
+    if (shown !== S.confirm) return fail(409, settingChangedSay(shown, S.confirm));
+    if (typeof rel !== 'string' || !rel || path.isAbsolute(rel) || rel.split(/[\\/]/).includes('..')) return fail(409, 'The note of this post cannot be found in your notes folder.');
+    const target = path.join(S.top, rel);
+    let before;
+    try {
+      const st = fs.lstatSync(target);
+      if (!st.isFile() || st.isSymbolicLink() || fs.realpathSync(path.dirname(target)) !== S.folder) return fail(409, 'The note of this post is not a plain file in your notes folder, so it is not rewritten from here.');
+      before = fs.readFileSync(target, 'utf8');
+    } catch { return fail(409, 'The note of this post is no longer in your notes folder.'); }
+    // THE HASH THE HUB LOADED must be the note's hash now
+    if (sha(before) !== expectSha) return fail(409, STALE_SAY);
+    const p = parseNote(before);
+    if (!p.ok || p.agents) return fail(409, 'That note is no longer a post that can be edited from here.');
+    const re = rewriteNote(before, { body, title });
+    if (!re.ok) return fail(409, 'The title of this post is not on one line, so it is not rewritten from here.');
+    if (re.text === before) return fail(409, 'Nothing has changed: the words are as they were.');
+    if (S.escape === 'liquid' && showsLiquid(re.text)) return fail(409, LIQUID_SAY);
+    const bid = p.id;
+    const permalink = p.permalink || `/b/${bid}`;
+    const owned = !!changelog;
+    try {
+      const fd = fs.openSync(target, fs.constants.O_WRONLY | fs.constants.O_TRUNC | (fs.constants.O_NOFOLLOW || 0));
+      try { fs.writeSync(fd, re.text); } finally { fs.closeSync(fd); }
+    } catch { return fail(409, 'Could not rewrite the note.'); }
+    const rec = postOf(permalink);
+    const slug = String((rec && rec.slug) || path.basename(rel, '.md').replace(/[^a-z0-9-]/g, '').slice(0, LIMITS.slugChars) || 'note');
+    const after = parseNote(re.text);
+    return drafted({ id, page: { url: `note:${bid}` }, picked: [], scope: 'one', rendered: { text: re.text, title: after.label, permalink, snapshot: null, generated: [], sources: [], notify: '' },
+      slug, rel, S, date: dayOf(clock(), S.timezone), kind: 'edit', presence, version: (rec ? Number(rec.version) || 1 : 1) + 1,
+      extra: { source: 'note', changelog: owned ? changelog : 'Edited the post.', changelog_from: owned ? 'owner' : 'program-fixed', prev_text: before, prev_sha: sha(before), chained_to: null, left_out: 0,
+        prompts: '', forms_moved: false, outside_replaced: false, drawer_text: false, extent: 'whole', points: {}, further: 0 } });
+  }
+
   function drafted({ id, page, picked, scope, rendered, slug, rel, S, date, kind, version, extra, presence = 'here' }) {
     const agentText = (rendered.generated || []).length > 0;
     const look = reviewFor(S.confirm, { agentText, notesRead: notesReadIn(rendered.generated), leftOut: !!(extra && extra.left_out), further: Number(extra && extra.further) > 0, linkStub: !!(extra && extra.link_stub),
@@ -1305,6 +1358,16 @@ export function createPublisher(deps) {
     const address = addressFrom(output, run.permalink);
     const bid = (run.permalink || '').split('/').filter(Boolean).pop() || '';
     const published = { at: clock().toISOString(), title: run.title, permalink: run.permalink || '', ...(address ? { address } : {}), version: run.version || 1 };
+    // A NOTE EDIT FROM THE HUB has no page to mark. A post that Discuss published has a record: it keeps everything (above all its
+    // `note_sha`, so Discuss's own OUTSIDE_SAY question asks before it rebuilds the note over this edit) and gains `hub_edit` and the
+    // new version number. A post with no record is given none.
+    if (run.source === 'note') {
+      try {
+        const rec = run.permalink ? postOf(run.permalink) : null;
+        if (rec) recordPost(run.permalink, { ...rec, version: run.version || rec.version || 1, hub_edit: { at: published.at, note_sha: run.note_sha, version: run.version || 1 } });
+      } catch { published.record_error = 'The post is live, but the companion could not note that it was edited from the Hub.'; }
+      return book.move('published', { published, steps: book.run.steps });
+    }
     try {
       recordPost(run.permalink, { version: run.version || 1, note_rel: run.note_rel, note_sha: run.note_sha, slug: run.slug, ...(isBlygId(bid) ? { blyg_id: bid } : {}),
         snapshot: run.snapshot || null, thread_ids: run.thread_ids || [], points: run.points && typeof run.points === 'object' ? run.points : {},
@@ -1504,7 +1567,7 @@ export function createPublisher(deps) {
   /** Stop whatever is running (the companion is shutting down). */
   function stopAll() { if (RUNNING_MODES.includes(book.mode) && stopHandle) { try { stopHandle(); } catch { /* gone */ } } }
 
-  return { book, log, start, earlierOf, earlierPublicOf, earlierPublicOrPending, publishedMsgsOf, confirm, retry, carryOn, cancel, abandon, forget, current, previewOf, stopAll, STEPS };
+  return { book, log, start, startNote, earlierOf, earlierPublicOf, earlierPublicOrPending, publishedMsgsOf, confirm, retry, carryOn, cancel, abandon, forget, current, previewOf, stopAll, STEPS };
 }
 // A QUEUED PRESS WHOSE LOOK IS FORCED (LOOK_FORCED) is answered with the reason and nothing written (blyg-queue sets it aside).
 const parked = reason => ({ ok: false, status: 409, park: reason, about: 'entry', error: 'This post needs your look before it is published.' });

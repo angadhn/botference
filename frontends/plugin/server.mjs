@@ -50,7 +50,7 @@ import { gapAgentOf, gapStyleOf, gapExportOf, OWNER_TYPED, ownerTyped, buildGaps
 import { runOneShot, codexJail, claudeJail, CLAUDE_FETCH_RULES_VERSION } from './oneshot.mjs';
 import { validateTkRead, tkCapsFor, ownerHosts } from './tk-read.mjs';
 import { loadCatalogue } from './tk-links.mjs';
-import { spawn as spawnChild } from 'node:child_process';
+import { spawn as spawnChild, execFileSync } from 'node:child_process';
 import { loadHostedAuth, createAccess, AccessConfigError, connectionRecord, connectionLive, verdictOfRequest } from './access.mjs';
 import { createHosted, hostedPeopleOf, isLocalDirect, sanitizeHandle, originVerdict, sourceRefusal, corsFor, hostVerdict, hostRefused, pageCsp, newNonce } from './hosted.mjs';
 import { pageView, pagesView, articleView, quizView } from './views.mjs';
@@ -72,6 +72,7 @@ import { createRebuilder } from './rebuild.mjs';
 import * as publish from './publish.mjs';
 import { createPublisher, RUN_FINISHED, RUN_LIVE } from './blyg-run.mjs';
 import { createQueue, OPEN_STATES as OPEN_QUEUE_STATES } from './blyg-queue.mjs';
+import { listPosts, readPost } from './hub-posts.mjs';
 import { createHubLink, HUB_LINK_REPLIES_FILE, HUB_COMPOSE_TITLE, composeUrlOf } from './hub-link.mjs';
 import { createClipper } from './clip.mjs';
 import { validateClippings, listClippings, findClipping, passageInClipping, passageOfClipping, clippingPublishable } from './clippings.mjs';
@@ -3368,7 +3369,22 @@ const clippingSettings = () => { const v = validateClippings(store.readConfig().
 const hubLinkPageBusy = url => blygQueue.view().entries.some(x => (OPEN_QUEUE_STATES.includes(x.state) || (x.state === 'failed' && x.paused_by)) && store.normUrl(x.page_url) === store.normUrl(url));
 // THE EARLIER POST, as the Hub is told it: the plugin's answer, or the new post being published right now (blyg-run earlierPublicOrPending)
 const hubLinkEarlier = (page, threadId = '') => blygPublish.earlierPublicOrPending({ page, threadId, busy: hubLinkPageBusy(page.url) });
+// "Published" (hub-posts.mjs): the notes folder of the "Where my blyg lives" setting, read at each request. `committedText` is what the checkout's
+// HEAD has for a note: a note that differs from it has uncommitted work of the owner's and is never edited from the Hub.
+const hubPostsHome = () => { const v = validateHome(store.readConfig().blyg_home); return v.ok ? v.settings : null; };
+const hubPosts = {
+  list: ({ offset, limit }) => { const S = hubPostsHome(); return S ? listPosts({ top: S.top, folder: S.folder, offset, limit }) : null; },
+  read: id => {
+    const S = hubPostsHome();
+    if (!S) return null;
+    return readPost({ top: S.top, folder: S.folder, id, committedText: rel => {
+      try { return execFileSync('git', ['show', `HEAD:${rel}`], { cwd: S.top, encoding: 'utf8', maxBuffer: 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'], timeout: 5000 }); } catch { return null; }
+    } });
+  },
+};
 const hubLink = createHubLink({
+  posts: hubPosts,
+  pressNote: ({ note }) => blygQueue.pressNote({ note }),
   // speech for the Hub's reply box (hub-speech.mjs): contained ffmpeg and whisper-cli, jobs in memory only; off when a tool is missing
   speech: createSpeech({ log: line => console.log(`hub-link: ${line}`) }),
   // pictures for the Hub's reply box (hub-image.mjs): saved into the site's `image_folder` (blyg-home); off when the setting names none
