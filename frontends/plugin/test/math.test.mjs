@@ -217,6 +217,13 @@ const texOf = s => D.scanMath(s).map(m => m.tex);
   eq('richHtml: plain text is just escaped', D.richHtml('a & b'), 'a &amp; b');
 }
 
+// ---- 9. the shared corpus: the site's AgentMarkdown (Ruby) and the Hub (JS) are held to what this tokenizer finds ----
+{
+  const fs = await import('node:fs');
+  const corpus = JSON.parse(fs.readFileSync(path.join(here, 'math-fixture.json'), 'utf8'));
+  corpus.forEach(c => eq('fixture ' + JSON.stringify(c.src), D.scanMath(c.src).map(m => ({ raw: m.raw, tex: m.tex, display: m.display, start: m.start, end: m.end })), c.spans));
+}
+
 // ---- report -----------------------------------------------------------------
 console.log(`\nmath: ${pass} passed, ${fail} failed`);
 if (fail) { console.log('\nfailures:'); for (const f of failures) console.log('  ✗ ' + f); }

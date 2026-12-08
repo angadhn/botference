@@ -442,7 +442,7 @@ function studioScopes(text) {
   delete process.env.BOTFERENCE_STYLE_FILE;
 }
 
-ok('maths: the guidance names the delimiter the site draws ($$) and not the ones markdown eats', /between \$\$ and \$\$/.test(G.MATH_GUIDANCE) && G.MATH_GUIDANCE.includes('Do not use \\( \\), \\[ \\]'));
+ok('maths: the guidance names all four delimiters of the one convention and the money rule', ['$T', '\\( and \\)', '$$', '\\[ and \\]', 'money'].every(x => G.MATH_GUIDANCE.includes(x)), G.MATH_GUIDANCE);
 ok('maths: both prompts carry it', G.gapPrompt({ instruction: 'x', title: 't', passage: 'p' }).includes(G.MATH_GUIDANCE) && G.draftPrompt({ instruction: 'x', context: 'c' }).includes(G.MATH_GUIDANCE));
 
 for (const f of failures) console.log('  FAIL ' + f);

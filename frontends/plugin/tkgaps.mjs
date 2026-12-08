@@ -358,11 +358,14 @@ export const OBJECTIVE_VOICE = who => 'Write in an objective, impersonal voice, 
   + `${who} nor as yourself, so no "I", "me", "my", "we", "our" or "you". State the facts, reasons and arguments directly; `
   + `if the ${who} must be mentioned, use their name when the note or page gives it, else "the ${who}". Keep their register (plain or formal), not their voice.`;
 
-// What the site draws of mathematics in a passage (the agent's markdown is rendered by the site's AgentMarkdown, then the page's
-// MathJax reads text between $$ and $$): a displayed formula between $$ and $$ is drawn; \( \), \[ \] and single dollars are not read
-// (markdown eats the backslash before the bracket), so they would show as raw TeX.
-export const MATH_GUIDANCE = 'Mathematics: write a displayed formula as TeX between $$ and $$ on its own paragraph; nothing else is drawn as a formula. '
-  + 'Do not use \\( \\), \\[ \\] or single dollar signs; write a quantity inside a sentence in plain words or Unicode (for example T = 2π√(L/g)). ';
+// THE MATHS CONVENTION, one for every place the owner reads a passage (the Discuss drawer, the Hub's preview and Library comments, the site's agent boxes):
+// TeX between $…$ or \(…\) inline, and between $$…$$ or \[…\] for a displayed formula. It is the drawer's scanMath (extension/drawer.js); the site's
+// AgentMarkdown and the Hub hold the same rules, and test/math-fixture.json is the corpus all three are tested against. A dollar sign that is money is
+// not a formula (the rules are in scanMath: a single $ opens only right before a non-space with no letter or digit before it, and closes at the first
+// later $ of its paragraph, with no space before it and no digit after it), but `\$` is the sure way to write one.
+export const MATH_GUIDANCE = 'Mathematics: write a formula as TeX between dollar signs for inline ($T = 2\\pi\\sqrt{L/g}$, or the same between \\( and \\)) and between double dollar signs for a '
+  + 'displayed one ($$\\sum_{i=1}^{n} i = n(n+1)/2$$, or between \\[ and \\]) on its own paragraph; these are drawn as formulas. A dollar sign that is money (an amount such as $5, or US$10) is not a formula, so leave it as it is. '
+  + 'Never put TeX in a code span or a fence unless you mean the code. ';
 
 // ---- an optional style profile ---------------------------------------------------------------------
 // A plain-text description of how the owner writes, kept outside any repository: BOTFERENCE_STYLE_FILE, else

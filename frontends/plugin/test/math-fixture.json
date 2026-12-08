@@ -1,0 +1,256 @@
+[
+ {
+  "src": "mass $E=mc^2$ here",
+  "spans": [
+   {
+    "raw": "$E=mc^2$",
+    "tex": "E=mc^2",
+    "display": false,
+    "start": 5,
+    "end": 13
+   }
+  ]
+ },
+ {
+  "src": "so \\(a_1 + a_2\\) holds",
+  "spans": [
+   {
+    "raw": "\\(a_1 + a_2\\)",
+    "tex": "a_1 + a_2",
+    "display": false,
+    "start": 3,
+    "end": 16
+   }
+  ]
+ },
+ {
+  "src": "$$\\int_0^1 x\\,dx$$",
+  "spans": [
+   {
+    "raw": "$$\\int_0^1 x\\,dx$$",
+    "tex": "\\int_0^1 x\\,dx",
+    "display": true,
+    "start": 0,
+    "end": 18
+   }
+  ]
+ },
+ {
+  "src": "\\[x^2 + y^2 = z^2\\]",
+  "spans": [
+   {
+    "raw": "\\[x^2 + y^2 = z^2\\]",
+    "tex": "x^2 + y^2 = z^2",
+    "display": true,
+    "start": 0,
+    "end": 19
+   }
+  ]
+ },
+ {
+  "src": "the $5 fee scales as $n^2$ here",
+  "spans": [
+   {
+    "raw": "$n^2$",
+    "tex": "n^2",
+    "display": false,
+    "start": 21,
+    "end": 26
+   }
+  ]
+ },
+ {
+  "src": "it costs $5 and $10 in total",
+  "spans": []
+ },
+ {
+  "src": "US$5 and $ 10 and $x $",
+  "spans": []
+ },
+ {
+  "src": "a $$ $$ b",
+  "spans": []
+ },
+ {
+  "src": "empty \\(\\) and $$$$ end",
+  "spans": []
+ },
+ {
+  "src": "code `$x$` and $y$ outside",
+  "spans": [
+   {
+    "raw": "$y$",
+    "tex": "y",
+    "display": false,
+    "start": 15,
+    "end": 18
+   }
+  ]
+ },
+ {
+  "src": "```\n$a$ and \\(b\\)\n```\n$c$",
+  "spans": [
+   {
+    "raw": "$c$",
+    "tex": "c",
+    "display": false,
+    "start": 22,
+    "end": 25
+   }
+  ]
+ },
+ {
+  "src": "escaped \\$x\\$ and \\\\(d\\\\)",
+  "spans": []
+ },
+ {
+  "src": "unclosed $x and more text\n\nnext para $y$",
+  "spans": [
+   {
+    "raw": "$y$",
+    "tex": "y",
+    "display": false,
+    "start": 37,
+    "end": 40
+   }
+  ]
+ },
+ {
+  "src": "multi\n$$\na_1 +\nb_2\n$$\nafter",
+  "spans": [
+   {
+    "raw": "$$\na_1 +\nb_2\n$$",
+    "tex": "\na_1 +\nb_2\n",
+    "display": true,
+    "start": 6,
+    "end": 21
+   }
+  ]
+ },
+ {
+  "src": "period \\(T = 2\\pi\\sqrt{L/g}\\) here, and $\\alpha_1 * \\beta_2$ too",
+  "spans": [
+   {
+    "raw": "\\(T = 2\\pi\\sqrt{L/g}\\)",
+    "tex": "T = 2\\pi\\sqrt{L/g}",
+    "display": false,
+    "start": 7,
+    "end": 29
+   },
+   {
+    "raw": "$\\alpha_1 * \\beta_2$",
+    "tex": "\\alpha_1 * \\beta_2",
+    "display": false,
+    "start": 40,
+    "end": 60
+   }
+  ]
+ },
+ {
+  "src": "$x$$y$",
+  "spans": [
+   {
+    "raw": "$x$",
+    "tex": "x",
+    "display": false,
+    "start": 0,
+    "end": 3
+   },
+   {
+    "raw": "$y$",
+    "tex": "y",
+    "display": false,
+    "start": 3,
+    "end": 6
+   }
+  ]
+ },
+ {
+  "src": "a_b and c_d with *stars* and $e_f * g_h$",
+  "spans": [
+   {
+    "raw": "$e_f * g_h$",
+    "tex": "e_f * g_h",
+    "display": false,
+    "start": 29,
+    "end": 40
+   }
+  ]
+ },
+ {
+  "src": "price $3.50 each, or $4 for two",
+  "spans": []
+ },
+ {
+  "src": "broken \\(\\frac{1}{\\) and fine $z$",
+  "spans": [
+   {
+    "raw": "\\(\\frac{1}{\\)",
+    "tex": "\\frac{1}{",
+    "display": false,
+    "start": 7,
+    "end": 20
+   },
+   {
+    "raw": "$z$",
+    "tex": "z",
+    "display": false,
+    "start": 30,
+    "end": 33
+   }
+  ]
+ },
+ {
+  "src": "no maths at all, just words.",
+  "spans": []
+ },
+ {
+  "src": "$a$ \\(b\\) $$c$$ \\[d\\]",
+  "spans": [
+   {
+    "raw": "$a$",
+    "tex": "a",
+    "display": false,
+    "start": 0,
+    "end": 3
+   },
+   {
+    "raw": "\\(b\\)",
+    "tex": "b",
+    "display": false,
+    "start": 4,
+    "end": 9
+   },
+   {
+    "raw": "$$c$$",
+    "tex": "c",
+    "display": true,
+    "start": 10,
+    "end": 15
+   },
+   {
+    "raw": "\\[d\\]",
+    "tex": "d",
+    "display": true,
+    "start": 16,
+    "end": 21
+   }
+  ]
+ },
+ {
+  "src": "tail $",
+  "spans": []
+ },
+ {
+  "src": "\\",
+  "spans": []
+ },
+ {
+  "src": "x\\(",
+  "spans": []
+ },
+ {
+  "src": "$$ unclosed display",
+  "spans": []
+ }
+]
