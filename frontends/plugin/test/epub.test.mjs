@@ -271,7 +271,7 @@ test('adapter: the snapshot is per chapter, and a long book is capped under what
   const { document, book } = mount();
   const chs = A.bookChaptersFromDom(document, book);
   const snap = A.bookSnapshotHtml(chs);
-  assert.match(snap, /<section><h2>Chapter One: Roots<\/h2><p>/);
+  assert.match(snap, /<section><h2>Section 1: Chapter One: Roots<\/h2><p>/, 'a heading carries the chapter number and title');
   assert.match(snap, /The orchard was quiet in the early morning\./);
   assert.ok(!/Truncated/.test(snap));
   const { sanitizeArticle, SNAPSHOT_MAX } = await import('../sanitize.mjs');
@@ -377,7 +377,7 @@ test('a book on this disk opens by webNavigation, with no new warning and no opt
   const man = JSON.parse(fs.readFileSync(path.join(ext, 'manifest.json'), 'utf8'));
   assert.ok(man.permissions.includes('webNavigation'));
   assert.ok(!man.permissions.includes('downloads'));
-  assert.equal(man.version, '1.3.1');
+  assert.equal(man.version, '1.3.2');
   const bg = fs.readFileSync(path.join(ext, 'background.js'), 'utf8');
   assert.match(bg, /webNavigation\.onBeforeNavigate\.addListener/);
   assert.match(bg, /looksLocalEpubUrl\(url\)\) \{\s*chrome\.tabs\.update\(tab\.id, \{ url: bookViewerUrlFor/);   // the toolbar button

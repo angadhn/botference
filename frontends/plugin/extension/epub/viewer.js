@@ -1,6 +1,6 @@
 // viewer.js — open a book, lay it out, and get out of the way.
 //
-// Four jobs, in this order (the order is the contract):
+// Five jobs, in this order (the order is the contract):
 //
 //   1. get the bytes: a ?src= / #raw= url (http(s), or file: — needs "Allow
 //      access to file URLs"), or a file picked or dropped on this page;
@@ -10,7 +10,9 @@
 //      publish it on window.__BFP_BOOK_IDENT, THEN inject the annotator.
 //      content.js decides which page it is once, at parse time, so it cannot
 //      be loaded before the identity exists;
-//   4. restore where the reader was, and keep track of it.
+//   4. restore where the reader was, and keep track of it;
+//   5. save the book to the companion (record, text, figures) — content.js
+//      saveBook — so it is in the reader's library without a comment first.
 //
 // The viewer's modes are epub.js's one list (choose → opening → parsing →
 // rendering → ready, or failed → choose); `modes.move()` is the only thing
@@ -194,6 +196,23 @@
     return Array.from(new Uint8Array(d)).map(b => (b < 16 ? '0' : '') + b.toString(16)).join('');
   }
 
+  // The pictures inside the book that agents may be shown (epub.js chooseFigures,
+  // under the adapter's BOOK_FIGURE_* limits): the map the snapshot names them
+  // by (zip path → file name) and the list the companion is sent.
+  async function pickFigures() {
+    const A = Adapters || {};
+    const items = Array.from(docEl.querySelectorAll('img[data-bfp-asset]'))
+      .map(im => ({ path: im.getAttribute('data-bfp-asset'), bytes: book.files.get(im.getAttribute('data-bfp-asset')) }));
+    const chosen = await Epub.chooseFigures(items, async b => {
+      const d = await crypto.subtle.digest('SHA-256', b);
+      return Array.from(new Uint8Array(d)).map(x => (x < 16 ? '0' : '') + x.toString(16)).join('');
+    }, { types: A.BOOK_FIGURE_TYPES, min: A.BOOK_FIGURE_MIN_BYTES, max: A.BOOK_FIGURE_MAX_BYTES,
+      count: A.BOOK_FIGURES_MAX_COUNT, total: A.BOOK_FIGURES_MAX_TOTAL });
+    const map = {};
+    chosen.forEach(f => { map[f.path] = f.name; });
+    return { map, list: chosen.filter(f => f.bytes) };
+  }
+
   async function finish() {
     const m = book.meta;
     ownName = m.title || (FILE_NAME || '').replace(/\.epub$/i, '').replace(/[_+]+/g, ' ').trim();
@@ -210,8 +229,10 @@
         .filter(e => document.getElementById(e.id));
       if (ok.length) marks[c.index] = ok;
     });
+    let figs = { map: {}, list: [] };
+    try { figs = await pickFigures(); } catch (e) { console.warn('[botference] the figures were not read:', (e && e.message) || e); }
     window.__BFP_BOOK = { title: m.title || ownName, authors: m.authors, authorLine: m.authorLine, identifier: id.key || '',
-      published: m.published, file: FILE_NAME,
+      published: m.published, file: FILE_NAME, figures: figs.map,
       chapters: chapters.map(c => ({ index: c.index, href: c.href, title: c.title })), marks };
     window.__BFP_BOOK_TITLE = m.title || ownName;
     window.__BFP_BOOK_IDENT = ident;
@@ -225,6 +246,16 @@
     watchTitle();
     await restore();
     tellAnnotator();
+    // The book is saved (record, figures, text) because it was OPENED, not
+    // because the reader commented: agents asked about it later find it in the
+    // library. Not awaited — reading never waits on the companion — and a
+    // failure is the next opening's retry (content.js saveBook).
+    try {
+      if (window.__bfp && window.__bfp.saveBook) {
+        window.__BFP_BOOK_SAVED = window.__bfp.saveBook(figs.list)
+          .catch(e => ({ saved: false, reason: String((e && e.message) || e) }));
+      }
+    } catch (_) { /* the book is still readable */ }
   }
 
   // ---- contents, prev/next, position -----------------------------------------

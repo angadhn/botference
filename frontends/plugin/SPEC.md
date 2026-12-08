@@ -954,6 +954,24 @@ Contract deltas agreed during live testing — authoritative over the sections a
     audio/video books, no per-book fonts; a footnote link is an in-page scroll.
     `test/epub.test.mjs` builds a synthetic book in memory.
 
+- **A book is in the library when it is opened** (2026-12). `viewer.js` calls
+  `content.js saveBook(figures)` once the book is on screen: the record
+  (`POST /page`), each figure (`POST /book-figure`), then the snapshot LAST with
+  a `sig` (`BOOK_SNAPSHOT_VERSION` + sha-256 of the snapshot html). `GET /page`
+  on a book carries `snapshot: {bytes, captured_at, sig}`; the same sig means
+  the book is not sent again, and a figure that failed leaves no sig so the
+  next opening retries. The snapshot is `<section><h2>Section N: title</h2>`
+  per chapter (N = place in reading order) and a figure is one line
+  `[figure <key>-figs/fig-<hash12>.<ext>: alt]` (the companion adds the folder
+  to the bare name), the file under `snapshots/<key>-figs/`. Limits are the
+  store's (`BOOK_FIGURE_*`: png/jpg/gif/webp sniffed from the bytes, never SVG;
+  2 MiB each, 300 and 40 MiB per book); the viewer applies the same before
+  sending and skips pictures under 2 KiB. The index row carries `author`.
+  Every ordinary turn carries `chat.shelfBlock`: where the library is, how to
+  find a document, and to say so (and answer from memory) when it is not there,
+  never to fetch a book from the web. Reads were already unscoped (`Read`
+  allow rule; codex's sandbox restricts only writes), so no read root changed.
+
 - **Web PDFs** (`extension/pdf/`, `extension/vendor/pdfjs/`, the `pdf` adapter).
   A PDF on the open web is handed to the browser's OWN viewer, which is another
   extension's document: no content script runs there, `scripting` cannot reach

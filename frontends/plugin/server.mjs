@@ -5578,9 +5578,14 @@ export function handler(req, res) {
     // `turns` rides along (turnsFor): the record says what was said, this says
     // which of its chats a bot is answering right now
     const turns = turnsFor(u);
+    // …and, on a book, what the companion holds of its text (`snapshot`: size,
+    // time and the sender's own `sig`): the reader asks it on opening the book
+    // so that a book already saved is not sent again (content.js saveBook)
+    const held = page && store.kindOf(page) === 'book' ? store.snapshotInfo(store.pageKey(page.url)) : null;
     return page
       ? sendJson(res, store.chatArchiveOf(page).length
-        ? { ...page, chat_archive: store.chatArchiveSummary(page), turns } : { ...page, turns })
+        ? { ...page, chat_archive: store.chatArchiveSummary(page), turns, ...(held ? { snapshot: held } : {}) }
+        : { ...page, turns, ...(held ? { snapshot: held } : {}) })
       : ok(res, { page: null, turns });
   }
   if (req.method === 'GET' && url === '/events') {
@@ -5608,9 +5613,36 @@ export function handler(req, res) {
       const { html, dropped, tooBig } = sanitizeArticle(String(data.html || ''));
       if (tooBig) return ok(res, { stored: false, reason: 'article too large to snapshot' });
       if (!html.trim()) return ok(res, { stored: false, reason: 'nothing readable to snapshot' });
-      store.saveSnapshot(data.url, html);
+      // A book's snapshot names its figures by their bare file names
+      // (`[figure fig-<hash>.png: …`); the folder they live in is the page's
+      // own, so it is added here, relative to the snapshots folder: a path the
+      // agent can follow and nothing that says whose machine it is.
+      const key = store.pageKey(data.url);
+      const kept = html.replace(/\[figure (fig-[0-9a-f]{12}\.(?:png|jpg|gif|webp))/g, `[figure ${key}-figs/$1`);
+      store.saveSnapshot(data.url, kept, typeof data.sig === 'string' ? data.sig : '');
       broadcast({ type: 'page', url: page.url });
-      return ok(res, { stored: true, bytes: Buffer.byteLength(html), dropped });
+      return ok(res, { stored: true, bytes: Buffer.byteLength(kept), dropped });
+    });
+  }
+  // --- a picture that is inside a book ----------------------------------------
+  // The EPUB reader posts each figure the book carries, once, as it saves the
+  // book (a page image is the PDF's version of the same thing). Owner-only for
+  // the same reason; the type is sniffed from the bytes and the limits are the
+  // store's (BOOK_FIGURE_*), so nothing the sender claims widens them.
+  if (req.method === 'POST' && url === '/book-figure') {
+    if (notOwner(req, res)) return;
+    return readBody(req, res, data => {
+      if (!data.url) return fail(res, 400, 'url required');
+      const page = store.readPage(data.url);
+      if (!page) return fail(res, 404, 'unknown page');
+      if (store.kindOf(page) !== 'book') return fail(res, 400, 'only a book has figures');
+      const raw = String(data.data || '').replace(/^data:image\/(?:png|jpe?g|gif|webp);base64,/, '');
+      let buf;
+      try { buf = Buffer.from(raw, 'base64'); } catch { buf = Buffer.alloc(0); }
+      if (!buf.length) return fail(res, 400, 'image data required');
+      const r = store.saveBookFigure(data.url, buf, String(data.name || ''));
+      if (!r.ok) return ok(res, { stored: false, reason: r.reason });
+      return ok(res, { stored: r.stored, name: r.name, bytes: buf.length });
     });
   }
   // --- a picture of one page, for the half of a document that is not text ---

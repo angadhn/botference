@@ -2912,6 +2912,8 @@ async function main() {
         // agent is then handed to LOOK at, which is the last thing a guest may
         // choose the contents of
         ['/page-image', { url: PAGE1, page: 1, data: 'iVBORw0KGgo=' }],
+        // …nor a book's figure, which is the same thing under another name
+        ['/book-figure', { url: PAGE1, data: 'iVBORw0KGgo=' }],
       ];
       for (const [route, body] of calls) {
         const r = await POST(hb, route, body, ADA);

@@ -640,7 +640,7 @@
   const SLOW_REQUEST_MS = 180000;
   const SLOW_ROUTES = ['/transcribe', '/tidy', '/publish', '/export', '/suggest-preview', '/suggest-accept',
     '/suggest-accept-all', '/lasso', '/summarize', '/project-create', '/project-chat',
-    '/continue-in-council', '/pdf-annotations', '/page-image', '/snapshot', '/send-review',
+    '/continue-in-council', '/pdf-annotations', '/page-image', '/book-figure', '/snapshot', '/send-review',
     '/make-artifact', '/run', '/fte-route', '/blog-page', '/blog-image', '/files', '/relay',
     '/fresh', '/delete-page', '/page-chat-new', '/page-chat-open', '/question', '/question-revise',
     '/model', '/effort', '/key-mode', '/draft-blog', '/draft-blog/thread',

@@ -255,6 +255,27 @@ Never write, create or edit a file here: this is a conversation, and the
 companion refuses file-writing outright.`;
 }
 
+// ---- the shelf: the reader's other documents, on every ordinary turn -------
+// A reader who says "is this anything like the plot in chapter 4 of X's book"
+// is pointing at a work they HAVE, and an agent that is not told where it lives
+// answers from memory or fetches a copy off the web (both happened). So every
+// ordinary turn carries a short standing block: where the archive is, how to
+// find a document in it, where its words and figures are, and what to do when
+// it is not there. Paths, never contents (lasso.mjs rule 1) — it is a few lines
+// whatever the archive holds. This is the owner's decision for READING what is
+// already in the reader's own library; lasso.mjs's click-to-attach is unchanged
+// for everything else. Reads are already open to the agents (the "Read" allow
+// rule is not path-scoped and codex's sandbox restricts only writes), so this
+// names paths and widens nothing.
+export function shelfBlock(dir) {
+  return `[the reader's library]
+Their other documents (books, papers, pages they have read) are on this machine, under ${dir} :
+  index.json — one row per document, keyed by <key>: {url, title, author, kind (article|pdf|gdocs|book), tags}. Grep it for a title or an author.
+  snapshots/<key>.html — the full text, one <section> per page ("Page N") or per book chapter ("Section N: title", N counting the book's files in reading order, so match the printed title too). A book's figures are image files named in its snapshot as "[figure <key>-figs/<file>: caption]", under snapshots/ ; open one to look at it.
+When the reader refers to another work they have (a book, a paper, "the X paper", "chapter 4 of Y's book"), look it up there and READ the relevant part before you answer. If it is not in the library, say so in one sentence and say the answer is from memory; do not fetch a copy of a book from the web instead.
+`;
+}
+
 // ---- the summary turn ----------------------------------------------------
 // When the reader resolves a thread the companion files it, and a filed thread
 // gets a paragraph saying what it was and what came of it. That paragraph is
@@ -508,7 +529,7 @@ export function envelope({ url, title, target, text, quote, history,
   snapshotPath, decisionPath, pageImage, pageImages, paged,
   pageNumber, mark, summary, card, cardHint, tidy, project, untaggedAll, routeHint,
   filedContext, suggestContext, strikeContext, questionContext, nearbyContext,
-  blogContext, attachContext, webContext, edited, drafting, blygContext }) {
+  blogContext, attachContext, webContext, edited, drafting, blygContext, shelfDir = DIR }) {
   // the route this turn carries: what the reader tagged, or — on a project
   // artifact's page chat — the room, because that is what plain text means in
   // a council (routeOf)
@@ -674,7 +695,10 @@ export function envelope({ url, title, target, text, quote, history,
   // `pasted` (computed at the top, because the library turn needs it too)
   // stands LAST in the block: everything above is true of the page, and this
   // is true of one message.
-  const standing =`${snap}${decisions}${figure}${writes}${draft}${filed}${blygLine}${lassoed}${pasted}`;
+  // …and the shelf (shelfBlock), after everything about THIS page and before
+  // what the reader attached: it is true of every turn and is the same few
+  // lines on all of them.
+  const standing =`${snap}${decisions}${figure}${writes}${draft}${filed}${blygLine}${shelfBlock(shelfDir)}${lassoed}${pasted}`;
   const ctx = first
     ? (artifact
       ? `${artifact}${article}\n${standing}---\n`

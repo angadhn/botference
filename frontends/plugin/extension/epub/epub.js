@@ -423,6 +423,9 @@
       img.setAttribute('src', url);
       img.setAttribute('alt', String(alt || '').slice(0, 300));
       img.setAttribute('loading', 'lazy');
+      // which file of the zip it is (not for a data: picture): how the viewer
+      // finds the figures to save and how the snapshot names them
+      if (!DATA_IMG.test(s)) { const r = resolvePath(opts.path, s); if (r && r.path) img.setAttribute('data-bfp-asset', r.path); }
       return img;
     };
     const svgImage = svg => {
@@ -565,7 +568,40 @@
     return { meta, toc, files, doc, marks: marksByFile(toc), spineIndex: p => meta.spine.findIndex(s => s.href === p) };
   }
 
+  // The pictures inside the book that are worth saving for an agent, in reading
+  // order. `items` is [{path, bytes}] (the <img data-bfp-asset> of every chapter,
+  // as the viewer found them); `sha256Bytes(bytes)` → hex; `limits` are the
+  // adapter's BOOK_FIGURE_* (types, min/max bytes, count, total). → [{path,
+  // name, mime, bytes}] with `name` = fig-<first 12 hex of the bytes' hash>.<ext>:
+  // the same picture used twice is one entry. Anything over a limit is left out
+  // and the rest still goes: a figure the book has too many of is not a reason
+  // to save none.
+  async function chooseFigures(items, sha256Bytes, limits) {
+    const L = limits || {};
+    const types = L.types || [];
+    const out = [];
+    const seen = new Set();
+    let total = 0;
+    for (const it of items || []) {
+      if (out.length >= (L.count || 0)) break;
+      if (!it || !it.bytes || seen.has(it.path)) continue;
+      seen.add(it.path);
+      const m = /\.([a-z0-9]+)$/i.exec(String(it.path));
+      let ext = m ? m[1].toLowerCase() : '';
+      if (ext === 'jpeg') ext = 'jpg';
+      if (!types.map(t => (t === 'jpeg' ? 'jpg' : t)).includes(ext)) continue;
+      const n = it.bytes.length;
+      if (n < (L.min || 0) || n > (L.max || 0) || total + n > (L.total || 0)) continue;
+      const name = 'fig-' + (await sha256Bytes(it.bytes)).slice(0, 12) + '.' + ext;
+      if (out.some(f => f.name === name)) { out.push({ path: it.path, name, mime: mimeOf(it.path), bytes: null, dup: true }); continue; }
+      total += n;
+      out.push({ path: it.path, name, mime: mimeOf(it.path), bytes: it.bytes });
+    }
+    return out;
+  }
+
   const api = {
+    chooseFigures,
     MODES, MOVES, createModes,
     resolvePath, entryIndex, unzip, decodeText, parseXml, parseChapter,
     parseContainer, parseOpf, parseNav, parseNcx, chapterList, marksByFile,

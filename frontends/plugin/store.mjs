@@ -490,6 +490,10 @@ export function savePage(page) {
     has_session: !!page.session_id,
     // article | pdf | gdocs — what the lists filter by
     kind: kindOf(page),
+    // who wrote it, where the page says (a book's authors, an article's byline):
+    // the library lookup greps the index by title OR author, and only the index
+    // is cheap to read whole. Omitted when unknown, like tags.
+    ...(page.article_meta && page.article_meta.author ? { author: String(page.article_meta.author).slice(0, 300) } : {}),
     // omitted rather than empty: most pages have none, and the index is read
     // on every list draw
     ...(tags.length ? { tags } : {}),
@@ -566,6 +570,8 @@ export function clearRuns(msg) {
 export function deletePage(url) {
   try { fs.unlinkSync(pageFile(url)); } catch { }
   try { fs.unlinkSync(snapshotFile(pageKey(url))); } catch { }
+  try { fs.unlinkSync(snapshotSigFile(pageKey(url))); } catch { }
+  try { deleteBookFigures(pageKey(url)); } catch { }
   // …and the pictures of its pages, which are the same kind of thing the
   // snapshot is and go the same way
   try { deletePageImages(pageKey(url)); } catch { }
@@ -585,12 +591,21 @@ export function deletePage(url) {
 // history, and the only copy worth keeping is the current one.
 export const snapshotFile = key => path.join(SNAPS, `${String(key).replace(/[^0-9a-f]/gi, '')}.html`);
 
-export function saveSnapshot(url, html) {
+// `sig` is the sender's own name for WHAT it sent (a book's is its snapshot
+// version and the hash of its text): kept in a sidecar so a later visit can ask
+// "is the copy you hold the one I would send?" without sending it. A save with
+// no sig removes the sidecar, so an old one can never vouch for new text.
+export const snapshotSigFile = key => `${snapshotFile(key).slice(0, -'.html'.length)}.sig`;
+const SIG_RE = /^[0-9A-Za-z._:-]{1,100}$/;
+export function saveSnapshot(url, html, sig = '') {
   fs.mkdirSync(SNAPS, { recursive: true });
   const file = snapshotFile(pageKey(url));
   const tmp = `${file}.tmp.${process.pid}`;
   fs.writeFileSync(tmp, String(html));
   fs.renameSync(tmp, file);
+  const sigFile = snapshotSigFile(pageKey(url));
+  if (SIG_RE.test(String(sig))) fs.writeFileSync(sigFile, String(sig));
+  else { try { fs.unlinkSync(sigFile); } catch { /* none */ } }
   return file;
 }
 
@@ -601,11 +616,72 @@ export function readSnapshot(key) {
 export function snapshotInfo(key) {
   try {
     const st = fs.statSync(snapshotFile(key));
-    return { bytes: st.size, captured_at: new Date(st.mtimeMs).toISOString() };
+    let sig = '';
+    try { sig = fs.readFileSync(snapshotSigFile(key), 'utf8').trim(); } catch { /* none */ }
+    return { bytes: st.size, captured_at: new Date(st.mtimeMs).toISOString(), sig };
   } catch { return null; }
 }
 
 export const hasSnapshot = key => !!snapshotInfo(key);
+
+// --- a book's figures: the pictures that are inside the EPUB ---------------
+// Same idea as a page image, for the other kind of document: the words of a
+// book are its snapshot and its figures are files beside it, in a folder of
+// their own (`<key>-figs/`), named by the hash of their bytes so that saving
+// the same picture twice writes nothing. The snapshot names each one
+// (`[figure <key>-figs/<name>: caption]`, rewritten from the bare name by
+// server.mjs), and an agent that finds "the figure in chapter 4" in the text
+// opens the file. A cache of what is in the reader's own copy of the book,
+// replaced and deleted with the page, never a second copy of the book.
+//
+// Limits are the companion's and are enforced HERE, whatever the sender did:
+// four raster types, sniffed from the bytes (never SVG, never anything a
+// browser could run), a size each, a count and a total per book.
+export const BOOK_FIGURE_TYPES = ['png', 'jpg', 'gif', 'webp'];
+export const BOOK_FIGURE_MAX_BYTES = 2 * 1024 * 1024;
+export const BOOK_FIGURES_MAX_COUNT = 300;
+export const BOOK_FIGURES_MAX_TOTAL = 40 * 1024 * 1024;
+export const BOOK_FIGURE_NAME_RE = /^fig-[0-9a-f]{12}\.(?:png|jpg|gif|webp)$/;
+export const bookFigDir = key => path.join(SNAPS, `${safeKey(key)}-figs`);
+export function sniffFigure(b) {
+  if (!b || b.length < 12) return '';
+  if (b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4e && b[3] === 0x47) return 'png';
+  if (b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff) return 'jpg';
+  if (b.slice(0, 4).toString('latin1') === 'GIF8') return 'gif';
+  if (b.slice(0, 4).toString('latin1') === 'RIFF' && b.slice(8, 12).toString('latin1') === 'WEBP') return 'webp';
+  return '';
+}
+export function bookFiguresOf(key) {
+  let names = [];
+  try { names = fs.readdirSync(bookFigDir(key)); } catch { return []; }
+  return names.filter(n => BOOK_FIGURE_NAME_RE.test(n)).sort();
+}
+// → {ok, name, file, stored} or {ok:false, reason}. `name` is the sender's
+// expectation (its snapshot already says it); it must be the bytes' own name.
+export function saveBookFigure(url, buf, name = '') {
+  const ext = sniffFigure(buf);
+  if (!ext) return { ok: false, reason: 'not a PNG, JPEG, GIF or WebP' };
+  if (buf.length > BOOK_FIGURE_MAX_BYTES) return { ok: false, reason: 'figure too large' };
+  const own = `fig-${crypto.createHash('sha256').update(buf).digest('hex').slice(0, 12)}.${ext}`;
+  if (name && name !== own) return { ok: false, reason: 'the name is not the picture\u2019s own' };
+  const key = pageKey(url);
+  const dir = bookFigDir(key);
+  const file = path.join(dir, own);
+  if (isFile(file)) return { ok: true, name: own, file, stored: false };
+  const have = bookFiguresOf(key);
+  if (have.length >= BOOK_FIGURES_MAX_COUNT) return { ok: false, reason: 'too many figures for one book' };
+  let total = 0;
+  for (const n of have) { try { total += fs.statSync(path.join(dir, n)).size; } catch { /* gone */ } }
+  if (total + buf.length > BOOK_FIGURES_MAX_TOTAL) return { ok: false, reason: 'this book\u2019s figures are over the limit' };
+  fs.mkdirSync(dir, { recursive: true });
+  const tmp = `${file}.tmp.${process.pid}`;
+  fs.writeFileSync(tmp, buf);
+  fs.renameSync(tmp, file);
+  return { ok: true, name: own, file, stored: true };
+}
+export function deleteBookFigures(key) {
+  try { fs.rmSync(bookFigDir(key), { recursive: true, force: true }); } catch { /* none */ }
+}
 
 // --- page images: the half of a document that is not text -----------------
 // A PDF reaches the bots as EXTRACTED TEXT, and a figure is not text: the

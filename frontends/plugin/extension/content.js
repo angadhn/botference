@@ -1088,6 +1088,54 @@
   // fire and forget: a snapshot is never worth delaying a comment for
   function maybeSnapshot() { snapshotNow(); }
 
+  // ---- a book is saved when it is opened ------------------------------------
+  // A page earns its record and its snapshot at the first comment, and a book
+  // is read for hours before anyone comments on it — so an agent asked about
+  // "chapter 4 of that book" found nothing on this machine and answered from
+  // memory. The book viewer calls this once the book is on screen (viewer.js
+  // finish): the record, then each figure the book carries (the viewer passes
+  // them: [{name, mime, bytes}] — what it may send is its limits' business),
+  // then the snapshot LAST, because the snapshot's `sig` is the receipt: it
+  // names the snapshot's shape and the hash of its text, and a companion that
+  // already holds a snapshot with that sig is not sent it again. A figure that
+  // did not go through leaves no sig, so the next opening tries again.
+  //
+  // One answer, never a state: {saved, sent, figures, reason?}.
+  async function bookSig(html) {
+    const V = (Adapters && Adapters.BOOK_SNAPSHOT_VERSION) || 'b0';
+    try {
+      const d = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(html));
+      return V + ':' + Array.from(new Uint8Array(d)).slice(0, 16).map(b => (b < 16 ? '0' : '') + b.toString(16)).join('');
+    } catch (_) { return V + ':' + hashText(html).replace(/[^0-9a-z]/g, '-'); }
+  }
+  function b64Of(bytes) {
+    let bin = '';
+    for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+    return btoa(bin);
+  }
+  async function saveBook(figs) {
+    if (!SITE || SITE.name !== 'book') return { saved: false, sent: false, figures: 0, reason: 'not a book' };
+    await pageSettled;
+    const reg = await ensureRegistered();
+    if (!reg || !reg.ok) return { saved: false, sent: false, figures: 0, reason: 'the companion did not answer' };
+    await loadPage();
+    let html = '';
+    try { html = await snapshotHtml(); } catch (_) { html = ''; }
+    if (!html) return { saved: false, sent: false, figures: 0, reason: 'no text' };
+    const sig = await bookSig(html);
+    const held = PAGE && PAGE.snapshot;
+    if (held && held.sig === sig) return { saved: true, sent: false, figures: 0 };
+    let sent = 0;
+    let failed = 0;
+    for (const f of (figs || [])) {
+      const r = await api('POST', '/book-figure', { url: URL_NOW, name: f.name, data: b64Of(f.bytes) }).catch(() => null);
+      if (r && r.ok && r.data && (r.data.stored || r.data.name)) sent++; else failed++;
+    }
+    const r = await api('POST', '/snapshot', { url: URL_NOW, html, ...(failed ? {} : { sig }) }).catch(() => null);
+    const stored = !!(r && r.ok && r.data && r.data.stored);
+    return { saved: stored && !failed, sent: stored, figures: sent, ...(failed ? { reason: failed + ' figure(s) not saved' } : {}) };
+  }
+
   // ---- late hydration: the prose that lands after the capture -------------
   // `pageSettled` is the load event (or 4s), and plenty of articles are not
   // finished then: a paywall script decides whether you may read the piece
@@ -4912,7 +4960,7 @@
   // exposed for test/harness.html
   window.__bfp = {
     activate, loadPage, reanchorAll, refresh, headline, articleText, normUrl, hashText,
-    snapshotHtml, displayTitle,
+    snapshotHtml, displayTitle, saveBook,
     // pdf/viewer.js's one call in: the comments the FILE arrived with. Also
     // the harness's way to stage them without a PDF.
     pdfAnnots: pdfAnnotsArrived,

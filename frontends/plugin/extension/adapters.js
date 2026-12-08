@@ -1038,10 +1038,16 @@
   //             file. A path is never an identity.
   //   chapter   whereOf(node) → the chapter's title (the drawer's "§" line),
   //             its 1-based place in the reading order and its spine href.
-  //   text      the snapshot is one <section><h2>chapter</h2>…</section> per
-  //             chapter, capped (BOOK_SNAPSHOT_MAX) so a long book cannot
-  //             exceed what the companion accepts; the inline first-turn
-  //             context is the chapter in view.
+  //   text      the snapshot is one <section><h2>Section N: chapter</h2>…</section>
+  //             per chapter (N is its place in the reading order, so "chapter 4"
+  //             can be found by title and by number), capped (BOOK_SNAPSHOT_MAX)
+  //             so a long book cannot exceed what the companion accepts; the
+  //             inline first-turn context is the chapter in view.
+  //   figures   a picture inside the book is one line in its chapter,
+  //             `[figure fig-<hash>.png: alt]`, where the file is one the viewer
+  //             has posted to the companion (the viewer's `figures` map, zip
+  //             path → name); the companion turns the bare name into the
+  //             folder-relative path. A picture it did not post is no line.
   const BOOK_VIEWER_PATH = 'epub/viewer.html';
   const BOOK_CH_ATTR = 'data-bfp-chapter';
   // the shape of a book identity; epub/epub.js (BOOK_IDENT_RE) holds the twin
@@ -1050,6 +1056,17 @@
   // HTML bytes the snapshot may be; the companion refuses 2 MiB (sanitize.mjs
   // SNAPSHOT_MAX). Chars here, with room for tags and for multi-byte text.
   const BOOK_SNAPSHOT_MAX = 1200000;
+  // Bump when the SHAPE of the snapshot changes (headings, figure lines): a book
+  // saved under an older shape is then saved again on its next opening.
+  const BOOK_SNAPSHOT_VERSION = 'b2';
+  // The figure limits the viewer applies BEFORE sending (the companion holds its
+  // own, store.mjs BOOK_FIGURE_*, and they are the ones that bind): raster types
+  // only — never SVG or anything a browser could run — and no icons or rules.
+  const BOOK_FIGURE_TYPES = ['png', 'jpg', 'jpeg', 'gif', 'webp'];
+  const BOOK_FIGURE_MIN_BYTES = 2048;
+  const BOOK_FIGURE_MAX_BYTES = 2 * 1024 * 1024;
+  const BOOK_FIGURES_MAX_COUNT = 300;
+  const BOOK_FIGURES_MAX_TOTAL = 40 * 1024 * 1024;
 
   // → null when `href` is not the book viewer; else {src} where src is the
   // http(s)/file url it was opened on, or '' (a book picked or dropped in).
@@ -1100,7 +1117,7 @@
   // [{index, title, lines}] for every chapter in the DOM, in order. Block
   // boundaries and <br> are line breaks, as anchor.js reads them.
   const BOOK_BLOCK = /^(?:ADDRESS|ASIDE|BLOCKQUOTE|BR|DD|DIV|DL|DT|FIGCAPTION|FIGURE|FOOTER|H[1-6]|HEADER|HR|LI|OL|P|PRE|SECTION|TABLE|TR|UL)$/;
-  function bookLines(el) {
+  function bookLines(el, figures) {
     let raw = '';
     (function walk(node) {
       for (let n = node.firstChild; n; n = n.nextSibling) {
@@ -1108,6 +1125,14 @@
         if (n.nodeType !== 1) continue;
         const tag = n.nodeName.toUpperCase();
         if (tag === 'SCRIPT' || tag === 'STYLE') continue;
+        if (tag === 'IMG') {
+          const name = figures && figures[n.getAttribute('data-bfp-asset') || ''];
+          if (name) {
+            const alt = String(n.getAttribute('alt') || '').replace(/\s+/g, ' ').trim().slice(0, 200);
+            raw += '\n[figure ' + name + (alt ? ': ' + alt : '') + ']\n';
+          }
+          continue;
+        }
         const block = BOOK_BLOCK.test(tag);
         if (block) raw += '\n';
         walk(n);
@@ -1122,7 +1147,7 @@
     return Array.from(d.querySelectorAll('[' + BOOK_CH_ATTR + ']')).map(el => {
       const index = parseInt(el.getAttribute(BOOK_CH_ATTR), 10);
       const ch = book && Array.isArray(book.chapters) ? book.chapters[index] : null;
-      return { index, title: (ch && ch.title) || 'Section ' + (index + 1), lines: bookLines(el) };
+      return { index, title: (ch && ch.title) || 'Section ' + (index + 1), lines: bookLines(el, book && book.figures) };
     }).filter(c => c.index >= 0);
   }
   // The snapshot, capped. A chapter that does not fit whole is cut at a line,
@@ -1134,7 +1159,7 @@
     let cut = false;
     for (const c of chapters || []) {
       if (!c || !c.lines || !c.lines.length) continue;
-      const head = '<section><h2>' + escPdf(c.title) + '</h2><p>';
+      const head = '<section><h2>' + escPdf('Section ' + (Number(c.index) + 1) + ': ' + c.title) + '</h2><p>';
       const lines = [];
       let used = size + head.length + 12;
       for (const l of c.lines) {
@@ -1681,7 +1706,8 @@
     pdfPagesFromDom, pdfContextText, pdfSnapshotHtml, pdfPageOfNode,
     pdfPageLabel, PDF_VIEWER_PATH, PDF_PAGE_ATTR,
     // books (EPUB)
-    BOOK_VIEWER_PATH, BOOK_CH_ATTR, BOOK_SNAPSHOT_MAX, isBookIdentUrl, bookViewerSrc, bookWhere,
+    BOOK_VIEWER_PATH, BOOK_CH_ATTR, BOOK_SNAPSHOT_MAX, BOOK_SNAPSHOT_VERSION,
+    BOOK_FIGURE_TYPES, BOOK_FIGURE_MIN_BYTES, BOOK_FIGURE_MAX_BYTES, BOOK_FIGURES_MAX_COUNT, BOOK_FIGURES_MAX_TOTAL, isBookIdentUrl, bookViewerSrc, bookWhere,
     bookLines, bookChaptersFromDom, bookSnapshotHtml, bookContextText,
     // local PDFs: the durable identity is the words; the byte hash is the
     // scan fallback and the fast-path cache key
