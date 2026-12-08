@@ -216,6 +216,18 @@ test('identity: an ISBN is preferred over a uuid, so a re-converted copy is stil
   const meta = { uniqueId: 'u', identifiers: [{ id: 'u', value: 'urn:uuid:123e4567-e89b-12d3-a456-426614174000' }, { id: '', value: '9780306406157' }] };
   assert.equal(E.identifierKey(meta).kind, 'isbn');
 });
+test('the shared place: the newer write wins, a place only one side has is that one, a place outside the book is none', () => {
+  const L = (chapter, frac, at) => ({ chapter, frac, at });
+  const S = (section, frac, iso) => ({ section, frac, at: iso });
+  assert.deepEqual(E.placeWins(L(3, 0.4, Date.parse('2026-12-08T10:00:00Z')), S(5, 0.1, '2026-12-08T11:00:00Z'), 10), { chapter: 4, frac: 0.1, at: Date.parse('2026-12-08T11:00:00Z'), from: 'shared' });
+  assert.equal(E.placeWins(L(3, 0.4, Date.parse('2026-12-08T12:00:00Z')), S(5, 0.1, '2026-12-08T11:00:00Z'), 10).from, 'local');
+  assert.equal(E.placeWins(null, S(1, 0, '2026-12-08T11:00:00Z'), 10).chapter, 0);
+  assert.equal(E.placeWins(L(2, 0.5, 5), null, 10).from, 'local');
+  assert.equal(E.placeWins(L(12, 0.5, 5), S(11, 0, '2026-12-08T11:00:00Z'), 10), null);
+  assert.equal(E.placeWins(L(2, 0.5, 5), S(0, 0, '2026-12-08T11:00:00Z'), 10).from, 'local', 'section is 1-based: 0 is no place');
+  assert.equal(E.placeWins(null, S(2, 0.5, 'not a date'), 10), null);
+  assert.equal(E.placeWins(null, null, 10), null);
+});
 test('reading position: remembered per book, bounded, and ignored when the book has changed shape', () => {
   let m = {};
   m = E.rememberPosition(m, 'bfp-book://isbn/1', { chapter: 3, frac: 0.4 }, 10);
@@ -377,7 +389,7 @@ test('a book on this disk opens by webNavigation, with no new warning and no opt
   const man = JSON.parse(fs.readFileSync(path.join(ext, 'manifest.json'), 'utf8'));
   assert.ok(man.permissions.includes('webNavigation'));
   assert.ok(!man.permissions.includes('downloads'));
-  assert.equal(man.version, '1.3.2');
+  assert.equal(man.version, '1.3.5');
   const bg = fs.readFileSync(path.join(ext, 'background.js'), 'utf8');
   assert.match(bg, /webNavigation\.onBeforeNavigate\.addListener/);
   assert.match(bg, /looksLocalEpubUrl\(url\)\) \{\s*chrome\.tabs\.update\(tab\.id, \{ url: bookViewerUrlFor/);   // the toolbar button

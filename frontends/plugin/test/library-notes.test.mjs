@@ -24,7 +24,7 @@ function site() {
   fs.writeFileSync(path.join(top, '_notes', 'old.md'), '---\ncreated: 2020-01-01\nreleased: "2020-01-01"\nblyg: true\nblyg_id: "00000000000000000000000000"\n---\nAn old post.\n');
   git(top, 'add', '-A'); git(top, 'commit', '-q', '-m', 'first');
   git(top, 'checkout', '-q', '-b', 'wip');
-  return { top, folder: path.join(top, '_notes'), filename: '${slug}.md', template: DEFAULT_TEMPLATE, escape: 'liquid', timezone: 'UTC', preview_url: '' };
+  return { top, folder: path.join(top, '_notes'), filename: '${slug}.md', template: DEFAULT_TEMPLATE, escape: 'liquid', timezone: 'UTC', drafts_url: '' };
 }
 let S = site();
 const mk = (extra = {}) => N.createLibraryNotes({ store, home: () => S, now: () => new Date('2026-12-08T12:00:00Z'), ...extra });
@@ -171,11 +171,22 @@ test('a comment to an agent is not added; the choice is one named field; no site
   assert.equal(fresh.status(keyOf(book)).add, 'on');
 });
 
+test('the drafts address: https only, never a local or private host; preview_url is not used', async () => {
+  const H = await import('../blyg-home.mjs');
+  for (const bad of ['http://drafts.example.test/{slug}', 'https://127.0.0.1:4000{permalink}', 'https://localhost/{slug}', 'https://192.168.1.4/{slug}', 'https://mac.local/{slug}', 'https://studio/{slug}', 'https://x.example.test/', 'https://u:p@x.example.test/{slug}'])
+    assert.notEqual(H.draftsUrlProblem(bad), '', bad);
+  assert.equal(H.draftsUrlProblem('https://drafts.example.test/{slug}'), '');
+  assert.equal(H.draftsUrlFor('https://drafts.example.test{permalink}', { permalink: '/b/abc', slug: 'x', id: 'abc' }), 'https://drafts.example.test/b/abc');
+  S = { ...S, preview_url: 'http://127.0.0.1:4000{permalink}', drafts_url: '' };
+  assert.equal(mk().status(keyOf(book)).url, undefined, 'a loopback preview_url never becomes the link');
+  S = { ...S, drafts_url: '' };
+});
+
 test('a note\'s preview link only with a configured address', () => {
   const key = keyOf(book);
   assert.equal(mk().status(key).url, undefined);
-  S = { ...S, preview_url: 'http://drafts.example.test/{slug}' };
+  S = { ...S, drafts_url: 'https://drafts.example.test/{slug}' };
   const st = mk().status(key);
-  assert.match(st.url, /^http:\/\/drafts\.example\.test\//);
+  assert.match(st.url, /^https:\/\/drafts\.example\.test\//);
   assert.doesNotMatch(JSON.stringify(st), /bfp-/);
 });

@@ -531,6 +531,22 @@
     return { chapter: p.chapter, frac: Math.min(1, Math.max(0, Number(p.frac) || 0)) };
   }
 
+  // ---- ONE place across devices: which of two places a book opens at ------------------------------
+  // `local` is this browser's own ({chapter, frac, at: ms}); `shared` is the companion's (GET /library-place: {section (1-based), frac, at: ISO}, the
+  // place any device last wrote). The NEWER write wins; a place only one side has is that one; a place outside this book's chapters is none.
+  // This is the only function that decides it. → {chapter, frac, at, from: 'local'|'shared'} | null
+  function placeWins(local, shared, chapterCount) {
+    const l = local && local.chapter >= 0 && local.chapter < chapterCount
+      ? { chapter: local.chapter, frac: Math.min(1, Math.max(0, Number(local.frac) || 0)), at: Number(local.at) || 0 } : null;
+    const sAt = shared ? Date.parse(shared.at) : NaN;
+    const s = shared && Number.isInteger(shared.section) && shared.section >= 1 && shared.section <= chapterCount && Number.isFinite(sAt)
+      ? { chapter: shared.section - 1, frac: Math.min(1, Math.max(0, Number(shared.frac) || 0)), at: sAt } : null;
+    if (!l && !s) return null;
+    if (!l) return { ...s, from: 'shared' };
+    if (!s) return { ...l, from: 'local' };
+    return s.at > l.at ? { ...s, from: 'shared' } : { ...l, from: 'local' };
+  }
+
   // ---- one call: bytes → a parsed book (no page, no render) ----------------
   // → {meta, chapters, toc, marks, entries, doc(i) → the parsed XHTML of chapter i}
   function readBook(bytes, { fflate, DOMParser: DP }) {
@@ -607,7 +623,7 @@
     parseContainer, parseOpf, parseNav, parseNcx, chapterList, marksByFile,
     identifierKey, isBookIdentUrl, bookIdentity, BOOK_IDENT_RE,
     sanitizeChapter, mimeOf, personName,
-    rememberPosition, savedPosition, readBook,
+    rememberPosition, savedPosition, placeWins, readBook,
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.BFPEpub = api;

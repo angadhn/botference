@@ -39,6 +39,7 @@ ${row('plan guard', (s.plan_guard || []).join(' ') || '(none)')}
 ${row('done marker', s.published_marker || '(none)')}
 ${row('passed to commands', (s.env_pass || []).join(' ') || '(nothing beyond the minimal environment)')}
 ${row('preview address', s.preview_url || '(none: no picture of the draft)')}
+${row('drafts address (for the Hub)', s.drafts_url || '(none: the Hub shows the note\'s file name)')}
 ${row('preview element', s.preview_selector || 'article')}
 ${row('image folder (Add image in the Hub)', s.image_folder || '(none: the Hub offers no Add image)')}
 ${row('preview theme attribute', s.preview_theme_attribute || '(none: light)')}

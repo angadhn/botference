@@ -93,6 +93,27 @@
     set(key, val) { try { chrome.storage.local.set({ [key]: val }); } catch (_) { /* a hint */ } },
   };
 
+  // ---- the place, shared with the companion (and so with every other device) -------------------------
+  // The companion keeps ONE place per book (GET/POST /library-place); this browser's own remembers it too, and Epub.placeWins decides which a
+  // book opens at. Best effort: reading never waits for the companion for long, and a failure is simply no shared place.
+  const SHARED_WAIT_MS = 1500, SHARED_SAVE_MS = 2000;
+  const ask = msg => new Promise(resolve => {
+    let done = false; const fin = v => { if (!done) { done = true; resolve(v); } };
+    try { chrome.runtime.sendMessage({ ...msg, page_url: ident }, r => { void chrome.runtime.lastError; fin(r || null); }); } catch (_) { fin(null); }
+    setTimeout(() => fin(null), SHARED_WAIT_MS);
+  });
+  async function sharedGet() {
+    const r = await ask({ t: 'api', method: 'GET', path: '/library-place?url=' + encodeURIComponent(ident) });
+    return r && r.ok && r.data && r.data.place ? r.data.place : (r && r.place ? r.place : null);
+  }
+  let sharedTimer = null, moved = false;
+  function sharedSave() {
+    if (sharedTimer) { clearTimeout(sharedTimer); sharedTimer = null; }
+    if (!moved || !sections.length) return;
+    const p = positionNow();
+    ask({ t: 'api', method: 'POST', path: '/library-place', body: { url: ident, section: p.chapter + 1, frac: Math.round(p.frac * 10000) / 10000 } });
+  }
+
   // ---- bytes ------------------------------------------------------------------
   function readLocalFile(url) {
     return new Promise(resolve => {
@@ -329,6 +350,8 @@
       saveTimer = null;
       const map = await store.get(POS_KEY);
       store.set(POS_KEY, Epub.rememberPosition(map, ident, positionNow(), Date.now()));
+      // (the shared place is written only after the reader has moved it themselves: opening a book must not make its place "newest")
+      if (moved) { if (sharedTimer) clearTimeout(sharedTimer); sharedTimer = setTimeout(sharedSave, SHARED_SAVE_MS); }
     }, 500);
   }
   function step(by) {
@@ -337,7 +360,8 @@
   }
   async function restore() {
     const map = await store.get(POS_KEY);
-    const p = Epub.savedPosition(map, ident, sections.length);
+    const local = map && ident ? map[ident] : null;
+    const p = Epub.placeWins(local, await sharedGet(), sections.length);
     if (!p) { onScroll(); return; }
     const apply = () => {
       const el = sections[p.chapter];
@@ -352,6 +376,9 @@
   }
   function wireReading() {
     window.addEventListener('scroll', onScroll, { passive: true });
+    for (const ev of ['pointerdown', 'touchstart', 'wheel', 'keydown']) window.addEventListener(ev, () => { moved = true; }, { passive: true, capture: true });
+    document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') sharedSave(); });
+    window.addEventListener('pagehide', sharedSave);
     $('toc-open').addEventListener('click', openToc);
     $('scrim').addEventListener('click', closeToc);
     $('prev').addEventListener('click', () => step(-1));
