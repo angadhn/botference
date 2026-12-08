@@ -11,6 +11,13 @@
 // would bump the record's `updated_at` (every list's order) and rewrite the index on every scroll. It is the companion's, so it follows
 // the owner to every device that reads through the Hub.
 //
+// WHERE A SHELF LIVES. A document is on one of two shelves, one field with one named list (SHELVES): `reading` or `not-reading`. A document with no
+// stored shelf is `reading`. It is kept in its OWN small file beside the records (`library-shelves.json`, 0600), holding only the documents
+// put on the other shelf: { <page key>: 'not-reading' }. Not on the page record: the extension rewrites records wholesale (and a write there
+// bumps `updated_at`, every list's order), so a field the extension does not know could be lost; not in the places file, which a place save
+// rewrites on every scroll and which is a place's alone. Entries for records that no longer exist are dropped at the next write. The one
+// function that changes a shelf is setShelf, which refuses anything not in SHELVES.
+//
 // HOW A COMMENT IS ANCHORED. The extension cuts the anchor from the text of the whole document as the browser has it
 // (content.js commitSelection: Anchor.buildAnchor over the document's text, Anchor.occurrenceAt for a document with no pages, the page
 // number of a PDF, the chapter of a book). This module does the same, with the extension's own anchor.js, over the same text as the
@@ -26,6 +33,9 @@ const Anchor = createRequire(import.meta.url)('./extension/anchor.js');
 /** What a record may be to be in the Library: books and papers only (never an article, a Google Doc or the library conversation). */
 export const LIBRARY_KINDS = Object.freeze(['book', 'pdf']);
 /** Every size, one list. A section's text, a thread's words, a list page, a figure: each answer is cut or refused at these. */
+/** The two shelves, one named list; a document with no stored shelf is on the first. */
+export const SHELVES = Object.freeze(['reading', 'not-reading']);
+export const DEFAULT_SHELF = SHELVES[0];
 export const LIBRARY_LIMITS = Object.freeze({
   page: 30,                 // records in one list answer
   titleChars: 200, authorChars: 200,
@@ -104,6 +114,8 @@ export function indexOfSections(sections) {
  */
 export function createLibrary({ store, blocksOf = () => ({ blocks: [], cut: false }), dir = store.DIR, now = () => new Date() }) {
   const placesFile = path.join(dir, 'library-places.json');
+  const shelvesFile = path.join(dir, 'library-shelves.json');
+  const shelfOf = (key, all = readJson(shelvesFile, {}) || {}) => (all[key] === 'not-reading' ? 'not-reading' : DEFAULT_SHELF);
   // the parsed snapshot of one document, kept while its file is as it was (companion memory only)
   const parsed = new Map();
   function docOf(key) {
@@ -124,10 +136,12 @@ export function createLibrary({ store, blocksOf = () => ({ blocks: [], cut: fals
   const isOpen = t => t && !store.isResolved(t) && !t.deleted;
 
   // ---- the list ----
-  function list({ offset = 0, limit = LIBRARY_LIMITS.page } = {}) {
+  function list({ offset = 0, limit = LIBRARY_LIMITS.page, shelf } = {}) {
     const idx = store.readIndex();
+    const shelves = readJson(shelvesFile, {}) || {};
     const rows = Object.entries(idx)
       .filter(([, v]) => v && LIBRARY_KINDS.includes(v.kind) && !v.owner_only && v.url !== store.LIBRARY_URL)
+      .filter(([k]) => shelf === undefined || shelfOf(k, shelves) === shelf)
       .sort((a, b) => String(b[1].updated_at || '').localeCompare(String(a[1].updated_at || '')));
     const n = Math.max(1, Math.min(Number(limit) || LIBRARY_LIMITS.page, LIBRARY_LIMITS.page));
     const from = Math.max(0, Number(offset) || 0);
@@ -135,7 +149,7 @@ export function createLibrary({ store, blocksOf = () => ({ blocks: [], cut: fals
       const page = store.readPageByKey(key);
       const open = page ? (page.threads || []).filter(isOpen).length : 0;
       return { key, title: line(v.title, LIBRARY_LIMITS.titleChars) || '(untitled)', ...(v.author ? { author: line(v.author, LIBRARY_LIMITS.authorChars) } : {}), kind: v.kind,
-        open_threads: open, has_text: store.hasSnapshot(key) && textSections(docOf(key)).length > 0, updated_at: String(v.updated_at || '') };
+        shelf: shelfOf(key, shelves), open_threads: open, has_text: store.hasSnapshot(key) && textSections(docOf(key)).length > 0, updated_at: String(v.updated_at || '') };
     });
     return { total: rows.length, next: from + n < rows.length ? from + n : null, books: shown };
   }
@@ -192,6 +206,7 @@ export function createLibrary({ store, blocksOf = () => ({ blocks: [], cut: fals
     const d = docOf(key);
     const secs = textSections(d);
     const places = readJson(placesFile, {}) || {};
+    const shelf = shelfOf(key);
     const placed = placements(page, d, kind);
     const counts = {};
     let unplaced = 0;
@@ -206,7 +221,7 @@ export function createLibrary({ store, blocksOf = () => ({ blocks: [], cut: fals
       sections: secs.slice(0, LIBRARY_LIMITS.sectionsMax).map(s => ({ n: s.n, title: s.title, ...(counts[s.n] ? { open: counts[s.n] } : {}) })),
       sections_cut: secs.length > LIBRARY_LIMITS.sectionsMax, unplaced, pictures: pics.length,
       place: places[key] && Number.isInteger(places[key].section) ? { section: places[key].section, offset: places[key].offset | 0 } : null,
-      title_known: Boolean(page.title) };
+      shelf, title_known: Boolean(page.title) };
   }
 
   // ---- one section ----
@@ -282,6 +297,19 @@ export function createLibrary({ store, blocksOf = () => ({ blocks: [], cut: fals
     return { ok: true };
   }
 
+  // ---- the shelf ----
+  function setShelf(key, shelf) {
+    if (!SHELVES.includes(shelf)) return { code: 'bad-shelf' };
+    const page = pageOf(key);
+    if (!kindOk(page)) return { code: 'unknown' };
+    const all = readJson(shelvesFile, {}) || {};
+    const idx = store.readIndex();
+    for (const k of Object.keys(all)) if (!idx[k]) delete all[k];
+    if (shelf === DEFAULT_SHELF) delete all[key]; else all[key] = shelf;
+    writeJson(shelvesFile, all, { mode: 0o600 });
+    return { ok: true, shelf };
+  }
+
   // ---- a new comment: the anchor the extension would have cut ----
   /**
    * `section` n and the `quote` as selected, `start` the offset in that section's text where the selection began (a hint that picks
@@ -321,5 +349,5 @@ export function createLibrary({ store, blocksOf = () => ({ blocks: [], cut: fals
     return { ok: true, url: page.url, anchor, text: rawOf(sec) };
   }
 
-  return { list, doc, section, figure, setPlace, bind, docOf };
+  return { list, doc, section, figure, setPlace, setShelf, shelfOf, bind, docOf };
 }

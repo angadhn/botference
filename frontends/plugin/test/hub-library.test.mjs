@@ -210,6 +210,29 @@ test('the reading place: kept in its own file, per document, validated; pruned w
   assert.equal(store.readIndex()[bookKey].updated_at, before);
 });
 
+test('the shelf: reading unless put elsewhere; one function, one list; its own file; the list filters and pages per shelf; the record is untouched', () => {
+  const l = lib();
+  assert.deepEqual([...L.SHELVES], ['reading', 'not-reading']);
+  assert.equal(l.doc(bookKey).shelf, 'reading');
+  assert.ok(l.list().books.every(b => b.shelf === 'reading'));
+  const before = JSON.stringify(store.readIndex()[bookKey]);
+  assert.deepEqual(l.setShelf(bookKey, 'not-reading'), { ok: true, shelf: 'not-reading' });
+  assert.equal(JSON.stringify(store.readIndex()[bookKey]), before, 'the index entry is as it was');
+  assert.equal(l.doc(bookKey).shelf, 'not-reading');
+  assert.deepEqual(l.list({ shelf: 'not-reading' }).books.map(b => b.key), [bookKey]);
+  assert.ok(!l.list({ shelf: 'reading' }).books.some(b => b.key === bookKey));
+  assert.equal(l.list({ shelf: 'not-reading' }).total, 1);
+  assert.equal(l.list().total, l.list({ shelf: 'reading' }).total + 1);
+  const file = path.join(store.DIR, 'library-shelves.json');
+  assert.equal(fs.statSync(file).mode & 0o777, 0o600);
+  assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')), { [bookKey]: 'not-reading' });
+  for (const bad of ['', 'Reading', 'done', undefined, null, 1, ['reading']]) assert.equal(l.setShelf(bookKey, bad).code, 'bad-shelf');
+  assert.equal(l.setShelf(store.pageKey(ART_URL), 'reading').code, 'unknown');
+  assert.equal(l.setShelf('x', 'reading').code, 'unknown');
+  assert.deepEqual(l.setShelf(bookKey, 'reading'), { ok: true, shelf: 'reading' });
+  assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')), {}, 'back on the default shelf leaves no entry');
+});
+
 // ---- THE ROUND TRIP: a comment made here, found by the extension's own matching ----------------------------------------------------
 test('a comment made here is found by the extension: a book chapter, including a phrase that repeats', () => {
   const l = lib();

@@ -15263,6 +15263,10 @@ Routes (read only; each answer is bounded by `LIBRARY_LIMITS`; they have a reque
   listed as `anchored: false` for its section. A section's text is cut at a line at 90 KB.
 - `library-figure {key, file | page}`: one raster picture (png, jpg, gif, webp, by its bytes, at most 2 MiB), base64; never SVG.
 - `library-place {key, section, offset}`: where the owner is; kept in `library-places.json` (0600) beside the records.
+- `library-shelf {key, shelf}`: puts a document on the shelf `reading` or `not-reading` (anything else is 400; a key that is not a book or
+  paper is 404). Kept in its own file `library-shelves.json` (0600) beside the records, holding only the documents on `not-reading`; a
+  document with no entry is `reading`. Not in the page record (the extension rewrites records) and not in the places file. `library` takes an
+  optional `shelf` filter (paging is per shelf: `total` and `next` count that shelf) and every row, and `library-doc`, carries `shelf`.
 - `reply` with `library`, `section`, `start`, `quote`, `comment`, `intent: "draft"`: files a thread in the document's record with
   the anchor fields the extension would cut for the same selection (`quote`, `prefix`, `suffix`; `page` for a PDF; `section`,
   `chapter_no`, `chapter_href`, `ordinal`, `occurrences` for a book), its first message the owner's, typed on channel `hub-link`

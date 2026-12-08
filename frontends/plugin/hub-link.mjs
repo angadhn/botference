@@ -40,6 +40,7 @@ import { isPublishableMsg, PROMPT_MODES } from './blyg-note.mjs';
 import { audioTypeOf, sniffAudio, SPEECH_LIMITS } from './hub-speech.mjs';
 import { IMAGE_LIMITS, IMAGE_TYPE, startsLikeJpeg } from './hub-image.mjs';
 import { pagesOf, bodyText } from './clippings.mjs';
+import { SHELVES as LIBRARY_SHELVES } from './hub-library.mjs';
 import { CLIP_FAILURES } from './clip.mjs';
 const CLIPPING_ID_RE = /^[0-9a-f]{16}$/;
 const TK_USED_WORDS = Object.freeze(['none', 'web', 'notes', 'both']);
@@ -177,10 +178,11 @@ export const HUB_LINK_ROUTES = Object.freeze({
   'library-section': Object.freeze({ path: '/hub-link/library-section', does: 'one section\'s text (a PDF page, a book chapter) with the threads placed in it' }),
   'library-figure': Object.freeze({ path: '/hub-link/library-figure', does: 'one raster picture of a book (a figure) or of a PDF page, whole or refused, in base64' }),
   'library-place': Object.freeze({ path: '/hub-link/library-place', does: 'keeps where the owner is in a book or paper (section and offset)' }),
+  'library-shelf': Object.freeze({ path: '/hub-link/library-shelf', does: 'puts a book or paper on the shelf reading or not-reading (kept beside the records)' }),
   image: Object.freeze({ path: '/hub-link/image', does: 'saves a picture into the site\'s image folder (metadata taken out) and answers its address for the markdown', body: 'image' }),
 });
 /** The routes of the Library's reader: read only (a place is the one write, to its own file). */
-export const LIBRARY_ROUTE_NAMES = Object.freeze(['library', 'library-doc', 'library-section', 'library-figure', 'library-place']);
+export const LIBRARY_ROUTE_NAMES = Object.freeze(['library', 'library-doc', 'library-section', 'library-figure', 'library-place', 'library-shelf']);
 const ROUTE_BY_PATH = new Map(Object.entries(HUB_LINK_ROUTES).map(([name, r]) => [r.path, name]));
 
 /** A reply's state as the Hub is told it, DERIVED by linkStateOf from the record, the page and the queue (never stored):
@@ -865,7 +867,8 @@ export function createHubLink(deps) {
       if (!deps.library) return { status: 404, body: { ok: false, error: 'not found' } };
       const offset = data.offset === undefined ? 0 : data.offset, limit = data.limit === undefined ? 30 : data.limit;
       if (!Number.isInteger(offset) || offset < 0 || !Number.isInteger(limit) || limit < 1) return { status: 400, body: { ok: false, error: 'offset and limit must be whole numbers' } };
-      return { status: 200, body: { ok: true, ...deps.library.list({ offset, limit }) } };
+      if (data.shelf !== undefined && !LIBRARY_SHELVES.includes(data.shelf)) return { status: 400, body: { ok: false, error: `shelf must be one of ${LIBRARY_SHELVES.join(', ')}` } };
+      return { status: 200, body: { ok: true, ...deps.library.list({ offset, limit, ...(data.shelf === undefined ? {} : { shelf: data.shelf }) }) } };
     },
     async 'library-doc'(data) {
       if (!deps.library) return { status: 404, body: { ok: false, error: 'not found' } };
@@ -891,6 +894,13 @@ export function createHubLink(deps) {
       if (!(typeof data.key === 'string' && /^[0-9a-f]{40}$/.test(data.key))) return { status: 400, body: { ok: false, error: 'key required' } };
       const r = deps.library.setPlace(data.key, { section: data.section, offset: data.offset });
       return r.code ? { status: r.code === 'unknown' ? 404 : 400, body: { ok: false, error: r.code } } : { status: 200, body: { ok: true } };
+    },
+
+    async 'library-shelf'(data) {
+      if (!deps.library) return { status: 404, body: { ok: false, error: 'not found' } };
+      if (!(typeof data.key === 'string' && /^[0-9a-f]{40}$/.test(data.key))) return { status: 400, body: { ok: false, error: 'key required' } };
+      const r = deps.library.setShelf(data.key, data.shelf);
+      return r.code ? { status: r.code === 'unknown' ? 404 : 400, body: { ok: false, error: r.code, ...(r.code === 'unknown' ? { say: HUB_LINK_SAY['unknown-library'] } : {}) } } : { status: 200, body: { ok: true, shelf: r.shelf } };
     },
 
     // ---- "Published": the owner's posts (hub-posts.mjs), read only; no record is touched ----

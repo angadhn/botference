@@ -106,6 +106,21 @@ await test('library-place: kept, read back with the document, bad ones refused',
   assert.equal((await send('library-place', { key: '0'.repeat(40), section: 1, offset: 0 })).status, 404);
 });
 
+await test('library-shelf: set, filtered list, shown in the document; bad shelf, bad key, article refused', async () => {
+  assert.equal((await send('library', {})).json.books.every(b => b.shelf === 'reading'), true);
+  assert.equal((await send('library-shelf', { key: bookKey, shelf: 'not-reading' })).status, 200);
+  assert.deepEqual((await send('library', { shelf: 'not-reading' })).json.books.map(b => b.key), [bookKey]);
+  assert.deepEqual((await send('library', { shelf: 'reading' })).json.books.map(b => b.key), [pdfKey]);
+  assert.equal((await send('library-doc', { key: bookKey })).json.shelf, 'not-reading');
+  assert.equal((await send('library-shelf', { key: bookKey, shelf: 'done' })).status, 400);
+  assert.equal((await send('library-shelf', { key: bookKey })).status, 400);
+  assert.equal((await send('library', { shelf: 'done' })).status, 400);
+  assert.equal((await send('library-shelf', { key: '../x', shelf: 'reading' })).status, 400);
+  assert.equal((await send('library-shelf', { key: '0'.repeat(40), shelf: 'reading' })).status, 404);
+  assert.equal((await send('library-shelf', { key: bookKey, shelf: 'reading' })).status, 200);
+  assert.deepEqual((await send('library', { shelf: 'reading' })).json.books.map(b => b.key).sort(), [bookKey, pdfKey].sort());
+});
+
 const comment = (rid, extra = {}) => send('reply', { rid, library: bookKey, section: 2, start: 'The moth left at dawn.'.length + 1, quote: 'Nothing else moved in the house.', comment: 'From the phone.', intent: 'draft', ...extra });
 const pageAt = async url => (await GET(S, '/page?url=' + encodeURIComponent(url))).json;
 
