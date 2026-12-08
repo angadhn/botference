@@ -150,6 +150,16 @@ const VIEWER = 'chrome-extension://abcdefghijklmnopabcdefghijklmnop/pdf/viewer.h
 }
 
 // ---- report -----------------------------------------------------------------
+
+// ---- a book on this disk: caught by webNavigation, not by any rule ---------
+{
+  for (const u of ['file:///Users/me/Books/a.epub', 'file:///x/My%20Book.EPUB'])
+    ok('a local epub: ' + u, R.looksLocalEpubUrl(u));
+  for (const u of ['file:///a.pdf', 'file:///a.epub?x=1', 'file:///a.epub#c', 'https://e.test/a.epub', 'file:///a.epub.zip', '', null])
+    ok('not a local epub: ' + u, !R.looksLocalEpubUrl(u));
+  ok('the web rule does not claim a file: book', !R.looksEpubUrl('file:///a.epub'));
+}
+
 if (fail) {
   console.error('\nFAILED (' + fail + '):');
   for (const f of failures) console.error('  ✗ ' + f);

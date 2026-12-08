@@ -906,10 +906,17 @@ Contract deltas agreed during live testing — authoritative over the sections a
 
 - **EPUB books** (`extension/epub/`, `extension/vendor/fflate/`, the `book`
   adapter; `kind` `book`). A book opens in the extension's own reader, the PDF
-  viewer's sibling: `epub/viewer.html`, from the options page's link, a file
-  picked or dropped on it, `?src=<url>` (http(s); `file:` needs "Allow access to
-  file URLs"), or a web link ending `.epub` (a second declarativeNetRequest rule,
-  id 3, on the PDF switch). `epub.js` (pure, node-tested) unzips with the
+  viewer's sibling: `epub/viewer.html`, from a web link ending `.epub` (a second
+  declarativeNetRequest rule, id 3, on the PDF switch), from a book on this disk
+  (drag the `.epub` onto the browser, type or open `file:///…epub`, File > Open, or
+  the toolbar button on such a tab; needs "Allow access to file URLs" and the PDF
+  switch on), `?src=<url>`, or a file picked or dropped on the bare viewer.
+  Chromium treats a local `.epub` as a download, so the tab never commits the URL
+  and no `tabs.*` event carries it; `webNavigation.onBeforeNavigate` (frame 0,
+  `maybeOpenLocalBook`) does fire, with the tabId, and redirecting from it also
+  cancels the download. `webNavigation` shares the `tabs` permission's
+  "read your browsing history" warning, so the update adds no new warning; the
+  `downloads` permission was not needed and is not requested. `epub.js` (pure, node-tested) unzips with the
   vendored fflate (MIT, no build step), reads container.xml → OPF → spine, and the
   contents from nav.xhtml else toc.ncx, and rebuilds every chapter as DOM from an
   allowlist (never copies scripts, styles, frames, forms, MathML, on* handlers,

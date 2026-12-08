@@ -49,11 +49,15 @@
   // The same declarativeNetRequest trick sends the navigation to the EPUB
   // viewer (epub/viewer.html, `#raw=<url>`). It rides the PDF switch and has
   // its own rule id; a book on this disk has no redirect (a file: navigation
-  // is not a network request) and is opened from the viewer's own picker.
+  // is not a network request) and is caught by webNavigation.onBeforeNavigate
+  // instead (background.js, maybeOpenLocalBook): Chromium treats a local .epub
+  // as a download, so the tab never commits that URL and no tabs.* event
+  // ever carries it.
   const EPUB_RULE_ID = 3;
   const EPUB_VIEWER_PATH = 'epub/viewer.html';
   const EPUB_REGEX = '^https?://[^#]*\\.[eE][pP][uU][bB](?:$|\\?[^#]*$)';
   const looksEpubUrl = u => /^https?:\/\/[^?#]*\.epub(?:[?#]|$)/i.test(String(u || ''));
+  const looksLocalEpubUrl = u => /^file:\/\/\/[^?#]*\.epub$/i.test(String(u || ''));
   function epubRedirectRule(viewerUrl) {
     return {
       id: EPUB_RULE_ID,
@@ -144,7 +148,7 @@
     looksPdfUrl, looksLocalPdfUrl, looksAnyPdfUrl,
     reEscape, viewerUrlFor, redirectRule, allowRule,
     sameRule, pdfRulePlan, bypassExpired, tabPageUrl,
-    EPUB_RULE_ID, EPUB_VIEWER_PATH, EPUB_REGEX, looksEpubUrl, epubRedirectRule, epubRulePlan,
+    EPUB_RULE_ID, EPUB_VIEWER_PATH, EPUB_REGEX, looksEpubUrl, looksLocalEpubUrl, epubRedirectRule, epubRulePlan,
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.BFPPdfRules = api;

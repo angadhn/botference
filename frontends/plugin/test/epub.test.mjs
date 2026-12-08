@@ -371,3 +371,16 @@ test('a short post quoting a book cites it and links no address', () => {
   assert.match(text, /— The Quiet Orchard, Ada Rowan, Chapter One: Roots/);
   assert.ok(!/bfp-book|file:\/\/|blyg_stub_of|In response to/i.test(text), text);
 });
+
+test('a book on this disk opens by webNavigation, with no new warning and no options-page link', () => {
+  const ext = path.join(here, '..', 'extension');
+  const man = JSON.parse(fs.readFileSync(path.join(ext, 'manifest.json'), 'utf8'));
+  assert.ok(man.permissions.includes('webNavigation'));
+  assert.ok(!man.permissions.includes('downloads'));
+  assert.equal(man.version, '1.3.1');
+  const bg = fs.readFileSync(path.join(ext, 'background.js'), 'utf8');
+  assert.match(bg, /webNavigation\.onBeforeNavigate\.addListener/);
+  assert.match(bg, /looksLocalEpubUrl\(url\)\) \{\s*chrome\.tabs\.update\(tab\.id, \{ url: bookViewerUrlFor/);   // the toolbar button
+  assert.ok(!/id="openbook"/.test(fs.readFileSync(path.join(ext, 'options.html'), 'utf8')));
+  assert.ok(A.bookViewerSrc('chrome-extension://x/epub/viewer.html?src=' + encodeURIComponent('file:///a/b.epub')).src === 'file:///a/b.epub');
+});

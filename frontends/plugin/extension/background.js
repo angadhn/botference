@@ -948,6 +948,34 @@ async function maybeReopenPdf(tabId, url) {
   catch { return false; }
 }
 
+// ── A BOOK ON THIS DISK ─────────────────────────────────────────────────────
+// Chromium treats a local .epub as a DOWNLOAD, not a page, so the tab never
+// commits the file: URL and neither tabs.onUpdated nor tabs.onCreated (for a
+// navigation in an existing tab) ever carries it. What does fire, for a drop
+// on the page, a typed address and File > Open alike, is
+// webNavigation.onBeforeNavigate (with the tabId), just before the download
+// aborts it. Redirecting the tab from there also stops the download, so no
+// copy lands in Downloads. `webNavigation` carries the same "read your browsing
+// history" warning the `tabs` permission already has, so it adds no new
+// warning. Same gate as a local PDF: the reader's "Allow access to file URLs"
+// must not be known-off, else the viewer could read nothing.
+const bookViewerUrlFor = u =>
+  chrome.runtime.getURL(PR.EPUB_VIEWER_PATH) + '?src=' + encodeURIComponent(String(u || ''));
+
+async function maybeOpenLocalBook(tabId, url) {
+  if (tabId == null || tabId < 0 || !PR.looksLocalEpubUrl(url)) return false;
+  await configReady;
+  if (CONF.pdf === false) return false;                 // the PDF switch also covers books
+  if (await fileAccessKnown() === false) return false;
+  try { await chrome.tabs.update(tabId, { url: bookViewerUrlFor(url) }); return true; }
+  catch { return false; }
+}
+if (chrome.webNavigation && chrome.webNavigation.onBeforeNavigate) {
+  chrome.webNavigation.onBeforeNavigate.addListener(d => {
+    if (d && d.frameId === 0) maybeOpenLocalBook(d.tabId, d.url);
+  });
+}
+
 // ---- opening a page from the drawer's pages list -------------------------
 // Tab work can only happen here. Matching is on normUrl, not the raw string,
 // so a link with a tracking query or a trailing slash still finds the tab the
@@ -1386,6 +1414,10 @@ function openInPdfViewer(tab) {
   if (!tab || tab.id == null) return;
   const url = String(tab.url || '');
   if (url.startsWith(chrome.runtime.getURL(''))) return;
+  if (PR.looksLocalEpubUrl(url)) {
+    chrome.tabs.update(tab.id, { url: bookViewerUrlFor(url) }).catch(() => {});
+    return;
+  }
   const web = /^https?:/i.test(url);
   if (!web && !PR.looksLocalPdfUrl(url)) return;      // chrome://, the store, a local file that is not a PDF
   chrome.tabs.update(tab.id, { url: viewerUrlFor(url) }).catch(() => {});
