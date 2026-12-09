@@ -96,6 +96,15 @@ export function identifierOf(page) {
   return null;
 }
 
+/** A chapter's own number and its words, from its title: "4. The kinetics" → { n: 4, title: 'The kinetics' }; "Chapter 4: The kinetics" the same; a title with
+ *  no number of its own → { n: 0, title }. A number is 1 to 3 digits then a dot, colon or bracket (so "1984: A novel" and "2001" are not chapters). */
+export function chapterOf(section) {
+  const t = plain(section);
+  const m = /^(?:(?:chapter|ch\.?)\s+)?(\d{1,3})\s*[.:)](?!\d)\s*(.*)$/i.exec(t);
+  if (!m || Number(m[1]) < 1) return { n: 0, title: t };
+  return { n: Number(m[1]), title: m[2].trim() };
+}
+
 /** The citation line under a quoted passage. A book: author, *title*, chapter number and title. A paper: author, *title*, the page, and the
  *  identifier's link when there is one. Plain words only; `—` first. */
 export function citationOf(page, thread, kind = page && page.kind) {
@@ -106,9 +115,9 @@ export function citationOf(page, thread, kind = page && page.kind) {
   if (author) parts.push(author);
   if (title) parts.push(`*${title}*`);
   if (kind === 'book') {
-    const n = Number(thread && thread.chapter_no) > 0 ? `ch. ${Number(thread.chapter_no)}` : '';
-    const chapter = plain((thread && thread.section) || '');
-    const where = [n, chapter].filter(Boolean).join(', ');
+    // the chapter's OWN number, only when its title starts with one; `chapter_no` is the file's place in the EPUB (front matter counts), never a chapter
+    const { n, title: chapter } = chapterOf((thread && thread.section) || '');
+    const where = [n ? `ch. ${n}` : '', chapter].filter(Boolean).join(', ');
     if (where) parts.push(where);
     return parts.length ? `— ${parts.join(', ')}` : '';
   }

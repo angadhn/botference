@@ -53,7 +53,7 @@ test('a book entry: the quote, then author, title, chapter, then the words; a dr
   assert.match(text, /^---\n/);
   assert.match(text, /\ntitle: "Notes on An Invented Book"\n/);
   assert.match(text, new RegExp(`\\nlibrary_key: "${key}"\\n`));
-  assert.match(text, /> The lamp was lit at dusk\.\n>\n> — A\. Writer, \*An Invented Book\*, ch\. 3, The Lamp\n\nMy thought\./);
+  assert.match(text, /> The lamp was lit at dusk\.\n>\n> — A\. Writer, \*An Invented Book\*, The Lamp\n\nMy thought\./);
   assert.doesNotMatch(text, /blyg_stub_of|^released:|blyg_sources|bfp-book|In response/m);
   assert.match(text, /^blyg: true$/m);
 });
@@ -241,4 +241,35 @@ test('flushAll tries every note\'s waiting comments (a publish run finishing cal
   await n.flushAll();
   assert.equal(n.status(key3).pending, 0);
   assert.match(readNote(n.status(key3)), /Another while busy\./);
+});
+
+test('the citation of a book names the chapter by its own number, never by its place in the file', () => {
+  // a chapter whose title starts with its number: that number, and the title without it (chapter_no is only where the file sits in the EPUB)
+  assert.equal(N.citationOf(book, { chapter_no: 13, section: '4. The kinetics of an intelligence explosion' }), '— A. Writer, *An Invented Book*, ch. 4, The kinetics of an intelligence explosion');
+  assert.equal(N.citationOf(book, { chapter_no: 2, section: 'Chapter 7: The Wall' }), '— A. Writer, *An Invented Book*, ch. 7, The Wall');
+  assert.equal(N.citationOf(book, { section: '12) Dusk' }), '— A. Writer, *An Invented Book*, ch. 12, Dusk');
+  // no number of its own: the title alone, whatever the file position
+  assert.equal(N.citationOf(book, { chapter_no: 13, section: 'Preface' }), '— A. Writer, *An Invented Book*, Preface');
+  assert.equal(N.citationOf(book, { chapter_no: 13, section: '1984: A Year' }), '— A. Writer, *An Invented Book*, 1984: A Year');
+  assert.equal(N.citationOf(book, { chapter_no: 13, section: '10.1 A subsection' }), '— A. Writer, *An Invented Book*, 10.1 A subsection');
+  assert.equal(N.citationOf(book, { chapter_no: 13, section: '' }), '— A. Writer, *An Invented Book*');
+  assert.deepEqual(N.chapterOf('0. Zero'), { n: 0, title: '0. Zero' });
+  // a paper is cited by its page as before
+  assert.match(N.citationOf(paper, { page: 2, chapter_no: 9 }), /p\. 2$/);
+});
+
+test('an entry already in a note is not rewritten when the citation rule changes', async () => {
+  const n = mk(), key = keyOf(book);
+  const id = comment(book, { quote: 'Old entry quote here.', text: 'Old words.', chapter_no: 13, section: '4. The kinetics of an intelligence explosion' });
+  const r = await n.append(key, id);
+  assert.equal(r.ok, true);
+  const f = path.join(S.folder, r.file);
+  const was = fs.readFileSync(f, 'utf8');
+  fs.writeFileSync(f, was.replace('ch. 4, The kinetics', 'ch. 13, 4. The kinetics')); // as an older entry stands
+  git(S.top, 'commit', '-q', '-am', 'owner edit');
+  const id2 = comment(book, { quote: 'New entry quote here.', text: 'New words.', chapter_no: 13, section: '4. The kinetics of an intelligence explosion' });
+  await n.append(key, id2);
+  const text = fs.readFileSync(f, 'utf8');
+  assert.match(text, /Old entry quote here\.\n>\n> — A\. Writer, \*An Invented Book\*, ch\. 13, 4\. The kinetics/);
+  assert.match(text, /New entry quote here\.\n>\n> — A\. Writer, \*An Invented Book\*, ch\. 4, The kinetics/);
 });
