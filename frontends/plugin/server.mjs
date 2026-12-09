@@ -75,7 +75,7 @@ import { createRebuilder } from './rebuild.mjs';
 import * as publish from './publish.mjs';
 import { createPublisher, RUN_FINISHED, RUN_LIVE } from './blyg-run.mjs';
 import { createQueue, OPEN_STATES as OPEN_QUEUE_STATES } from './blyg-queue.mjs';
-import { listPosts, readPost } from './hub-posts.mjs';
+import { listPosts, readPost, readPostPrompts } from './hub-posts.mjs';
 import { createHubLink, HUB_LINK_REPLIES_FILE, HUB_COMPOSE_TITLE, composeUrlOf, blocksOf as hubBlocksOf } from './hub-link.mjs';
 import { createLibrary } from './hub-library.mjs';
 import { createLibraryNotes } from './library-notes.mjs';
@@ -3439,14 +3439,21 @@ const hubLinkEarlier = (page, threadId = '') => blygPublish.earlierPublicOrPendi
 // "Published" (hub-posts.mjs): the notes folder of the "Where my blyg lives" setting, read at each request. `committedText` is what the checkout's
 // HEAD has for a note: a note that differs from it has uncommitted work of the owner's and is never edited from the Hub.
 const hubPostsHome = () => { const v = validateHome(store.readConfig().blyg_home); return v.ok ? v.settings : null; };
+const hubPostsCommitted = S => rel => {
+  try { return execFileSync('git', ['show', `HEAD:${rel}`], { cwd: S.top, encoding: 'utf8', maxBuffer: 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'], timeout: 5000 }); } catch { return null; }
+};
 const hubPosts = {
   list: ({ offset, limit }) => { const S = hubPostsHome(); return S ? listPosts({ top: S.top, folder: S.folder, offset, limit }) : null; },
   read: id => {
     const S = hubPostsHome();
     if (!S) return null;
-    return readPost({ top: S.top, folder: S.folder, id, committedText: rel => {
-      try { return execFileSync('git', ['show', `HEAD:${rel}`], { cwd: S.top, encoding: 'utf8', maxBuffer: 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'], timeout: 5000 }); } catch { return null; }
-    } });
+    return readPost({ top: S.top, folder: S.folder, id, committedText: hubPostsCommitted(S) });
+  },
+  // the same note, for a change of only its prompts (a post with agent passages is the point)
+  readPrompts: id => {
+    const S = hubPostsHome();
+    if (!S) return null;
+    return readPostPrompts({ top: S.top, folder: S.folder, id, committedText: hubPostsCommitted(S) });
   },
 };
 const hubLibrary = createLibrary({ store, blocksOf: hubBlocksOf, noteSay: (key, id) => hubLibraryNotes.noteSay(key, id), sizes: keys => hubSpace.freeableFor(keys),
@@ -3482,6 +3489,8 @@ const hubLink = createHubLink({
       : { verdict: 'unverified', code: b.code === 'not-found' || b.code === 'no-such-section' ? 'not-in-section' : 'unknown-library' };
   },
   pressNote: ({ note }) => blygQueue.pressNote({ note }),
+  // a waiting reply's prompts choice (the Hub's line under its agent passage)
+  setEntryPrompts: ({ entry, prompts }) => blygQueue.setPrompts({ entry, prompts }),
   // the Hub's Publish for a comment on a book or paper chosen to be published: its words into the note, then the note's publish queued
   pressLibrary: ({ library, thread_id }) => hubLibraryNotes.release(library, thread_id),
   // speech for the Hub's reply box (hub-speech.mjs): contained ffmpeg and whisper-cli, jobs in memory only; off when a tool is missing

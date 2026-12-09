@@ -60,7 +60,8 @@ test('list: published posts only, newest first, paged; nothing but id, first wor
   const r = await b.send('posts', {});
   assert.equal(r.status, 200);
   assert.deepEqual(r.json.posts.map(p => p.id), [ID_A, ID_B, ID_C], 'the draft (no released) and the plain note are out');
-  assert.deepEqual(r.json.posts[0], { id: ID_A, label: 'Notes on the Cube', date: '2026-12-07', permalink: `/b/${ID_A}`, titled: true });
+  assert.deepEqual(r.json.posts.map(p => p.agent_text), [false, false, true], 'the post with agent passages says so (the Hub offers "Show the prompts" for it)');
+  assert.deepEqual(r.json.posts[0], { id: ID_A, label: 'Notes on the Cube', date: '2026-12-07', permalink: `/b/${ID_A}`, titled: true, prompts: 'locked', agent_text: false });
   assert.equal(r.json.posts[1].label, 'A short post with no title.');
   assert.equal(r.json.total, 3);
   const p1 = await b.send('posts', { offset: 0, limit: 2 });

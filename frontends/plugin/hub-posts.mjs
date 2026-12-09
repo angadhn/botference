@@ -18,7 +18,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { isBlygId } from './blyg-note.mjs';
+import { isBlygId, PROMPT_MODES, promptsFactsOf } from './blyg-note.mjs';
 
 export const POST_LIMITS = Object.freeze({
   bodyBytes: 12 * 1024,    // the body, as JSON encodes it, UTF-8: the signed request (16 KB, hub-link HUB_LINK_LIMITS.bodyBytes) also carries the title, the note and the envelope
@@ -118,7 +118,9 @@ export function postsIn({ top, folder }) {
     let text; try { text = fs.readFileSync(abs, 'utf8'); } catch { continue; }
     const p = parseNote(text);
     if (!p.ok) continue;
-    found.push({ rel: path.relative(top, abs).split(path.sep).join('/'), id: p.id, date: p.date, created: p.created, label: p.label, titled: p.title.present, permalink: p.permalink, mtime: st.mtimeMs });
+    const f = promptsFactsOf(text);
+    found.push({ rel: path.relative(top, abs).split(path.sep).join('/'), id: p.id, date: p.date, created: p.created, label: p.label, titled: p.title.present, permalink: p.permalink, mtime: st.mtimeMs,
+      prompts: f.prompts, agent_text: p.agents || f.agent_text });
   }
   const count = new Map();
   for (const f of found) count.set(f.id, (count.get(f.id) || 0) + 1);
@@ -131,7 +133,8 @@ export function listPosts({ top, folder, offset = 0, limit = POST_LIMITS.page })
   const all = postsIn({ top, folder });
   const o = Number.isInteger(offset) && offset > 0 ? Math.min(offset, POST_LIMITS.offsetMax) : 0;
   const n = Number.isInteger(limit) ? Math.max(1, Math.min(limit, POST_LIMITS.pageMax)) : POST_LIMITS.page;
-  const posts = all.slice(o, o + n).map(({ id, label, date, permalink, titled }) => ({ id, label, date, permalink, titled }));
+  // (`prompts` and `agent_text`: the post's choice, and whether it holds an agent passage: what the Hub's "Show the prompts" is drawn from)
+  const posts = all.slice(o, o + n).map(({ id, label, date, permalink, titled, prompts, agent_text }) => ({ id, label, date, permalink, titled, prompts, agent_text }));
   return { posts, total: all.length, next: o + n < all.length ? o + n : null };
 }
 
@@ -159,6 +162,55 @@ export function readPost({ top, folder, id, committedText }) {
     if (c !== text) return fail('uncommitted');
   }
   return { ok: true, rel: hit.rel, abs, text, hash: sha(text), id, permalink: p.permalink, date: p.date, title: p.title, body: p.body, label: p.label };
+}
+
+// ---- THE PROMPTS OF A PUBLISHED POST (`blyg_prompts`: one of PROMPT_MODES for the whole note; absent is locked) ------------------------------
+export const PROMPTS_REFUSALS = Object.freeze(['not-found', 'not-a-post', 'uncommitted', 'unreadable', 'unchanged', 'no-agent']);
+export const PROMPTS_SAY = Object.freeze({
+  'not-found': EDIT_SAY['not-found'], 'not-a-post': EDIT_SAY['not-a-post'], uncommitted: EDIT_SAY.uncommitted, unreadable: EDIT_SAY.unreadable,
+  unchanged: to => `The prompts are already ${to === 'shown' ? 'shown' : 'hidden'}.`,
+  'no-agent': 'This post has no agent passage, so there is no prompt to show.',
+});
+/** The words a prompts republish gives its version's changelog (a program's line, generated). */
+export const promptsChangelog = to => `The prompts are now ${to === 'shown' ? 'shown' : 'hidden'}.`;
+/** One post for a change of its prompts only: like readPost but a post with agent passages is the point, and its words and title are not
+ *  read for editing. → { ok:true, rel, text, hash, id, prompts, agent_text, label } | { ok:false, code, say }. */
+export function readPostPrompts({ top, folder, id, committedText }) {
+  const fail = code => ({ ok: false, code, say: PROMPTS_SAY[code] });
+  if (!isBlygId(id)) return fail('not-found');
+  const hit = postsIn({ top, folder }).find(p => p.id === id);
+  if (!hit) return fail('not-found');
+  const abs = path.join(top, hit.rel);
+  let text;
+  try {
+    const st = fs.lstatSync(abs);
+    if (!st.isFile() || st.isSymbolicLink() || fs.realpathSync(path.dirname(abs)) !== fs.realpathSync(folder)) return fail('unreadable');
+    text = fs.readFileSync(abs, 'utf8');
+  } catch { return fail('unreadable'); }
+  const p = parseNote(text);
+  if (!p.ok || p.id !== id) return fail('not-found');
+  if (typeof committedText === 'function') {
+    let c = null; try { c = committedText(hit.rel); } catch { c = null; }
+    if (c !== text) return fail('uncommitted');
+  }
+  const f = promptsFactsOf(text);
+  return { ok: true, rel: hit.rel, abs, text, hash: sha(text), id, label: p.label, prompts: f.prompts, agent_text: p.agents || f.agent_text };
+}
+/** THE ONE REWRITE of the prompts: the note's text with its `blyg_prompts` line set to `to` (added at the end of the front matter when the
+ *  note has none), every other byte kept. → { ok:true, text } | { ok:false, code:'not-a-post' } */
+export function withPrompts(text, to) {
+  if (!PROMPT_MODES.includes(to)) return { ok: false, code: 'not-a-post' };
+  const parts = splitNote(text);
+  if (!parts) return { ok: false, code: 'not-a-post' };
+  const nl = parts.eol;
+  let fm = parts.fm;
+  const line = `blyg_prompts: ${to}`;
+  if (/^blyg_prompts:/m.test(fm)) fm = fm.replace(/^blyg_prompts:[ \t]*.*?([ \t]*\r?)$/m, (_m, tail) => `${line}${tail.replace(/[ \t]+$/, '')}`);
+  else {
+    const at = fm.lastIndexOf(`${nl}---`);
+    fm = at < 0 ? fm : `${fm.slice(0, at)}${nl}${line}${fm.slice(at)}`;
+  }
+  return { ok: true, text: fm + parts.body };
 }
 
 /** The fields an edit may send, checked: → { ok:true, body, title (null = leave as it is), note } | { ok:false, code, say }. */

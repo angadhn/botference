@@ -47,7 +47,7 @@ import crypto from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { writeJson, readJsonState } from './fsjson.mjs';
 import { validateHome, fingerprint, minimalEnv, expandArgv, filenameFor, runCommand, runCheck, TIME_LIMITS_MS, STEPS, COMMAND_FOR, EDIT_STEPS, previewUrlFor } from './blyg-home.mjs';
-import { rewriteNote, parseNote, STALE_SAY } from './hub-posts.mjs';
+import { rewriteNote, parseNote, withPrompts, promptsChangelog, STALE_SAY } from './hub-posts.mjs';
 import { renderShortNote, PROMPT_MODES, DEFAULT_PROMPTS, promptsFactsOf, ownText, includedMsgs, linkTargetsOf, blygItemOf, LINK_STUB_MAX, eligibleThread, isPublishedThread, isPublishableMsg, slugOf, dayOf, newBlygId, isBlygId, showsLiquid, readingOf, changelogLine, stubOfPage, stubTargetOf, isStandAlonePage, hashOf, postTextOf, changelogPrompt, changelogAnswerOk, SCOPES, LIMITS } from './blyg-note.mjs';
 import { createRunLog, LOG_DIR_NAME } from './blyg-log.mjs';
 import { samePage } from './blyg.mjs';
@@ -590,6 +590,12 @@ export function generatedOf(noteText, { ruby = 'ruby', cwd = undefined, env = un
   if (r && r.yaml_error) return { unreadable: 'its front matter could not be read as YAML' };
   return { generated: r && r.present ? r.list : [], ...(Array.isArray(r && r.tags) && r.tags.every(t => typeof t === 'string') ? { tags: r.tags } : {}) };
 }
+/** WHO A RUN TELLS, one named value in `run.mentions` (absent: site): `site` the site's own `--push` sends this run's mentions as it always does;
+ *  `none` the run's site commands are given `--no-mentions`, so nobody at all is told (a change of only the prompts of a post that is already
+ *  public: the site registers a run's posts for web-page mentions, so an old post republished could otherwise tell a page it quotes). */
+export const RUN_MENTIONS = Object.freeze(['site', 'none']);
+export const NO_MENTIONS_FLAG = '--no-mentions';
+export const PROMPTS_OUTSIDE_SAY = 'This post\'s note was changed outside the plugin since it was last published from here, so its prompts are not changed from here. Look at the note on your computer.';
 // Two texts of a note that differ in nothing but the prompts choice (`blyg_prompts`; absent is the default, locked): a new version of only
 // that choice. The same choice written out where it was absent is no change at all.
 export const promptsOnlyChange = (a, b) => {
@@ -716,7 +722,9 @@ export function createPublisher(deps) {
     const abs = path.join(home.settings.top, run.note_rel);
     // the guard rides on plan, apply and publish (both forms), every time they run (retries and resumes too)
     const guard = STEPS.includes(name) ? home.settings.plan_guard : [];
-    const argv = [...expandArgv(argvRaw, { rel: run.note_rel, abs, changelog: run.changelog || '' }), ...guard];
+    // a run that tells nobody (RUN_MENTIONS) says so to every step of the site's edit commands, plan, apply and publish alike
+    const quiet = run.mentions === 'none' && kind === 'edit' && STEPS.includes(name) ? [NO_MENTIONS_FLAG] : [];
+    const argv = [...expandArgv(argvRaw, { rel: run.note_rel, abs, changelog: run.changelog || '' }), ...quiet, ...guard];
     const at = nowIso();
     progress = { started: Date.now(), last: '', phase: name === 'publish' ? 'publish' : '' };
     const r = await exec({ argv, cwd: home.settings.top, env: minimalEnv(home.settings.env_pass, env), limitMs: TIME_LIMITS_MS[command],
@@ -788,7 +796,8 @@ export function createPublisher(deps) {
   // fails because of it. Runs while the run is `drafted` (one run at a time holds), before prepare and plan, which carry the line.
   async function modelChangelog() {
     const run = book.run;
-    if (run.kind !== 'edit' || run.changelog_from !== 'program-fixed' || typeof deps.askChangelog !== 'function') return;
+    // (a change of only the prompts has nothing for a model to describe: its line is the fixed one, "The prompts are now shown.")
+    if (run.kind !== 'edit' || run.change === 'prompts' || run.changelog_from !== 'program-fixed' || typeof deps.askChangelog !== 'function') return;
     const home = settingsNow();
     const before = postTextOf(run.prev_text || '');
     const after = postTextOf(run.note_text || '');
@@ -1306,6 +1315,50 @@ export function createPublisher(deps) {
         prompts: '', forms_moved: false, outside_replaced: false, drawer_text: false, extent: 'whole', points: {}, further: 0 } });
   }
 
+  // ---- ONLY THE PROMPTS of a published post (the Hub's "Show the prompts" / "Hide the prompts" in its Published view) -----------------------------
+  // The note's `blyg_prompts` line is the one thing rewritten (hub-posts withPrompts); the changelog line is the program's own ("The prompts are now
+  // shown."); the post keeps its version number (the site makes no new version for a change the item does not carry: scripts/blyg-prompts) and
+  // the run tells nobody (RUN_MENTIONS none). Refused when the note is not what it was loaded as (STALE_SAY) or was edited by hand since this
+  // plugin last wrote it (the record's note_sha, or the hub edit's).
+  const startPrompts = args => start(args, startPromptsChecked);
+  async function startPromptsChecked({ id, rel, expectSha, prompts, changelog = '', shown, presence = 'away' }) {
+    if (!PRESENCES.includes(presence)) return fail(400, 'no such presence');
+    if (!PROMPT_MODES.includes(prompts)) return fail(400, `prompts must be one of ${PROMPT_MODES.join(', ')}`);
+    const home = settingsNow();
+    if (!home.ok) { log.write(id, { ev: 'note', text: `settings: ${home.errors.join(' | ')}` }); return siteFail(409, 'Publish as blyg is not set up correctly on the companion: its “Where my blyg lives” setting does not pass its check. Open that setting on the companion to see why.'); }
+    const S = home.settings;
+    if (!EDIT_STEPS.every(k => S.commands[k])) return fail(409, 'Publishing a new version is not set up on the companion yet (its edit commands are missing).');
+    { const pf = await preflight(S, id); if (pf) return pf; }
+    if (shown !== S.confirm) return fail(409, settingChangedSay(shown, S.confirm));
+    if (typeof rel !== 'string' || !rel || path.isAbsolute(rel) || rel.split(/[\\/]/).includes('..')) return fail(409, 'The note of this post cannot be found in your notes folder.');
+    const target = path.join(S.top, rel);
+    let before;
+    try {
+      const st = fs.lstatSync(target);
+      if (!st.isFile() || st.isSymbolicLink() || fs.realpathSync(path.dirname(target)) !== S.folder) return fail(409, 'The note of this post is not a plain file in your notes folder, so it is not rewritten from here.');
+      before = fs.readFileSync(target, 'utf8');
+    } catch { return fail(409, 'The note of this post is no longer in your notes folder.'); }
+    if (sha(before) !== expectSha) return fail(409, STALE_SAY);
+    const p = parseNote(before);
+    if (!p.ok) return fail(409, 'That note is no longer a post that can be changed from here.');
+    const permalink = p.permalink || `/b/${p.id}`;
+    const rec = postOf(permalink);
+    if (rec && rec.note_sha && rec.note_sha !== sha(before) && !(rec.hub_edit && rec.hub_edit.note_sha === sha(before))) return fail(409, PROMPTS_OUTSIDE_SAY);
+    const re = withPrompts(before, prompts);
+    if (!re.ok) return fail(409, 'That note is no longer a post that can be changed from here.');
+    if (re.text === before) return fail(409, 'Nothing has changed: the prompts are as they were.');
+    if (S.escape === 'liquid' && showsLiquid(re.text)) return fail(409, LIQUID_SAY);
+    try {
+      const fd = fs.openSync(target, fs.constants.O_WRONLY | fs.constants.O_TRUNC | (fs.constants.O_NOFOLLOW || 0));
+      try { fs.writeSync(fd, re.text); } finally { fs.closeSync(fd); }
+    } catch { return fail(409, 'Could not rewrite the note.'); }
+    const slug = String((rec && rec.slug) || path.basename(rel, '.md').replace(/[^a-z0-9-]/g, '').slice(0, LIMITS.slugChars) || 'note');
+    return drafted({ id, page: { url: `note:${p.id}` }, picked: [], scope: 'one', rendered: { text: re.text, title: p.label, permalink, snapshot: null, generated: [], sources: [], notify: '' },
+      slug, rel, S, date: dayOf(clock(), S.timezone), kind: 'edit', presence, version: rec ? Number(rec.version) || 1 : 1,
+      extra: { source: 'note', change: 'prompts', mentions: 'none', changelog: changelog || promptsChangelog(prompts), changelog_from: 'program-fixed', prev_text: before, prev_sha: sha(before), chained_to: null, left_out: 0,
+        prompts, forms_moved: false, outside_replaced: false, drawer_text: false, extent: 'whole', points: {}, further: 0 } });
+  }
+
   // ---- the running note of a saved book or paper, published from the Hub's Library (library-notes.mjs) ---------------------------------
   // The text is the note's own (libraryNotes.plan: made when this turn comes, never by the Hub), so the run is the ordinary one: `new` writes
   // the note as a NEW file (a fresh id; the draft it was made from is untouched, so a run that fails or is cancelled loses nothing and
@@ -1346,7 +1399,7 @@ export function createPublisher(deps) {
     const slug = path.basename(rel, '.md');
     return drafted({ id, page: { url: `library-note:${key}` }, picked: [], scope: 'one', rendered: { text: p.text, title: p.title, permalink: p.permalink, snapshot: null, generated: p.generated || [], sources: [], notify: '' },
       slug, rel, S, date: dayOf(clock(), S.timezone), kind: p.kind, presence, version: p.version,
-      extra: { source: 'library', library_key: key, changelog: p.changelog, changelog_from: 'program-fixed', prev_text: p.kind === 'edit' ? p.text : '', prev_sha: sha(p.text), chained_to: null, left_out: 0,
+      extra: { source: 'library', library_key: key, ...(p.change === 'prompts' ? { change: 'prompts', mentions: 'none' } : {}), changelog: p.changelog, changelog_from: 'program-fixed', prev_text: p.kind === 'edit' ? p.text : '', prev_sha: sha(p.text), chained_to: null, left_out: 0,
         prompts: '', forms_moved: false, outside_replaced: false, drawer_text: false, extent: 'whole', points: {}, further: 0 } });
   }
 
@@ -1408,7 +1461,8 @@ export function createPublisher(deps) {
     if (run.source === 'note') {
       try {
         const rec = run.permalink ? postOf(run.permalink) : null;
-        if (rec) recordPost(run.permalink, { ...rec, version: run.version || rec.version || 1, hub_edit: { at: published.at, note_sha: run.note_sha, version: run.version || 1 } });
+        // (a change of only the prompts is the plugin's own write: the record's note_sha follows it, so adding to the post later is not asked as an outside edit)
+        if (rec) recordPost(run.permalink, { ...rec, version: run.version || rec.version || 1, ...(run.change === 'prompts' ? { note_sha: run.note_sha } : {}), hub_edit: { at: published.at, note_sha: run.note_sha, version: run.version || 1 } });
       } catch { published.record_error = 'The post is live, but the companion could not note that it was edited from the Hub.'; }
       return book.move('published', { published, steps: book.run.steps });
     }
@@ -1617,7 +1671,7 @@ export function createPublisher(deps) {
   /** Stop whatever is running (the companion is shutting down). */
   function stopAll() { if (RUNNING_MODES.includes(book.mode) && stopHandle) { try { stopHandle(); } catch { /* gone */ } } }
 
-  return { book, log, start, startNote, startLibrary, earlierOf, earlierPublicOf, earlierPublicOrPending, publishedMsgsOf, confirm, retry, carryOn, cancel, abandon, forget, current, previewOf, stopAll, STEPS };
+  return { book, log, start, startNote, startPrompts, startLibrary, earlierOf, earlierPublicOf, earlierPublicOrPending, publishedMsgsOf, confirm, retry, carryOn, cancel, abandon, forget, current, previewOf, stopAll, STEPS };
 }
 // A QUEUED PRESS WHOSE LOOK IS FORCED (LOOK_FORCED) is answered with the reason and nothing written (blyg-queue sets it aside).
 const parked = reason => ({ ok: false, status: 409, park: reason, about: 'entry', error: 'This post needs your look before it is published.' });

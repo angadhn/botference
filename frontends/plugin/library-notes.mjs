@@ -44,7 +44,7 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { writeJson, readJson } from './fsjson.mjs';
 import { chapterOf } from './chapter-label.mjs';
-import { sha } from './hub-posts.mjs';
+import { sha, promptsChangelog, withPrompts } from './hub-posts.mjs';
 import { validateHome, filenameFor, draftsUrlFor, minimalEnv } from './blyg-home.mjs';
 import { DEFAULT_TEMPLATE, DEFAULT_PROMPTS, PROMPT_MODES, promptsFactsOf, ESCAPES, DEFAULT_ESCAPE, blygKeyLines, renderFront, ownText, quoteBlock, isPublishableMsg, slugOf, uniqueSlug, newBlygId, dayOf, yamlString, clean } from './blyg-note.mjs';
 
@@ -300,6 +300,8 @@ export function createLibraryNotes({ store, home = () => { const v = validateHom
       ...(url ? { url } : {}), entries: r.entries.length, unpublished: Math.max(0, r.entries.length - (r.published ? r.published.entries || 0 : 0)), pending: r.pending.length,
       prompts: promptsOf(r, has ? textOf(S, r) : null), refused: r.refused.length, ...(r.refused.length ? { refused_why: r.refused[r.refused.length - 1].why } : {}),
       ...(r.published && r.published.address ? { address: r.published.address } : {}), ...(r.published ? { version: r.published.version } : {}),
+      // (the published note's blyg id: what the Hub names it by in its Published view, and for "Show the prompts" / "Hide the prompts")
+      ...(r.phase === 'published' && r.id ? { post_id: r.id } : {}),
       ...(e ? { release: e.state === 'failed' && e.paused_by ? 'paused' : e.state } : {}), publish: { can: !why, ...(why ? { why } : {}) } };
   }
   function setWhere(key, to) {
@@ -512,8 +514,8 @@ export function createLibraryNotes({ store, home = () => { const v = validateHom
 
   /** The note's prompts choice (blyg_prompts: ONE value for the whole note, the site's own rule), remembered for this document. The note file, when there is one,
    *  is rewritten (its key lines only) and committed as a draft; on a published note that is the draft side, and the choice reaches the site at the next publish. */
-  function setPrompts(key, to) {
-    return serial(key, async () => {
+  async function setPromptsNow(key, to) {
+    {
       if (!PROMPT_MODES.includes(to)) return { ok: false, code: 'bad-prompts' };
       const page = pageOf(key);
       if (!page) return { ok: false, code: 'unknown' };
@@ -527,9 +529,12 @@ export function createLibraryNotes({ store, home = () => { const v = validateHom
         if (handEdited(S, r)) return { ok: false, code: 'cannot-add-outside', say: RELEASE_SAY['cannot-add-outside'] || 'Your notes were edited by hand, so this was not changed.' };
         const problem = guard(S, r.file);
         if (problem) return { ok: false, code: 'not-staged', say: problem };
+        // (a published note is changed by its one line alone, every other byte kept, so the republish of only the prompts is exactly that; a draft is rebuilt as before)
         const front = withoutKeyBlocks(parts.front);
         front.push(...keyLinesOf(r.entries, to));
-        const text = `---\n${front.join('\n')}\n---\n${parts.body}\n`;
+        const rebuilt = `---\n${front.join('\n')}\n---\n${parts.body}\n`;
+        const one = r.phase === 'published' ? withPrompts(cur, to) : null;
+        const text = one && one.ok ? one.text : rebuilt;
         const bad = put(S, r, text, `Notes on a saved document: ${r.title} (prompts ${to})`);
         if (bad) return { ok: false, code: 'not-staged', say: bad };
         r.ours = sha(text);
@@ -537,7 +542,45 @@ export function createLibraryNotes({ store, home = () => { const v = validateHom
       all[key] = { ...r, prompts: to };
       write(all);
       return { ok: true, prompts: to };
+    }
+  }
+  const setPrompts = (key, to) => serial(key, () => setPromptsNow(key, to));
+  /** THE PROMPTS OF A PUBLISHED NOTE, republished on their own ("Show the prompts" / "Hide the prompts"): the choice is written into the note as a
+   *  draft change (setPromptsNow, with its refusals: being published, edited by hand, the site busy), then the note's publish is queued as an edit
+   *  whose plan (below) is this change alone: the same text, the same version, the program's own changelog line, nobody told (blyg-run RUN_MENTIONS).
+   *  Refused while the note holds comments that are not published yet (they would go out with it; the choice then goes out with them). →
+   *  { ok: true, queued, id } | { ok: false, code, say } */
+  function republishPrompts(key, to) {
+    return serial(key, async () => {
+      if (!PROMPT_MODES.includes(to)) return { ok: false, code: 'bad-prompts' };
+      const page = pageOf(key);
+      if (!page) return { ok: false, code: 'unknown', say: 'That book or paper is no longer in your library.' };
+      const S = home();
+      if (!S) return { ok: false, code: 'no-site', say: RELEASE_SAY['no-site'] };
+      settle(key);
+      const r0 = rec(read(), key, page);
+      if (r0.phase !== 'published' || !r0.id || !exists(S, r0)) return { ok: false, code: 'not-published', say: 'These notes are not published yet: choose the prompts, then publish them.' };
+      if (releaseOpen(r0)) return { ok: false, code: 'release-open', say: RELEASE_SAY['release-open'] };
+      if (handEdited(S, r0)) return { ok: false, code: 'cannot-add-outside', say: RELEASE_SAY['cannot-add-outside'] };
+      if (r0.entries.length > (r0.published ? r0.published.entries || 0 : 0)) return { ok: false, code: 'unpublished-entries', say: 'These notes hold comments that are not published yet, so the choice goes out with them.' };
+      if (promptsOf(r0, textOf(S, r0)) === to) return { ok: false, code: 'unchanged', say: `The prompts are already ${to === 'shown' ? 'shown' : 'hidden'}.` };
+      const set = await setPromptsNow(key, to);
+      if (!set.ok) return set;
+      const all = read();
+      const r = rec(all, key, page);
+      const q = await press({ key, label: r.title });
+      if (!q || !q.ok) return { ok: false, code: 'queue-refused', say: RELEASE_SAY['queue-refused'], why: String((q && q.error) || '').slice(0, 200) };
+      r.release = { entry: String(q.queued.id), kind: 'edit', entries: r.entries.length, at: now().toISOString(), prompts: to };
+      all[key] = r;
+      write(all);
+      return { ok: true, queued: q.queued, id: r.id };
     });
+  }
+  /** The record key of the PUBLISHED note with this blyg id ('' when none: an ordinary post). */
+  function byNoteId(id) {
+    const all = read();
+    for (const [k, v] of Object.entries(all)) if (v && v.phase === 'published' && v.id && v.id === id) return k;
+    return '';
   }
   /** Try the comments that were waiting (an agent passage not written yet, a site that was busy). */
   function flush(key) {
@@ -586,8 +629,10 @@ export function createLibraryNotes({ store, home = () => { const v = validateHom
       const generated = r.entries.flatMap(e => e.generated || []);
       if (r.phase === 'published') {
         if (handEdited(S, r)) return { ok: false, code: 'cannot-add-changed', say: RELEASE_SAY['cannot-add-changed'] };
-        return { ok: true, kind: 'edit', rel: r.file, text: cur, title: r.title, id: r.id, permalink: `/b/${r.id}`, version: (r.published ? r.published.version : 1) + 1, generated,
-          changelog: 'Added to the notes.' };
+        // (a republish of only the prompts: the post keeps its version, as the site makes none for it, and says so in its own words)
+        const po = PROMPT_MODES.includes(r.release.prompts);
+        return { ok: true, kind: 'edit', rel: r.file, text: cur, title: r.title, id: r.id, permalink: `/b/${r.id}`, version: (r.published ? r.published.version : 1) + (po ? 0 : 1), generated,
+          changelog: po ? promptsChangelog(r.release.prompts) : 'Added to the notes.', change: po ? 'prompts' : 'words' };
       }
       const parts = splitNote(cur);
       if (!parts) return { ok: false, code: 'cannot-add-changed', say: RELEASE_SAY['cannot-add-changed'] };
@@ -651,5 +696,5 @@ export function createLibraryNotes({ store, home = () => { const v = validateHom
     for (const k of Object.keys(read())) { try { settle(k); const S = home(); if (S) cleanStale(k, S); } catch (e) { console.warn(`[library-notes] settle: ${String((e && e.message) || e).slice(0, 120)}`); } }
     return Promise.all(Object.keys(read()).filter(k => (read()[k].pending || []).length).map(k => flush(k)));
   }
-  return { status, setWhere, setAdd, setTitle, setPrompts, append, refresh, noteSay, release, plan, published, flush, flushAll, find, identifierOf, slugFor };
+  return { status, setWhere, setAdd, setTitle, setPrompts, republishPrompts, byNoteId, append, refresh, noteSay, release, plan, published, flush, flushAll, find, identifierOf, slugFor };
 }

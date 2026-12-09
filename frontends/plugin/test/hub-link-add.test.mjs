@@ -167,7 +167,7 @@ test('PROMPTS on publish: `shown` is pressed as shown and said back; no choice p
   } finally { await k.close(); }
 });
 
-test('PROMPTS on reply with intent publish: carried by the press; with intent draft it is refused and nothing is filed', async () => {
+test('PROMPTS on reply: carried by the press; with intent draft it is kept in the record and said back (the preview\'s line starts from it)', async () => {
   const k = await linkWith({ earlier: null });
   try {
     const r = await k.reply('rid-prompt-00003', { prompts: 'shown', comment: TK });
@@ -176,9 +176,14 @@ test('PROMPTS on reply with intent publish: carried by the press; with intent dr
     const again = await k.reply('rid-prompt-00003', { prompts: 'shown', comment: TK });
     assert.deepEqual([again.json.repeated, k.state.presses.length], [true, 1], 'sent again: pressed once');
     const d = await k.reply('rid-prompt-00004', { intent: 'draft', prompts: 'shown', comment: TK });
-    assert.equal(d.status, 400);
-    assert.match(d.json.error, /when publishing/);
-    assert.equal(k.pages.get(URL_X).threads.length, 1, 'nothing filed for the refused one');
+    assert.equal(d.status, 200, JSON.stringify(d.json));
+    assert.deepEqual([d.json.state, d.json.prompts], ['saved', 'shown']);
+    assert.equal(k.state.presses.length, 1, 'a draft presses nothing');
+    assert.equal((await k.send('status', { rids: ['rid-prompt-00004'] })).json.replies[0].prompts, 'shown');
+    // (a draft of plain words cannot be shown: refused, nothing filed)
+    const plain = await k.reply('rid-prompt-00009', { intent: 'draft', prompts: 'shown', comment: 'No agent here.' });
+    assert.deepEqual([plain.status, plain.json.error], [400, L.PROMPTS_NEED_AGENT_SAY]);
+    assert.equal(k.pages.get(URL_X).threads.length, 2, 'nothing filed for the refused one');
   } finally { await k.close(); }
 });
 
@@ -212,19 +217,22 @@ test('PROMPTS and ADD TO MY EARLIER REPLY: with prompt presses the addition as s
   } finally { await k.close(); }
 });
 
-test('PROMPTS: each press carries its own choice (a refused press with prompt, then Publish now as a new post, presses none)', async () => {
+test('PROMPTS: a record keeps the choice it was last given (a refused press included); a press that carries none presses the record\'s', async () => {
   const k = await linkWith();
   try {
     k.state.earlier = { ...EARLIER, post: '01someotherpostidentifie' };
     await k.reply('rid-prompt-00008', { intent: 'draft', add_to: EARLIER.post, comment: TK });
     const refused = await k.send('publish', { rid: 'rid-prompt-00008', prompts: 'shown' });
     assert.equal(refused.json.press.refused, 'cannot-add');
-    assert.ok(!('prompts' in refused.json), 'a refused press: the view says no choice while the reply is still saved');
-    assert.ok(!('prompts' in (await k.send('status', { rids: ['rid-prompt-00008'] })).json.replies[0]));
+    assert.equal(refused.json.prompts, 'shown', 'the record has the choice it was given, while the reply is still saved');
     assert.equal(k.state.presses.length, 0);
     await k.send('publish', { rid: 'rid-prompt-00008', as: 'new' });
     assert.equal(k.state.presses.length, 1);
-    assert.ok(!('prompts' in k.state.presses[0]), 'the earlier choice is not kept');
+    assert.equal(k.state.presses[0].prompts, 'shown', 'no choice sent: the record\'s own, set by the preview\'s line');
+    // another choice sent replaces it
+    await k.reply('rid-prompt-00010', { intent: 'draft', prompts: 'shown', comment: TK });
+    await k.send('publish', { rid: 'rid-prompt-00010', prompts: 'locked' });
+    assert.equal(k.state.presses[1].prompts, 'locked');
   } finally { await k.close(); }
 });
 

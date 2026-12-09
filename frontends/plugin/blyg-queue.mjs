@@ -81,6 +81,11 @@ export const PRESENCES = Object.freeze(['away', 'promised_look', 'asked_to_look'
  *            note, and the runner is given blyg-run startLibrary. One open entry per note (a second press finds it: the note it will publish
  *            is read when its turn comes, so it carries the second comment too). */
 export const ENTRY_SOURCES = Object.freeze(['thread', 'note', 'library']);
+/** WHAT A NOTE ENTRY CHANGES, one named value in `entry.note.change` (absent: words):
+ *    words    the post's body (and title), as the Hub's edit sheet sent them (`note.body`, `note.title`)
+ *    prompts  only the front matter's `blyg_prompts` (`note.prompts`, one of PROMPT_MODES): "Show the prompts" / "Hide the prompts" in the Hub's
+ *             Published view; no new version, nobody told (blyg-run startPrompts) */
+export const NOTE_CHANGES = Object.freeze(['words', 'prompts']);
 export const QUEUE_STATES = Object.freeze(['running', 'paused_for_run', 'paused_for_site', 'paused_for_error', 'waiting_for_site']);
 export const QUEUE_MOVES = Object.freeze({
   running: Object.freeze(['paused_for_run', 'paused_for_site', 'paused_for_error', 'waiting_for_site']),
@@ -151,7 +156,8 @@ function entryProblem(e) {
   if (e.source !== undefined && !ENTRY_SOURCES.includes(e.source)) return 'source';
   if (e.source === 'note') {
     const n = e.note;
-    if (!n || typeof n !== 'object' || !isBlygId(n.id) || !isStr(n.rel) || !n.rel || !/^[0-9a-f]{64}$/.test(n.expect_sha) || !isStr(n.body) || !(n.title === null || isStr(n.title)) || !isStr(n.changelog)) return 'note';
+    if (!n || typeof n !== 'object' || !isBlygId(n.id) || !isStr(n.rel) || !n.rel || !/^[0-9a-f]{64}$/.test(n.expect_sha) || !isStr(n.body) || !(n.title === null || isStr(n.title)) || !isStr(n.changelog)
+      || !(n.change === undefined || NOTE_CHANGES.includes(n.change)) || (n.change === 'prompts' && !PROMPT_MODES.includes(n.prompts))) return 'note';
     if ((e.state === 'running' || e.state === 'reverifying' || e.state === 'giving_up') && !isStr(e.run_id)) return 'run';
     return '';
   }
@@ -341,6 +347,7 @@ export function createQueue(deps) {
     const id = crypto.randomBytes(8).toString('hex');
     moveEntry(e, 'running', { run_id: id, started_by: 'queue' });
     const n = e.note;
+    if (n.change === 'prompts') return settleStart(e, await pub.startPrompts({ id, rel: n.rel, expectSha: n.expect_sha, prompts: n.prompts, changelog: n.changelog, shown: deps.confirmNow(), presence: presenceFor(e) }), id);
     const r = await pub.startNote({ id, rel: n.rel, expectSha: n.expect_sha, body: n.body, title: n.title, changelog: n.changelog, shown: deps.confirmNow(), presence: presenceFor(e) });
     return settleStart(e, r, id);
   }
@@ -593,7 +600,7 @@ export function createQueue(deps) {
   }
   /**
    * A NOTE EDIT from the Hub's "Published" view: always queued (the owner is away), behind whatever is running or waiting, never at once.
-   * `note`: { id, rel, expect_sha, body, title (null: unchanged), changelog ('' none), label }. One open edit per post.
+   * `note`: { id, rel, expect_sha, body, title (null: unchanged), changelog ('' none), label, change? (NOTE_CHANGES), prompts? (change prompts) }. One open edit per post.
    */
   function pressNote({ note }) {
     const inForce = deps.confirmNow();
@@ -603,7 +610,8 @@ export function createQueue(deps) {
     const e = { id: crypto.randomBytes(6).toString('hex'), seq: ++rec.seq, state: 'queued', presence: inForce === 'always' ? 'promised_look' : 'away', pressed_by: 'hub-link',
       at: clock().toISOString(), pressed_at: clock().toISOString(), page_url: `note:${note.id}`, page_title: '', thread_id: 'note', label: words(note.label, 12), kind: 'edit',
       post: '', source: 'note', args: null, snapshot: null, replaced: 0,
-      note: { id: note.id, rel: note.rel, expect_sha: note.expect_sha, body: note.body, title: note.title === undefined ? null : note.title, changelog: note.changelog || '' } };
+      note: { id: note.id, rel: note.rel, expect_sha: note.expect_sha, body: note.body, title: note.title === undefined ? null : note.title, changelog: note.changelog || '',
+        ...(note.change === 'prompts' ? { change: 'prompts', prompts: note.prompts } : {}) } };
     rec.entries.push(e);
     persist(); announce();
     soon();
@@ -655,6 +663,18 @@ export function createQueue(deps) {
     if (FAILED_MODES.includes(run.mode) && can.includes('retry')) return pub.retry({ id, token });
     if (INTERRUPTED_MODES.includes(run.mode) && CONTINUE_FOR[run.mode] && can.includes('continue')) return pub.carryOn({ id, token });
     return { ok: false, status: 409, error: 'This one cannot be tried again from here: open its steps on your computer.' };
+  }
+  /** THE PROMPTS CHOICE OF A REPLY STILL WAITING (the Hub's line under its agent passage): only a thread entry that has not started (CANCELLABLE), changed
+   *  in place, so it keeps its place in the queue; the run reads it when its turn comes (startEntry). */
+  function setPrompts({ entry, prompts }) {
+    if (!PROMPT_MODES.includes(prompts)) return { ok: false, status: 400, error: `prompts must be one of ${PROMPT_MODES.join(', ')}` };
+    const e = rec.entries.find(x => x.id === String(entry || ''));
+    if (!e) return { ok: false, status: 404, error: 'That post is not in the queue any more.' };
+    if (e.source !== undefined && e.source !== 'thread') return { ok: false, status: 409, error: 'That is not a reply.' };
+    if (!CANCELLABLE.includes(e.state)) return { ok: false, status: 409, error: e.state === 'running' ? 'This post is already being published.' : 'This post is no longer waiting.' };
+    e.args = { ...e.args, prompts };
+    persist(); announce();
+    return { ok: true };
   }
   /** The owner's Cancel on an entry not yet running: nothing was written, nothing is. */
   function cancel({ entry }) {
@@ -716,5 +736,5 @@ export function createQueue(deps) {
   soon();
 
   siteWatch();   // a queue that was waiting for the site when the companion stopped looks again
-  return { press, pressNote, pressLibrary, cancel, resume, runAction, view, onMove, pump, moveEntry, moveQueue, get record() { return rec; }, stop() { if (fillTimer) clearInterval(fillTimer); fillTimer = null; if (verifyTimer) clearInterval(verifyTimer); verifyTimer = null; if (siteTimer) clearInterval(siteTimer); siteTimer = null; } };
+  return { press, pressNote, pressLibrary, setPrompts, cancel, resume, runAction, view, onMove, pump, moveEntry, moveQueue, get record() { return rec; }, stop() { if (fillTimer) clearInterval(fillTimer); fillTimer = null; if (verifyTimer) clearInterval(verifyTimer); verifyTimer = null; if (siteTimer) clearInterval(siteTimer); siteTimer = null; } };
 }

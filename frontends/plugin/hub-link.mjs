@@ -34,7 +34,7 @@ import crypto from 'node:crypto';
 import zlib from 'node:zlib';
 import { writeJson, readJsonState, warnUnreadable } from './fsjson.mjs';
 import { createRequire } from 'node:module';
-import { encodedBytes, checkFields, rewriteNote, EDIT_SAY, STALE_SAY, UNCHANGED_SAY, POST_LIMITS } from './hub-posts.mjs';
+import { encodedBytes, checkFields, rewriteNote, withPrompts, promptsChangelog, PROMPTS_SAY, EDIT_SAY, STALE_SAY, UNCHANGED_SAY, POST_LIMITS } from './hub-posts.mjs';
 import { ENTRY_STATES, OPEN_STATES, hubChoicesOf } from './blyg-queue.mjs';
 import { RUNNING_MODES } from './blyg-run.mjs';
 import { isPublishableMsg, PROMPT_MODES } from './blyg-note.mjs';
@@ -139,15 +139,14 @@ export function targetOf(data) {
 }
 /** The reply's intent, from the Hub's two buttons. */
 export const HUB_LINK_INTENTS = Object.freeze(['publish', 'draft']);
-/** THE POST'S PROMPTS, CHOSEN IN THE HUB (`prompts` on a request that presses: `publish`, and `reply` with intent publish): ONE named
- *  value, one of blyg-note.mjs PROMPT_MODES, or absent. Absent is "no choice": a new post is locked (the default), a post that is
- *  added to keeps the choice it has (blyg-run startEdit). The Hub's "Publish with prompt" sends `shown`; its "Publish now" sends
- *  nothing, so it never locks a post that shows its prompts. Anything else is refused (400) before anything is filed or pressed.
- *  → { prompts: '' | one of PROMPT_MODES } | { error } */
-export function promptsAsked(data, { pressing = true } = {}) {
+/** THE POST'S PROMPTS, CHOSEN IN THE HUB (`prompts` on `reply`, a draft or a publish, on `publish`, and on the `prompts` route that changes it
+ *  later): ONE named value, one of blyg-note.mjs PROMPT_MODES, or absent. Absent is "no choice": a new post is locked (the default), a
+ *  post that is added to keeps the choice it has (blyg-run startEdit). The Hub's preview shows the choice and sends it with every filing and
+ *  press of a reply that holds an agent passage; a record keeps the last one it was given. Anything else is refused (400) before anything is
+ *  filed or pressed. → { prompts: '' | one of PROMPT_MODES } | { error } */
+export function promptsAsked(data) {
   if (data.prompts === undefined) return { prompts: '' };
   if (typeof data.prompts !== 'string' || !PROMPT_MODES.includes(data.prompts)) return { error: `prompts must be one of ${PROMPT_MODES.join(', ')}` };
-  if (!pressing) return { error: 'prompts are chosen when publishing, not for a draft' };
   return { prompts: data.prompts };
 }
 /** Every route, one table: the handler is looked up here and nowhere else (an unknown name is 404). */
@@ -178,6 +177,9 @@ export const HUB_LINK_ROUTES = Object.freeze({
   // "Published" in the Hub (hub-posts.mjs): the owner's published short posts, one post's body, and an edit of one (queued like an addition)
   posts: Object.freeze({ path: '/hub-link/posts', does: 'a page of the published posts, newest first: id, first words or title, date, address' }),
   post: Object.freeze({ path: '/hub-link/post', does: 'one published post for editing: its body, its title when it has one, and the hash of its note' }),
+  // the post's prompts (blyg_prompts): the choice of a saved draft or a reply still waiting in the queue, and the republish of a published post with only it changed
+  prompts: Object.freeze({ path: '/hub-link/prompts', does: 'changes the prompts choice (locked or shown) of a saved draft or of a reply still waiting in the queue' }),
+  'prompts-edit': Object.freeze({ path: '/hub-link/prompts-edit', does: 'republishes one published post (or published library note) with only its prompts choice changed: the same version, a generated changelog line, nobody told' }),
   edit: Object.freeze({ path: '/hub-link/edit', does: 'rewrites one published post\'s body (and one-line title) in its own note, if its hash is still the one given, and queues it to publish as a new version' }),
   // "Library" (hub-library.mjs): the owner's saved books and papers, read one section at a time; read only, no reply record is touched
   library: Object.freeze({ path: '/hub-link/library', does: 'a page of the saved books and papers (kind book or pdf only), newest first' }),
@@ -545,6 +547,7 @@ export const HUB_LINK_SAY = Object.freeze({
   'drafts-only': 'Your computer is set to keep replies from the Hub as drafts. Publish it from your computer.',
   'publishes-per-day': `Today’s limit of ${HUB_LINK_LIMITS.publishesPerDay} replies published from the Hub is reached.`,
   'replies-per-hour': `This hour’s limit of ${HUB_LINK_LIMITS.repliesPerHour} replies from the Hub is reached.`,
+  'prompts-fixed': 'It is being published now, or is live: its prompts can be changed from the Published view once it is.',
   'not-set-up': 'Publishing is not set up on your computer.',
   'queue-refused': 'Your computer did not queue it.',
   'gone': 'The reply is no longer on your computer.',
@@ -691,7 +694,7 @@ export function createHubLink(deps) {
     if (rec.target === 'library') v.into = LIBRARY_WHERE.includes(rec.into) ? rec.into : 'comment';
     // (the prompts choice the reply was PRESSED with, said back only once it is pressed: a press that was refused, or given back, says
     // none. A Hub that asked and does not read it here knows it was not taken; one that reads another knows an earlier press won)
-    if (rec.step === 'pressed' && PROMPT_MODES.includes(rec.prompts)) v.prompts = rec.prompts;
+    if ((rec.step === 'saved' || rec.step === 'pressed') && PROMPT_MODES.includes(rec.prompts)) v.prompts = rec.prompts;
     return v;
   }
   // ---- EDITS of published posts (hub-posts.mjs): rid → { rid, at, post_id, entry_id, label }. NO mode is kept here: an edit's state is DERIVED from
@@ -793,7 +796,7 @@ export function createHubLink(deps) {
     }
     store.add({ rid, at: clock().toISOString(), intent: data.intent, page_url: filed.url, thread_id: filed.thread_id, entry_id: '', pressed_at: '', press_refused: '',
       msg_ts: String(filed.ts || ''), text_hash: textHashOf(comment), add_to: typeof data.add_to === 'string' ? data.add_to : '',
-      target: kind, prompts: promptsAsked(data, { pressing: data.intent === 'publish' }).prompts || '', ...(kind === 'library' ? { into } : {}),
+      target: kind, prompts: promptsAsked(data).prompts || '', ...(kind === 'library' ? { into } : {}),
       ...(kind === 'compose' ? {} : kind === 'library' ? { library: String(data.library) } : kind === 'clipping' ? { clipping: String(b.clipping) } : { post: { origin: String(b.origin || ''), id: String(b.id || ''), version: Number(b.version) || 0 } }) });
     slot.give();   // (the record counts itself from here)
     logState(rid, 'saved');
@@ -1064,6 +1067,68 @@ export function createHubLink(deps) {
       return { status: 200, body: { ok: true, ...editView(rid) } };
     },
 
+    // THE PROMPTS CHOICE of a reply, changed after it was filed (the Hub's line under its agent passage): a saved draft takes it into its record; a reply
+    // pressed but still waiting in the queue takes it into its entry (blyg-queue setPrompts), so what is published follows it. Running or live: 409.
+    async prompts(data) {
+      const rid = data.rid;
+      if (!ridOk(rid)) return { status: 400, body: { ok: false, error: 'rid required' } };
+      if (typeof data.prompts !== 'string' || !PROMPT_MODES.includes(data.prompts)) return { status: 400, body: { ok: false, error: `prompts must be one of ${PROMPT_MODES.join(', ')}` } };
+      const rec = store.get(rid);
+      if (!rec) return { status: 404, body: { ok: false, error: 'unknown rid', rid, state: 'unknown' } };
+      const now = viewOf(rid);
+      const no = (error, say) => ({ status: 409, body: { ok: false, error, say, ...now } });
+      if (rec.target === 'library') return no('not-changeable', 'The prompts of a comment on a book or paper are chosen for the whole note.');
+      { const page = deps.readPage(rec.page_url); const thread = page && (page.threads || []).find(t => t && t.id === rec.thread_id);
+        const refusal = shownRefusal(data.prompts, filedMsgOf(rec, thread)); if (refusal) return { status: 400, body: { ok: false, error: refusal, ...now } }; }
+      if (rec.step === 'saved' && now.state === 'saved') {
+        if ((rec.prompts || '') !== data.prompts) { store.note(rid, { prompts: data.prompts }); logState(rid, 'prompts', data.prompts); }
+        return { status: 200, body: { ok: true, ...viewOf(rid) } };
+      }
+      const e = rec.step === 'pressed' ? entryOf(rec, deps.queue().entries) : null;
+      if (!e || typeof deps.setEntryPrompts !== 'function') return no('not-changeable', HUB_LINK_SAY['prompts-fixed']);
+      const r = deps.setEntryPrompts({ entry: e.id, prompts: data.prompts });
+      if (!r || !r.ok) return no('not-changeable', HUB_LINK_SAY['prompts-fixed']);
+      if ((rec.prompts || '') !== data.prompts) store.note(rid, { prompts: data.prompts });
+      logState(rid, 'prompts', data.prompts);
+      return { status: 200, body: { ok: true, ...viewOf(rid) } };
+    },
+
+    // THE PROMPTS OF A PUBLISHED POST, republished on their own (blyg-run startPrompts through the queue's note entry, or a published library note
+    // through library-notes republishPrompts): an edit job like `edit`'s, with its rid, status, cancel, retry and forget. Refused, with a sentence and
+    // nothing written, when the post is not there, is not committed (edited by hand), already has that choice, or has no agent passage to show.
+    async 'prompts-edit'(data, key) {
+      if (!deps.posts || typeof deps.posts.readPrompts !== 'function' || typeof deps.pressNote !== 'function') return { status: 404, body: { ok: false, error: 'not found' } };
+      const rid = data.rid;
+      if (!ridOk(rid)) return { status: 400, body: { ok: false, error: 'rid must be 8 to 64 letters, digits, - or _' } };
+      if (edits.get(rid)) return { status: 200, body: { ok: true, ...editView(rid), repeated: true } };
+      if (typeof data.id !== 'string' || !POST_ID_RE.test(data.id)) return { status: 400, body: { ok: false, error: 'id must be a post id' } };
+      if (typeof data.prompts !== 'string' || !PROMPT_MODES.includes(data.prompts)) return { status: 400, body: { ok: false, error: `prompts must be one of ${PROMPT_MODES.join(', ')}` } };
+      const refused = (status, error, say) => { logState(rid, 'edit-refused', error); return { status, body: { ok: false, error, state: 'refused', rid, say } }; };
+      if (key.publish !== 'one-click') return refused(409, 'drafts-only', HUB_LINK_SAY['drafts-only']);
+      const read = deps.posts.readPrompts(data.id);
+      if (!read) return refused(409, 'not-set-up', HUB_LINK_SAY['not-set-up']);
+      if (!read.ok) return refused(read.code === 'not-found' ? 404 : 409, read.code, read.say);
+      if (read.prompts === data.prompts) return refused(409, 'unchanged', PROMPTS_SAY.unchanged(data.prompts));
+      if (data.prompts === 'shown' && !read.agent_text) return refused(409, 'no-agent', PROMPTS_SAY['no-agent']);
+      if (store.pressesSince(86400 * 1000) + edits.since(86400 * 1000) + holding.presses >= HUB_LINK_LIMITS.publishesPerDay) return refused(429, 'publishes-per-day', HUB_LINK_SAY['publishes-per-day']);
+      holding.presses++;
+      let r, label = String(read.label || '').slice(0, 90);
+      try {
+        const libKey = deps.libraryNotes && typeof deps.libraryNotes.byNoteId === 'function' ? deps.libraryNotes.byNoteId(data.id) : '';
+        if (libKey) {
+          const lr = await deps.libraryNotes.republishPrompts(libKey, data.prompts);
+          if (!lr || !lr.ok) return refused(409, (lr && lr.code) || 'queue-refused', String((lr && lr.say) || HUB_LINK_SAY['queue-refused']).slice(0, 300));
+          r = { ok: true, queued: lr.queued };
+        } else {
+          r = await deps.pressNote({ note: { id: data.id, rel: read.rel, expect_sha: read.hash, body: '', title: null, changelog: promptsChangelog(data.prompts), label: read.label, change: 'prompts', prompts: data.prompts } });
+        }
+      } finally { holding.presses--; }
+      if (!r || !r.ok || !r.queued) return refused(409, 'queue-refused', scrubPaths(String((r && r.error) || HUB_LINK_SAY['queue-refused'])).slice(0, 300));
+      edits.add({ rid, at: clock().toISOString(), post_id: data.id, entry_id: String(r.queued.id), label });
+      logState(rid, 'prompts-queued', data.prompts);
+      return { status: 200, body: { ok: true, ...editView(rid) } };
+    },
+
     async reply(data, key) {
       const rid = data.rid;
       if (!ridOk(rid)) return { status: 400, body: { ok: false, error: 'rid must be 8 to 64 letters, digits, - or _' } };
@@ -1079,7 +1144,7 @@ export function createHubLink(deps) {
       if (kind !== 'compose' && !quote.trim()) return { status: 400, body: { ok: false, error: 'quote required' } };
       if (!comment.trim()) return { status: 400, body: { ok: false, error: 'comment required' } };
       if (!HUB_LINK_INTENTS.includes(data.intent)) return { status: 400, body: { ok: false, error: 'intent must be publish or draft' } };
-      { const pr = promptsAsked(data, { pressing: data.intent === 'publish' }); const no = pr.error || shownRefusal(pr.prompts, { text: comment }); if (no) return { status: 400, body: { ok: false, error: no } }; }
+      { const pr = promptsAsked(data); const no = pr.error || shownRefusal(pr.prompts, { text: comment }); if (no) return { status: 400, body: { ok: false, error: no } }; }
       if (data.add_to !== undefined && !(typeof data.add_to === 'string' && POST_ID_RE.test(data.add_to))) return { status: 400, body: { ok: false, error: 'add_to must be a post id from earlier' } };
       if (kind === 'post' && (typeof post.page !== 'string' || typeof post.origin !== 'string' || typeof post.id !== 'string')) return { status: 400, body: { ok: false, error: 'post {page, origin, id, version} required' } };
       if (store.repliesSince(3600 * 1000) + holding.replies >= HUB_LINK_LIMITS.repliesPerHour) {
@@ -1122,9 +1187,9 @@ export function createHubLink(deps) {
       const now = viewOf(rid);
       if (now.state !== 'saved') return { status: 409, body: { ok: false, error: 'not a saved reply', ...now } };
       { const page = deps.readPage(rec.page_url); const thread = page && (page.threads || []).find(t => t && t.id === rec.thread_id);
-        const no = shownRefusal(pr.prompts, filedMsgOf(rec, thread)); if (no) return { status: 400, body: { ok: false, error: no, ...now } }; }
-      // THIS press's choice replaces whatever an earlier press of the record was asked with (none sent: none, never a kept `shown`)
-      if ((rec.prompts || '') !== pr.prompts) store.note(rid, { prompts: pr.prompts });
+        const no = shownRefusal(pr.prompts || rec.prompts, filedMsgOf(rec, thread)); if (no) return { status: 400, body: { ok: false, error: no, ...now } }; }
+      // THIS press's choice (when it carries one) replaces the record's; none sent keeps what the record has (the preview's line changed it)
+      if (pr.prompts && (rec.prompts || '') !== pr.prompts) store.note(rid, { prompts: pr.prompts });
       await pressRecord(store.get(rid), key, as);
       return { status: 200, body: { ok: true, ...viewOf(rid) } };
     },
