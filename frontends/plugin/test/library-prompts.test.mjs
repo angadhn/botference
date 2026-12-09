@@ -91,6 +91,7 @@ await test('a published note with an agent passage: the status says its post id;
   const s = await notes();
   assert.equal(s.phase, 'published'); assert.equal(s.version, 1); assert.equal(s.unpublished, 0);
   assert.match(s.post_id, /^[0-9a-z]{26}$/); postId = s.post_id;
+  assert.equal(s.agent_text, true, 'the Hub offers the action only for a note that holds an agent passage');
   assert.match(noteText(), /^blyg_generated:/m);
   assert.deepEqual((await send('posts', {})).json.posts.filter(x => x.id === postId).map(x => [x.agent_text, x.prompts]), [[true, 'locked']]);
 });

@@ -301,7 +301,7 @@ export function createLibraryNotes({ store, home = () => { const v = validateHom
       prompts: promptsOf(r, has ? textOf(S, r) : null), refused: r.refused.length, ...(r.refused.length ? { refused_why: r.refused[r.refused.length - 1].why } : {}),
       ...(r.published && r.published.address ? { address: r.published.address } : {}), ...(r.published ? { version: r.published.version } : {}),
       // (the published note's blyg id: what the Hub names it by in its Published view, and for "Show the prompts" / "Hide the prompts")
-      ...(r.phase === 'published' && r.id ? { post_id: r.id } : {}),
+      ...(r.phase === 'published' && r.id ? { post_id: r.id, agent_text: has && /^blyg_generated:/m.test(textOf(S, r) || '') } : {}),
       ...(e ? { release: e.state === 'failed' && e.paused_by ? 'paused' : e.state } : {}), publish: { can: !why, ...(why ? { why } : {}) } };
   }
   function setWhere(key, to) {
