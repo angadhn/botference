@@ -6029,6 +6029,19 @@ export function handler(req, res) {
       return ok(res, { verdict: 'verified', url: b.url, origin: b.origin, id: b.id, version: b.version });
     });
   }
+  // THE DOCUMENT'S RUNNING NOTE, for the Discuss panel (library-notes.mjs, the Hub's `library-notes` route over the extension's own authentication): what the notes are now, and, with
+  // `add` ('on' | 'off') the remembered choice the Hub uses too, with `title` the note's title. Owner only; a book or a paper only (an ordinary web page: 404).
+  if (req.method === 'POST' && url === '/doc-notes') {
+    return readBody(req, res, async data => {
+      if (notOwner(req, res)) return;
+      const page = data.url ? store.readPage(String(data.url)) : null;
+      const key = page ? store.pageKey(page.url) : '';
+      if (!page || !hubLibrary.has(key)) return fail(res, 404, 'not a saved book or paper');
+      if (data.add !== undefined) { const r = hubLibraryNotes.setAdd(key, String(data.add)); if (r.code) return fail(res, 400, r.code); }
+      if (data.title !== undefined) { const r = await hubLibraryNotes.setTitle(key, String(data.title)); if (!r.ok) return fail(res, 400, r.say || r.code); }
+      return ok(res, { notes: hubLibraryNotes.status(key) });
+    });
+  }
   if (req.method === 'POST' && url === '/thread') {
     return readBody(req, res, async data => {
       const text = String((data.msg && data.msg.text) || '');
@@ -6092,7 +6105,14 @@ export function handler(req, res) {
       dedupe.remember(thread);
       store.savePage(page);
       broadcast({ type: 'page', url: page.url });
-      startGaps(page, thread.id, thread.msgs && thread.msgs[0], threadGaps);
+      const filledGaps = startGaps(page, thread.id, thread.msgs && thread.msgs[0], threadGaps);
+      // A COMMENT ON A SAVED BOOK OR PAPER, with "Add to my notes" ticked in the Discuss panel: ALSO the owner's running note on this document, the very one the Hub's
+      // Library feeds (library-notes.mjs append: the same entry, the same citation, only the owner's words and a /tk passage, never an agent's reply; once per thread id,
+      // so a thread both places send is one entry). Owner only; an ordinary web page never.
+      if (data.notes === true && hosted.isOwner(req) && hubLibrary.has(store.pageKey(page.url))) {
+        const docKey = store.pageKey(page.url);
+        Promise.resolve(filledGaps).then(() => hubLibraryNotes.append(docKey, thread.id)).catch(e => console.warn(`[doc-notes] ${String((e && e.message) || e).slice(0, 120)}`));
+      }
       // a new mark on the document is a new line in the log — and the SECOND
       // one on a page is what brings the log into being at all
       noteDecisions(page);
