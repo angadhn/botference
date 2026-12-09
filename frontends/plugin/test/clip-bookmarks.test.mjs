@@ -12,13 +12,16 @@ import path from 'node:path';
 process.env.BOTFERENCE_PROJECT_ROOT = fs.mkdtempSync(path.join(os.tmpdir(), 'bfp-clipbm-'));
 const store = await import('../store.mjs');
 const L = await import('../hub-library.mjs');
-const { bodyText, pagesOf } = await import('../clippings.mjs');
+const { splitOf, wholeOf, carryPlace } = await import('../clippings.mjs');
 
 const CLIP = 'aaaaaaaaaaaaaaaa';
-const body = Array.from({ length: 1200 }, (_, i) => `Paragraph ${i + 1} of an invented essay about harbours and the slow tide.`).join('\n\n');
-const pages = pagesOf(body);
+// (headings every 150 paragraphs, so the essay is several sections; the old size split is what the bookmarks of an earlier day were made under)
+const withHeads = Array.from({ length: 1200 }, (_, i) => (i % 150 === 0 ? `## Section ${i / 150 + 1}\n\n` : '') + `Paragraph ${i + 1} of an invented essay about harbours and the slow tide.`).join('\n\n');
+const C0 = { body: withHeads, splitInfo: splitOf(withHeads) };
+const pages = C0.splitInfo.parts;
 let listed = true;
-const clips = { live: id => listed && id === CLIP, page: (id, n) => (listed && id === CLIP && n >= 1 && n <= pages.length ? bodyText(pages[n - 1]) : null) };
+const clips = { live: id => listed && id === CLIP, page: (id, n) => (listed && id === CLIP && n >= 1 && n <= pages.length ? pages[n - 1].text : null),
+  whole: (id, n, off) => wholeOf(C0.splitInfo, n, off), splitName: () => C0.splitInfo.split, carry: (id, b) => carryPlace(C0, b) };
 const lib = L.createLibrary({ store, clips });
 const file = path.join(store.DIR, 'library-bookmarks.json');
 
@@ -31,7 +34,7 @@ test('one named list of identity kinds and one function that says which', () => 
 
 test('a clipping: the page is the section; the snippet is cut from the saved page text, never from the request; reading order; list; rename; remove; own file 0600', () => {
   assert.ok(pages.length >= 2, 'a long clipping is several pages');
-  const t2 = bodyText(pages[1]);
+  const t2 = pages[1].text;
   const at = t2.indexOf('Paragraph', 200);
   const a = lib.bookmark(CLIP, { op: 'add', id: 'bmclip01', section: 2, offset: at, label: ' the tide ', snippet: 'FORGED' });
   assert.equal(a.ok, true, JSON.stringify(a));

@@ -364,7 +364,13 @@ export function createLibrary({ store, blocksOf = () => ({ blocks: [], cut: fals
   }
   function bookmarksOf(key) {
     const list = (readJson(bookmarksFile, {}) || {})[key];
-    return Array.isArray(list) ? list.map(b => ({ id: b.id, section: b.section, offset: b.offset, snippet: b.snippet, label: b.label, at: b.at })) : [];
+    if (!Array.isArray(list)) return [];
+    // a clipping's bookmark is carried to where its words are under the split in force now (clippings.mjs carryPlace); one that cannot be found stays, marked `lost`
+    if (identityKind(key) === 'clipping' && clips && clips.carry) {
+      return list.map(b => { const at = clips.carry(key, b) || { section: b.section, offset: b.offset, lost: true }; return { id: b.id, section: at.section, offset: at.offset, snippet: b.snippet, label: b.label, at: b.at, ...(at.lost ? { lost: true } : {}) }; })
+        .sort((a, b) => a.section - b.section || a.offset - b.offset);
+    }
+    return list.map(b => ({ id: b.id, section: b.section, offset: b.offset, snippet: b.snippet, label: b.label, at: b.at }));
   }
   /** op `add` {id?, section, offset, label?} | `rename` {id, label} | `remove` {id}. → { ok, bookmarks } | { code }. An add with an id already there replaces it (a retry). */
   function bookmark(key, { op, id, section: n, offset, label }) {
@@ -384,13 +390,13 @@ export function createLibrary({ store, blocksOf = () => ({ blocks: [], cut: fals
     if (op === 'add') {
       if (!Number.isInteger(n) || n < 0 || n > 1_000_000 || !Number.isInteger(offset) || offset < 0 || offset > PLACE_MAX_OFFSET) return { code: 'bad-place' };
       if (id !== undefined && !BOOKMARK_ID.test(String(id))) return { code: 'bad-id' };
-      let words;
+      let words, extra = {};
       if (kind === 'library') { const sec = textSections(docOf(key)).find(s => s.n === n); if (!sec) return { code: 'no-such-section' }; words = rawOf(sec); }
-      else { words = clipPage(n); if (words === null) return { code: 'no-such-section' }; }
+      else { words = clipPage(n); if (words === null) return { code: 'no-such-section' }; extra = { split: clips.splitName(key), whole: clips.whole(key, n, offset) }; }
       const bid = id === undefined ? crypto.randomBytes(5).toString('hex') : String(id);
       const rest = list.filter(b => b.id !== bid);
       if (rest.length >= BOOKMARK_LIMITS.perDocument) return { code: 'too-many' };
-      rest.push({ id: bid, section: n, offset, snippet: line(words.slice(offset, offset + 400), BOOKMARK_LIMITS.snippetChars), label: lab, at: now().toISOString() });
+      rest.push({ id: bid, section: n, offset, snippet: line(words.slice(offset, offset + 400), BOOKMARK_LIMITS.snippetChars), label: lab, at: now().toISOString(), ...extra });
       all[key] = rest;
     } else {
       if (!BOOKMARK_ID.test(String(id)) || !list.some(b => b.id === id)) return { code: 'no-such-bookmark' };

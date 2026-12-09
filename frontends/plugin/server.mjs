@@ -81,7 +81,7 @@ import { createLibrary } from './hub-library.mjs';
 import { createLibraryNotes } from './library-notes.mjs';
 import { createLibrarySpace } from './library-space.mjs';
 import { createClipper } from './clip.mjs';
-import { validateClippings, listClippings, findClipping, passageInClipping, passageOfClipping, clippingPublishable, bodyText } from './clippings.mjs';
+import { validateClippings, listClippings, findClipping, passageInClipping, passageOfClipping, clippingPublishable, bodyText, wholeOf, carryPlace } from './clippings.mjs';
 import { createSpeech } from './hub-speech.mjs';
 import { createImages } from './hub-image.mjs';
 import { secretsDir } from '../shared/secrets.mjs';
@@ -3439,8 +3439,17 @@ const hubPosts = {
 };
 const hubLibrary = createLibrary({ store, blocksOf: hubBlocksOf, sizes: keys => hubSpace.freeableFor(keys),
   // a clipping's pages (clippings.mjs), for bookmarks in the Hub's Reading view: live = still listed; page(id, n) = that page's plain text (as the `clipping` route's `text`)
-  clips: { live: id => { const s = clippingSettings(); return !!(s && findClipping(s, id)); },
-    page: (id, n) => { const s = clippingSettings(); const c = s && findClipping(s, id); return c && Number.isInteger(n) && n >= 1 && n <= c.pages.length ? bodyText(c.pages[n - 1]) : null; } } });
+  clips: (() => {
+    const get = id => { const s = clippingSettings(); return s ? findClipping(s, id) : null; };
+    return {
+      live: id => !!get(id),
+      page: (id, n) => { const c = get(id); return c && Number.isInteger(n) && n >= 1 && n <= c.splitInfo.parts.length ? c.splitInfo.parts[n - 1].text : null; },
+      // where a (part, offset) is in the whole plain text, which does not depend on how the essay is split; and where an older one is now
+      whole: (id, n, off) => { const c = get(id); return c ? wholeOf(c.splitInfo, n, off) : null; },
+      splitName: id => { const c = get(id); return c ? c.splitInfo.split : ''; },
+      carry: (id, b) => { const c = get(id); return c ? carryPlace(c, b) : null; }
+    };
+  })() });
 const hubSpace = createLibrarySpace({ store, shelfOf: key => hubLibrary.shelfOf(key), kindOk: key => hubLibrary.has(key) });
 const hubLibraryNotes = createLibraryNotes({ store });
 const hubLink = createHubLink({
@@ -3489,7 +3498,7 @@ const hubLink = createHubLink({
   },
   // THE OWNER'S CLIPPINGS (clippings.mjs): only the allow-listed files of the `clippings` setting, read at each request
   clippings: () => { const s = clippingSettings(); return s ? listClippings(s).collections : []; },
-  clipping: id => { const s = clippingSettings(); const c = s && findClipping(s, id); return c ? { facts: c.facts, body: c.body, pages: c.pages } : null; },
+  clipping: id => { const s = clippingSettings(); const c = s && findClipping(s, id); return c ? { facts: c.facts, body: c.body, pages: c.pages, splitInfo: c.splitInfo } : null; },
   // A REPLY TO A CLIPPING: the quote is the clipping's own text; the thread goes on the page record of its SOURCE address (made as an
   // ordinary web page's would be, titled from the clipping, marked a response; the live page is never fetched here), and from there the
   // plugin's ordinary web-page path publishes it (blyg_stub_of {url, title}, the web quote, the page asked about mentions)

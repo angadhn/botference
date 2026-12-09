@@ -310,6 +310,190 @@ export function pagesOf(body) {
   return pages.length ? pages : [''];
 }
 
+// ---- how a clipping is split into parts ----------------------------------------------------------------------------------------------
+// ONE named list and ONE function that chooses (splitOf). `sections`: one part per top-level section, text before the first one as an opening part; a
+// section too big for one part is cut by size inside itself ("Title, part 2"); small neighbours are never merged. `continuous`: no usable section marks,
+// so the essay is ONE page, never cut by size (the owner's choice).
+// What counts as a section mark is the second named list, HEADING_SOURCES, tried in this order, the first that yields a run winning: a real heading element
+// (the highest level that occurs more than once, so a single page title is ignored); a standalone line that is only a numeral (I, II, III or 1, 2, 3, with an
+// optional full stop and short title) in order from I / 1; a standalone line that is only a short bold line, at least twice. A mark inside a list, a quote, a
+// table or a code fence is not one.
+export const SPLITS = Object.freeze(['sections', 'continuous']);
+export const HEADING_SOURCES = Object.freeze(['element', 'numbered-line', 'bold-line']);
+export const SPLIT_LIMITS = Object.freeze({ maxParts: 150, titleChars: 100, subsPerSection: 60, markTitleChars: 60, boldChars: 80, minGapParagraphs: 2 });
+const HEADING = /^ {0,3}(#{1,6})[ \t]+(.+?)[ \t]*#*[ \t]*$/;
+const headingTitle = t => oneLine(marksOff(linksOff(String(t))), SPLIT_LIMITS.titleChars);
+/** The body's lines with, for each, whether it is plain text (not in a fence, list, quote, table or HTML) and whether a blank line stands on both sides. */
+function lineFacts(body) {
+  const lines = String(body).split(/\r?\n/);
+  let fence = '';
+  const facts = lines.map((l, i) => {
+    const f = /^ {0,3}(```+|~~~+)/.exec(l);
+    let inFence = !!fence;
+    if (f) { fence = !fence ? f[1][0] : (f[1][0] === fence ? '' : fence); inFence = true; }
+    return { l, i, fence: inFence, plain: !inFence && !/^\s{0,3}(>|[-*+]\s|\d+[.)]\s|\||<)/.test(l) };
+  });
+  return { lines, facts };
+}
+/** Evidence 1: real heading elements: [{ at, level, title }]. */
+export function headingsOf(body) {
+  const { facts } = lineFacts(body);
+  const out = [];
+  for (const f of facts) { if (f.fence) continue; const m = HEADING.exec(f.l); if (m) { const title = headingTitle(m[2]); if (title) out.push({ at: f.i, level: m[1].length, title }); } }
+  return out;
+}
+const ROMAN = ['I', 'II', 'III', 'IV', 'V', 'VI', 'VII', 'VIII', 'IX', 'X', 'XI', 'XII', 'XIII', 'XIV', 'XV', 'XVI', 'XVII', 'XVIII', 'XIX', 'XX'];
+const NUMERAL = /^(?:\*\*|__)?\s*(I{1,3}|IV|VI{0,3}|IX|XI{0,3}V?I{0,3}|XIX|XX|\d{1,2})\s*[.):]?\s*(?:\*\*|__)?(?:\s+(?:\*\*|__)?(.{1,60}?)(?:\*\*|__)?)?\s*$/;
+const BOLD_ONLY = /^(?:\*\*|__)(.{1,80}?)(?:\*\*|__)$/;
+/** Standalone single-line paragraphs of plain text: [{ at, text, para (paragraph ordinal) }]. */
+function standaloneLines(body) {
+  const { lines, facts } = lineFacts(body);
+  const out = [];
+  let para = -1;
+  for (let i = 0; i < lines.length; i++) {
+    if (!lines[i].trim()) continue;
+    const startsPara = i === 0 || !lines[i - 1].trim();
+    if (startsPara) para += 1;
+    const endsPara = i === lines.length - 1 || !lines[i + 1].trim();
+    if (startsPara && endsPara && facts[i].plain && !facts[i].fence && !HEADING.test(lines[i])) out.push({ at: i, text: lines[i].trim(), para });
+  }
+  return out;
+}
+const spacedEnough = marks => marks.length >= 2 && marks.every((m, k) => k === 0 || m.para - marks[k - 1].para - 1 >= SPLIT_LIMITS.minGapParagraphs);
+/** Evidence 2: numerals in order from I / 1: [{ at, title }] (a bare numeral's title is its numeral; contents add the first words). */
+export function numberedLinesOf(body) {
+  const cands = standaloneLines(body).map(x => { const m = NUMERAL.exec(x.text); return m ? { ...x, n: m[1], title: m[2] ? oneLine(marksOff(m[2]), SPLIT_LIMITS.markTitleChars) : '' } : null; }).filter(Boolean);
+  for (const kind of ['roman', 'arabic']) {
+    const seq = [];
+    let want = 1;
+    for (const c of cands) {
+      const v = kind === 'roman' ? ROMAN.indexOf(c.n) + 1 : (/^\d+$/.test(c.n) ? Number(c.n) : 0);
+      if (v === want) { seq.push({ ...c, label: c.n }); want += 1; }
+    }
+    if (spacedEnough(seq)) return seq.map(c => ({ at: c.at, title: c.title ? `${c.label}. ${c.title}` : c.label, bare: !c.title }));
+  }
+  return [];
+}
+/** Evidence 3: a paragraph that is only a short bold line, at least twice: [{ at, title }]. */
+export function boldLinesOf(body) {
+  const marks = standaloneLines(body).map(x => { const m = BOLD_ONLY.exec(x.text); return m && m[1].trim() && !/[.]$/.test(m[1].trim()) ? { ...x, title: oneLine(marksOff(m[1]), SPLIT_LIMITS.markTitleChars) } : null; }).filter(Boolean);
+  return spacedEnough(marks) ? marks.map(m => ({ at: m.at, title: m.title })) : [];
+}
+/** Cut one run of markdown by size (the old rule), keeping its paragraphs whole where they fit. */
+const cutBySize = md => pagesOf(md);
+/** The section marks of a body and where they came from: { source: one of HEADING_SOURCES | '', marks: [{ at, title, bare? }], heads }. The first source that yields a run wins. */
+export function marksOf(body) {
+  const heads = headingsOf(body);
+  const counts = {};
+  for (const h of heads) counts[h.level] = (counts[h.level] || 0) + 1;
+  const level = Math.min(...Object.keys(counts).filter(k => counts[k] > 1).map(Number), 99);
+  if (level < 99) return { source: 'element', level, heads, marks: heads.filter(h => h.level === level) };
+  for (const [source, find] of [['numbered-line', numberedLinesOf], ['bold-line', boldLinesOf]]) { const marks = find(body); if (marks.length >= 2) return { source, level: 0, heads, marks }; }
+  return { source: '', level: 0, heads, marks: [] };
+}
+const firstWords = (md, n = 6) => String(bodyText(md)).split(/\s+/).slice(0, n).join(' ');
+/**
+ * The parts of a body: `{ split, source, parts: [{ md, title, sec, subs: [title], text, start }] }`; `start` is where the part's plain text begins in the whole
+ * plain text (the parts' texts joined by a blank line, parts with no text skipped): what a place or a bookmark is carried by when the split changes.
+ * `forceContinuous` makes the one-page split (to read an older place by the size cut, see sizeSplitOf).
+ */
+export function splitOf(body) {
+  const text = String(body || '');
+  const { source, marks, level, heads } = marksOf(text);
+  let parts = [];
+  let split = 'continuous';
+  if (marks.length >= 2) {
+    const lines = text.split(/\r?\n/);
+    const bounds = [];
+    if (marks[0].at > 0 && lines.slice(0, marks[0].at).some(l => l.trim())) bounds.push({ from: 0, to: marks[0].at, title: 'Opening', sec: 0, mark: null });
+    marks.forEach((m, k) => bounds.push({ from: m.at, to: k + 1 < marks.length ? marks[k + 1].at : lines.length, title: m.title, sec: k + 1, mark: m }));
+    for (const b of bounds) {
+      const md = lines.slice(b.from, b.to).join('\n');
+      const title = b.mark && b.mark.bare ? `${b.title} · ${firstWords(lines.slice(b.from + 1, b.to).join('\n'))}` : b.title;
+      const subs = source === 'element' && b.mark ? heads.filter(h => h.at > b.mark.at && h.at < b.to && h.level === level + 1).map(h => h.title).slice(0, SPLIT_LIMITS.subsPerSection) : [];
+      const chunks = md.length > CLIPPING_LIMITS.pageChars ? cutBySize(md) : [md];
+      chunks.forEach((c, k) => parts.push({ md: c, title: k ? `${title}, part ${k + 1}` : title, sec: b.sec, subs: subs.filter(t => c.includes(t)) }));
+    }
+    if (parts.length <= SPLIT_LIMITS.maxParts) split = 'sections'; else parts = [];
+  }
+  if (split === 'continuous') parts = [{ md: text, title: '', sec: 1, subs: [] }];
+  return finishParts({ split, source: split === 'sections' ? source : '', parts });
+}
+function finishParts(sp) {
+  let start = 0;
+  for (const p of sp.parts) { p.text = bodyText(p.md); p.start = start; if (p.text) start += p.text.length + 2; }
+  return sp;
+}
+/** The OLD cut (by size alone), kept only to read a place or a bookmark that was made under it: { split: 'size', parts }. Never chosen for a new reading. */
+export const sizeSplitOf = body => finishParts({ split: 'size', source: '', parts: pagesOf(String(body || '')).map((md, k) => ({ md, title: '', sec: k + 1, subs: [] })) });
+const sizeCache = new Map();
+/** The old size split of a body, made once and remembered (a handful of bodies at most). */
+export function sizeSplitFor(body) {
+  const k = `${body.length}:${crypto.createHash('sha1').update(body).digest('hex')}`;
+  if (!sizeCache.has(k)) { sizeCache.set(k, sizeSplitOf(body)); if (sizeCache.size > 4) sizeCache.delete(sizeCache.keys().next().value); }
+  return sizeCache.get(k);
+}
+/**
+ * Where an older place or bookmark is now. `b` is { section, offset, snippet?, whole?, split? } as it was kept: under the split it names (no `split` = the old
+ * size split, the only one there was), or by `whole` (an offset in the whole plain text, which does not depend on any split). The words win: if the words at
+ * that spot are not the snippet any more (the essay changed), the snippet is looked for in the whole text and the nearest match is taken. If it cannot be found
+ * it is `lost`: still kept and listed, put at the nearest spot, never dropped. → { section, offset, lost }.
+ */
+export function carryPlace(c, b) {
+  const sp = c.splitInfo;
+  const whole = wholeOfSplit(sp);
+  const norm = x => String(x || '').replace(/\s+/g, ' ').trim();
+  let w = Number.isInteger(b.whole) ? b.whole : null;
+  if (w === null) w = wholeOf(b.split === 'sections' || b.split === 'continuous' ? sp : sizeSplitFor(c.body), Number(b.section), Number(b.offset) || 0);
+  const snip = norm(b.snippet);
+  let lost = false;
+  if (snip && (w === null || !norm(whole.slice(w, w + 400)).startsWith(snip))) {
+    const key = snip.slice(0, 30);
+    let best = -1, at = whole.indexOf(key), n = 0;
+    while (at >= 0 && n++ < 200) { if (best < 0 || Math.abs(at - (w ?? 0)) < Math.abs(best - (w ?? 0))) best = at; at = whole.indexOf(key, at + 1); }
+    if (best >= 0) w = best; else lost = true;
+  } else if (w === null) lost = true;
+  const at = partAt(sp, Math.max(0, Math.min(w ?? 0, whole.length)));
+  return { section: at.part, offset: at.offset, lost };
+}
+/** The place a Hub saved as `place` ({ split, page, p, f }, or a whole offset `w`) as a whole-text offset, or null. */
+export function placeWhole(c, place) {
+  if (Number.isInteger(place.w) && place.w >= 0) return place.w;
+  const sp = place.split === 'sections' || place.split === 'continuous' ? c.splitInfo : sizeSplitFor(c.body);
+  const part = sp.parts[Number(place.page) - 1];
+  if (!part) return null;
+  const paras = part.text.split('\n\n');
+  const p = Math.max(0, Math.min(Number(place.p) || 0, paras.length - 1));
+  let off = 0;
+  for (let i = 0; i < p; i++) off += paras[i].length + 2;
+  return part.start + off + Math.floor((Number(place.f) || 0) * paras[p].length);
+}
+/** The whole plain text of a split, as the parts' texts joined by a blank line. */
+export const wholeOfSplit = sp => sp.parts.map(p => p.text).filter(Boolean).join('\n\n');
+/** Where in a split a whole-text offset falls: { part: 1-based, offset }. */
+export function partAt(sp, w) {
+  let k = 0;
+  for (let i = 0; i < sp.parts.length; i++) { if (!sp.parts[i].text) continue; if (sp.parts[i].start <= w) k = i; else break; }
+  const p = sp.parts[k];
+  return { part: k + 1, offset: Math.max(0, Math.min(w - p.start, p.text.length)) };
+}
+/** A (part, offset) of a split as a whole-text offset, or null when there is no such part. */
+export const wholeOf = (sp, part, offset) => (sp.parts[part - 1] ? sp.parts[part - 1].start + Math.max(0, offset) : null);
+/** The contents: sections with their subsections, each with the part it is in. */
+export function contentsOf(sp) {
+  const out = [];
+  if (sp.split !== 'sections') return out;
+  sp.parts.forEach((p, i) => {
+    if (sp.split !== 'sections') return;
+    const last = out[out.length - 1];
+    if (last && last.sec === p.sec) return;   // a section cut by size: its first part stands for it
+    out.push({ sec: p.sec, t: p.title.replace(/, part 1$/, ''), p: i + 1, subs: [] });
+  });
+  sp.parts.forEach((p, i) => { const e = out.find(x => x.sec === p.sec); if (e) for (const s of p.subs) e.subs.push({ t: s, p: i + 1 }); });
+  return out;
+}
+// A split is worked out once per file as it is read (the load cache below holds it), never per request.
+
 // ---- the list and one clipping -------------------------------------------------------------------------------------------------------
 // A CACHE per file, kept while the file's stat (device, inode, size, change time) is the same: a call for an unchanged file reads
 // nothing (one stat). Each file is at most 1 MiB and the rules are linear, so even a cold call is bounded; LIST_DEADLINE_MS bounds one
@@ -337,11 +521,12 @@ function parse(name, r, substackHosts) {
   const { url: source, dropped } = canonicalSourceOf(typeof fm.source === 'string' ? fm.source : '', { substackHosts });
   if (!source) return { problem: 'no usable source' };
   const text = bodyText(body);
+  const sp = splitOf(body);
   const published = typeof fm.published === 'string' && /^\d{4}-\d{2}-\d{2}/.test(fm.published) ? fm.published.slice(0, 10) : '';
   // (no title: the source address's last path segment, or its host; never the file name, which is the owner's)
   const title = oneLine(typeof fm.title === 'string' && fm.title.trim() ? fm.title : titleFromSource(source), CLIPPING_LIMITS.titleChars);
   return { facts: { id: clippingId(name), title, author: oneLine(authorOf(fm.author), CLIPPING_LIMITS.authorChars), source, published, words: wordsOf(text),
-    rev: crypto.createHash('sha256').update(r.raw).digest('hex').slice(0, 12) }, body, text, pages: pagesOf(body), dropped };
+    rev: crypto.createHash('sha256').update(r.raw).update('split-v2').digest('hex').slice(0, 12) }, body, text, pages: sp.parts.map(p => p.md), splitInfo: sp, dropped };
 }
 /** The collections as the Hub sees them, and (for the owner's check) each file left out and why, and secrets taken out of addresses. */
 export function listClippings(settings, { now = Date.now, deadlineMs = LIST_DEADLINE_MS } = {}) {

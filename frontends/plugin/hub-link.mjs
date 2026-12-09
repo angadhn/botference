@@ -41,7 +41,7 @@ import { isPublishableMsg, PROMPT_MODES } from './blyg-note.mjs';
 import { audioTypeOf, sniffAudio, SPEECH_LIMITS } from './hub-speech.mjs';
 import { IMAGE_LIMITS, IMAGE_TYPE, startsLikeJpeg } from './hub-image.mjs';
 import { FIGURE_SERVE_PATH_RE } from './tk-figure-serve.mjs';
-import { pagesOf, bodyText } from './clippings.mjs';
+import { pagesOf, bodyText, partAt, placeWhole, contentsOf } from './clippings.mjs';
 import { SHELVES as LIBRARY_SHELVES } from './hub-library.mjs';
 import { CLIP_FAILURES } from './clip.mjs';
 const CLIPPING_ID_RE = /^[0-9a-f]{16}$/;
@@ -834,14 +834,25 @@ export function createHubLink(deps) {
     },
     async clipping(data) {
       if (!(typeof data.id === 'string' && CLIPPING_ID_RE.test(data.id))) return { status: 400, body: { ok: false, error: 'id must be a clipping id' } };
-      const page = data.page === undefined ? 1 : data.page;
-      if (!Number.isInteger(page) || page < 1) return { status: 400, body: { ok: false, error: 'page must be a whole number from 1' } };
       const c = deps.clipping ? deps.clipping(data.id) : null;
       if (!c) return { status: 404, body: { ok: false, error: 'unknown clipping' } };
+      const sp = c.splitInfo || null;
+      let page = data.page === undefined ? 1 : data.page;
+      let at = null;
+      // an older place or a whole-text offset is turned into the part it is in under the split in force now
+      if (sp && (data.at !== undefined || data.place !== undefined)) {
+        const w = data.at !== undefined ? (Number.isInteger(data.at) && data.at >= 0 ? data.at : null) : (data.place && typeof data.place === 'object' ? placeWhole(c, data.place) : null);
+        if (w === null) return { status: 400, body: { ok: false, error: 'at must be a whole number from 0, or place { page, p, f }' } };
+        const where = partAt(sp, w);
+        page = where.part; at = w;
+      }
+      if (!Number.isInteger(page) || page < 1) return { status: 400, body: { ok: false, error: 'page must be a whole number from 1' } };
       // (the pages are the body's, front matter already off: a page's text never strips a front-matter-shaped block of its own)
       const pages = Array.isArray(c.pages) ? c.pages : pagesOf(c.body);
       if (page > pages.length) return { status: 400, body: { ok: false, error: `page must be 1 to ${pages.length}` } };
-      return { status: 200, body: { ok: true, ...c.facts, page, pages: pages.length, markdown: pages[page - 1], text: bodyText(pages[page - 1]) } };
+      const split = sp ? { split: sp.split, ...(sp.source ? { heading_source: sp.source } : {}), part_title: sp.parts[page - 1].title, part_start: sp.parts[page - 1].start, prev_title: page > 1 ? sp.parts[page - 2].title : '', next_title: page < sp.parts.length ? sp.parts[page].title : '',
+        toc: contentsOf(sp).slice(0, 200).map(e => ({ t: e.t, p: e.p, subs: e.subs.slice(0, 60) })), ...(at === null ? {} : { at }) } : {};
+      return { status: 200, body: { ok: true, ...c.facts, page, pages: pages.length, markdown: pages[page - 1], text: sp ? sp.parts[page - 1].text : bodyText(pages[page - 1]), ...split } };
     },
     // ---- paste a link: a job, answered at once (clip.mjs); it touches no reply record ----
     async clip(data) {

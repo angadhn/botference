@@ -15315,3 +15315,18 @@ Routes (read only; each answer is bounded by `LIBRARY_LIMITS`; they have a reque
   the anchor fields the extension would cut for the same selection (`quote`, `prefix`, `suffix`; `page` for a PDF; `section`,
   `chapter_no`, `chapter_href`, `ordinal`, `occurrences` for a book), its first message the owner's, typed on channel `hub-link`
   (so `/tk` gaps are asked as for any Hub reply); an @-mention summons an agent as the extension's thread does. Never published.
+
+### Clippings split by their own headings (`clippings.mjs` `splitOf`, route `clipping`)
+- ONE function chooses how a clipping is cut: `splitOf(body)` gives `split` from `SPLITS = ['sections','continuous']` and, for sections, the
+  heading source from `HEADING_SOURCES = ['element','numbered-line','bold-line']` (real headings win; a paragraph that is only a short bold
+  line, or only a numeral with an optional full stop and short title, counts when they occur in order from I/1, at least twice, outside a list,
+  quote or table). Parts follow the top-level level (the highest level occurring more than once; a lone title is ignored), one part per
+  section plus an opening part; only a single huge section is cut by size ("Name, part 2"); tiny neighbours are not merged. A clipping
+  without headings is ONE `continuous` part, no contents, no Previous/Next.
+- `clipping` answers `split`, `heading_source`, `part_title`, `part_start` (the part's start in the whole text), `prev_title`, `next_title`, `toc`
+  (sections with subsections, each with its part). It also accepts `at` (an offset in the whole text) or `place {split?, page, p, f}` (an older place,
+  read under the old size split by `sizeSplitFor`) and names the part it falls in, echoing `at`.
+- Places and bookmarks are carried by their WHOLE offset (the parts' texts joined by a blank line), not by part number: new bookmarks store `split` and
+  `whole`; an old one (part + offset) is read under the old size split, then found again by its snippet when the words moved. One that cannot be
+  found is listed with `lost: true`, never dropped. `facts.rev` includes `split-v2`, so a Hub that kept parts under the old cut drops them.
+- A `clipping` answer is long (markdown and text of the whole page); the Hub reads it up to `LONG_ANSWERS.clipping`.
