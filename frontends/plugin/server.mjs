@@ -51,7 +51,7 @@ import { runOneShot, codexJail, claudeJail, CLAUDE_FETCH_RULES_VERSION } from '.
 import { validateTkRead, tkCapsFor, ownerHosts, capsParts, FIGURE_CHANNELS } from './tk-read.mjs';
 import { checkGrant, figureDirs, figureNameTaken, essayNameFor } from './tk-figures.mjs';
 import { execFor, grantForRun } from './tk-exec.mjs';
-import { readFigure, figureHeaders } from './tk-figure-serve.mjs';
+import { readFigure, figureHeaders, imageHeaders } from './tk-figure-serve.mjs';
 import { loadCatalogue } from './tk-links.mjs';
 import { spawn as spawnChild, execFileSync } from 'node:child_process';
 import { loadHostedAuth, createAccess, AccessConfigError, connectionRecord, connectionLive, verdictOfRequest } from './access.mjs';
@@ -4299,6 +4299,7 @@ export function handler(req, res) {
     const home = validateHome(store.readConfig().blyg_home);
     const r = readFigure(home.ok && home.settings && home.settings.top, queryOf(req.url).get('path') || '');
     if (!r.ok) return fail(res, r.status, r.error);
+    if (r.buf) return res.writeHead(200, imageHeaders(r.type, r.buf.length)).end(r.buf);
     return res.writeHead(200, figureHeaders(r.html.length)).end(r.html);
   }
 

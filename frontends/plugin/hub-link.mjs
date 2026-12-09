@@ -40,7 +40,7 @@ import { RUNNING_MODES } from './blyg-run.mjs';
 import { isPublishableMsg, PROMPT_MODES } from './blyg-note.mjs';
 import { audioTypeOf, sniffAudio, SPEECH_LIMITS } from './hub-speech.mjs';
 import { IMAGE_LIMITS, IMAGE_TYPE, startsLikeJpeg } from './hub-image.mjs';
-import { FIGURE_SERVE_PATH_RE } from './tk-figure-serve.mjs';
+import { FIGURE_SERVE_PATH_RE, IMAGE_SERVE_PATH_RE } from './tk-figure-serve.mjs';
 import { pagesOf, bodyText, partAt, placeWhole, contentsOf } from './clippings.mjs';
 import { SHELVES as LIBRARY_SHELVES, LIST_KINDS as LIBRARY_LIST_KINDS } from './hub-library.mjs';
 import { CLIP_FAILURES } from './clip.mjs';
@@ -193,7 +193,7 @@ export const HUB_LINK_ROUTES = Object.freeze({
   'library-gap': Object.freeze({ path: '/hub-link/library-gap', does: 'asks the agent again for one passage of the owner\'s own comment on a book or paper (redo), or changes that passage\'s instruction and asks (edit); the document\'s note entry follows' }),
   'library-shelf': Object.freeze({ path: '/hub-link/library-shelf', does: 'puts a book or paper on the shelf reading or not-reading (kept beside the records)' }),
   // a plot an agent made, shown live in the Hub's preview (tk-figure-serve.mjs): one page of the site's plots tree, read only
-  figure: Object.freeze({ path: '/hub-link/figure', does: 'one interactive plot page of the site (assets/plots/<essay>/<file>.html), after the tk-figures content rules, gzipped, in base64; or refused' }),
+  figure: Object.freeze({ path: '/hub-link/figure', does: 'one interactive plot page of the site (assets/plots/<essay>/<file>.html), after the tk-figures content rules, gzipped, in base64; or one picture (assets/imgs/<essay>/<file>.svg|png|jpg|webp) with its type, in base64; or refused' }),
   image: Object.freeze({ path: '/hub-link/image', does: 'saves a picture into the site\'s image folder (metadata taken out) and answers its address for the markdown', body: 'image' }),
 });
 /** The routes of the Library's reader: read only (a place is the one write, to its own file). */
@@ -994,9 +994,11 @@ export function createHubLink(deps) {
     },
     async figure(data) {
       if (typeof deps.figures !== 'function') return { status: 404, body: { ok: false, error: 'not found' } };
-      if (typeof data.path !== 'string' || !FIGURE_SERVE_PATH_RE.test(data.path)) return { status: 400, body: { ok: false, error: 'path must be a plot of this site: assets/plots/<essay>/<file>.html' } };
+      if (typeof data.path !== 'string' || !(FIGURE_SERVE_PATH_RE.test(data.path) || IMAGE_SERVE_PATH_RE.test(data.path))) return { status: 400, body: { ok: false, error: 'path must be a plot or a picture of this site: assets/plots/<essay>/<file>.html or assets/imgs/<essay>/<file>.svg|png|jpg|webp' } };
       const r = deps.figures(data.path);
       if (!r.ok) return { status: r.status === 413 ? 413 : r.status === 422 ? 422 : r.status === 400 ? 400 : 404, body: { ok: false, error: r.error } };
+      // a picture: as it is, in base64 (at most 2 MiB, so under 2.8 MB: no gzip), with its type
+      if (r.buf) return { status: 200, body: { ok: true, type: r.type, bytes: r.buf.length, b64: r.buf.toString('base64') } };
       const gz = zlib.gzipSync(r.html, { level: 9 });
       if (gz.length > HUB_LINK_LIMITS.figureGzBytes) return { status: 413, body: { ok: false, error: 'the plot, even compressed, is too large to send to the Hub' } };
       return { status: 200, body: { ok: true, bytes: r.html.length, gz: gz.toString('base64') } };
