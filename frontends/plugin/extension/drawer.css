@@ -2801,3 +2801,15 @@ button.mic.unavailable { opacity: .45 }
 /* a plot an agent made, drawn live in the passage's box (drawer.js fillFigures): a sandboxed frame, as wide as the box */
 .gapfig { margin: 6px 0 }
 .gapfig .figframe { width: 100%; max-width: 100%; border: 1px solid var(--line, #ddd); border-radius: 4px; background: #fff; display: block }
+
+/* my notes on a paper or a book (docnotes.js): the tick in a new comment's box, and the line in the panel */
+.dntick { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; margin: 4px 2px 0; font-size: 12px }
+.dntick label { display: inline-flex; align-items: center; gap: 4px; cursor: pointer }
+.dntick.toagent label { opacity: .5; cursor: default }
+.dntick .dnhint { opacity: .65; font-size: 11px }
+.dnline { margin: 6px 0; padding: 6px 8px; border: 1px solid var(--card-line); border-radius: 6px; font-size: 12px }
+.dnline .dnlabel { opacity: .75 }
+.dnline .dncount { opacity: .75 }
+.dnline .dntitle { font: inherit; padding: 1px 4px; min-width: 12em; max-width: 100% }
+.dnline .sdbtn { margin-left: 4px }
+.dnline .dnsay { margin-top: 3px; opacity: .85 }

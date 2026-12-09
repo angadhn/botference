@@ -609,6 +609,9 @@
   // grammar the companion fills and exports by (tkgrammar.js)
   const TKG = root.BFPTkGrammar
     || (typeof module !== 'undefined' && typeof require === 'function' ? require('./tkgrammar.js') : null);
+  // "My notes" on a paper or a book (docnotes.js): the tick in a new comment's box and the line in the document's panel
+  const DN = root.BFPDocNotes
+    || (typeof module !== 'undefined' && typeof require === 'function' ? require('./docnotes.js') : null);
   // The library — one conversation about everything the reader has annotated,
   // as opposed to one page. On the wire it is an ordinary page chat on a page
   // nobody visits (`bfp://library`, the companion's store.mjs owns the
@@ -2452,6 +2455,10 @@
   function create(opts) {
     opts = opts || {};
     const cb = name => (...args) => (typeof opts[name] === 'function' ? opts[name](...args) : undefined);
+    // The running notes on THIS document, only where the page hands one over (a paper or a book, never an ordinary web page): the tick and the
+    // line are the companion's own answer (POST /doc-notes), held in one model with one named state (docnotes.js). Nothing here is stored.
+    const docNotes = (opts.docNotes && DN && opts.docNotes.kind && typeof opts.docNotes.call === 'function')
+      ? DN.create({ kind: opts.docNotes.kind, call: opts.docNotes.call, onChange: () => { if (D && D.mounted) render(); } }) : null;
     // Was this click the person's? The browser says so (isTrusted) and a page's dispatchEvent cannot. A test harness has no real clicks and
     // passes its own answer (opts.isTrusted).
     const isTrustedEvent = e => (typeof opts.isTrusted === 'function' ? !!opts.isTrusted(e) : !!(e && e.isTrusted === true));
@@ -4907,6 +4914,29 @@ ${bubbleShellHtml()}`;
       if (MIC.mode === 'recording') micStop('keep');
     }
 
+    // "Add to my notes on this paper": in the box for a NEW comment, only when the companion says notes are available for this document. Its state is
+    // the companion's remembered choice (docNotes.on), not a copy kept here. A comment addressed to an agent is never added, so while one is being
+    // written the tick is greyed and the hint says why.
+    function docTickHtml() {
+      if (!docNotes || !docNotes.shown) return '';
+      const toAgent = routeNow('__new__') !== 'none';
+      const off = toAgent || docNotes.busy;
+      return `<div class="dntick${toAgent ? ' toagent' : ''}"><label><input type="checkbox" data-act="doc-notes-add" data-target="__new__"${docNotes.on ? ' checked' : ''}${off ? ' disabled' : ''}> ${esc(DN.tickLabel(docNotes.model.kind))}</label>
+        <span class="dnhint">${esc(DN.AGENT_HINT)}</span></div>`;
+    }
+    // "My notes: <title> — three entries", a link to the draft where the companion gives an address, Rename; and, in words, what is waiting or was not added.
+    function docNotesHtml() {
+      if (!docNotes || !docNotes.shown) return '';
+      const n = docNotes.notes, m = docNotes.model;
+      const href = /^https?:\/\//i.test(String(n.url || '')) ? n.url : '';
+      const title = href ? `<a href="${esc(href)}" target="_blank" rel="noopener">${esc(n.title)}</a>` : esc(n.title);
+      const line = docNotes.state === 'renaming'
+        ? `<input class="dntitle" type="text" maxlength="120" value="${esc(m.draft)}" aria-label="title of my notes"> <button class="sdbtn" data-act="doc-notes-rename-go" type="button">Save</button> <button class="sdbtn" data-act="doc-notes-rename-no" type="button">Cancel</button>`
+        : `<span class="dnlabel">My notes: </span>${title} <span class="dncount">— ${esc(DN.entriesText(n.entries))}</span> <button class="sdbtn" data-act="doc-notes-rename" type="button"${docNotes.busy ? ' disabled' : ''}>Rename</button>`;
+      const say = [DN.pendingText(n.pending), DN.refusedText(n.refused, n.refused_why), docNotes.state === 'failed' ? m.error : ''].filter(Boolean);
+      return `<div class="dnline" role="status">${line}${say.map(t => `<div class="dnsay">${esc(t)}</div>`).join('')}</div>`;
+    }
+
     function composerHtml(target, label, extra, hint, pills) {
       const draft = D.drafts[target] || '';
       const busy = target === '__new__' && inFlight(target) ? ' disabled' : '';
@@ -4915,6 +4945,7 @@ ${bubbleShellHtml()}`;
         ${pills ? routesHtml(target) : ''}
         <div class="mentions" role="listbox" aria-label="mentionable agents" hidden></div>
         <textarea rows="2" placeholder="${esc(label)}">${esc(draft)}</textarea>
+        ${target === '__new__' ? docTickHtml() : ''}
         <div class="crow"><span class="hint">${esc(dict ? micHint(dict) : (hint || HINT))}</span>${dictSwapHtml(target)}${extra || ''}${micHtml(target)}<button class="send" data-act="send" data-target="${esc(target)}" type="button"${busy}>Send</button></div>
       </div>`;
     }
@@ -4993,6 +5024,13 @@ ${bubbleShellHtml()}`;
         b.classList.toggle('on', on);
         b.setAttribute('aria-pressed', on ? 'true' : 'false');
       });
+      // …and the notes tick: a comment for an agent is never added, so it is greyed while one is being written
+      const tick = box.querySelector('.dntick');
+      if (tick) {
+        tick.classList.toggle('toagent', now !== 'none');
+        const cbx = tick.querySelector('input');
+        if (cbx) cbx.disabled = now !== 'none' || (docNotes && docNotes.busy);
+      }
     }
 
     // Clicking a pill is not a send: it sets where the next message goes and
@@ -6281,7 +6319,7 @@ ${bubbleShellHtml()}`;
       // PDF carries 7 comments" is two sentences contradicting each other.
       const pdfOffer = pdfImportHtml();
       let html = orderBar() + bar + pubQueueHtml() + offlineHtml() + nohlHtml() + standdownHtml() + trackHtml() + qnoteHtml()
-        + pdfOffer + pdfSavedHtml() + projectTaskCardHtml() + taskCardHtml();
+        + pdfOffer + pdfSavedHtml() + docNotesHtml() + projectTaskCardHtml() + taskCardHtml();
       html += D.pending ? pendingHtml() : '';
       // a pill with nothing under it says so in one plain line — "No comments
       // yet" under a pill row with numbers on it would be a plain lie
@@ -8742,6 +8780,15 @@ ${bubbleShellHtml()}`;
       // content.js persists the answer per page, swaps which selection pill
       // is live, and hands the new state back through setReviewHost
       'page-comments': (btn) => cb('onPageComments')(btn.dataset.want === '1'),
+      'doc-notes-add': btn => { if (docNotes) docNotes.setAdd(!!btn.checked); },
+      'doc-notes-rename': () => {
+        if (!docNotes) return;
+        docNotes.startRename();
+        const i = D.shadow.querySelector('.dntitle');
+        if (i) { i.focus(); try { i.setSelectionRange(i.value.length, i.value.length); } catch (_) { /* not text */ } }
+      },
+      'doc-notes-rename-go': () => { if (docNotes) docNotes.rename(); },
+      'doc-notes-rename-no': () => { if (docNotes) docNotes.cancelRename(); },
       'pdf-import': () => doPdfImport(),
       'pdf-import-no': () => { PDF.dismissed = true; PDF.err = ''; render(); },
       'pdf-saved-ok': () => { PDF.out = null; render(); },
@@ -9304,6 +9351,8 @@ ${bubbleShellHtml()}`;
       // the caret moved or the text changed: the @-menu follows both
       D.shadow.addEventListener('input', e => {
         const ta = e.target;
+        // the notes title being typed: held in the model, so a repaint does not lose it
+        if (docNotes && ta && ta.classList && ta.classList.contains('dntitle')) { docNotes.model.draft = ta.value; return; }
         if (ta && ta.tagName === 'TEXTAREA' && ta.closest && ta.closest('.composer[data-target="__edit__"]')) noteEditBox();
         if (ta && ta.tagName === 'TEXTAREA' && ta.closest && ta.closest('.composer')) {
           // a draft holds its composer open (the Send row) even after blur
@@ -9364,6 +9413,12 @@ ${bubbleShellHtml()}`;
         // input method's: Enter there picks the character, it never sends, and
         // Esc there drops the half-made character, it never closes anything.
         if (composingKey(e)) return;
+        // the notes title: Enter saves it, Esc leaves it as it was
+        if (docNotes && e.target && e.target.classList && e.target.classList.contains('dntitle')) {
+          if (e.key === 'Enter') { e.preventDefault(); docNotes.rename(); }
+          else if (e.key === 'Escape') { e.preventDefault(); docNotes.cancelRename(); }
+          return;
+        }
         // WHILE THE MICROPHONE RECORDS FOR THIS BOX, the letter that opened it
         // (C, S or A — any of the three) FINISHES it: the words land and the
         // comment goes, or, with nothing said, nothing is added (micFinish).
@@ -9883,7 +9938,9 @@ ${bubbleShellHtml()}`;
         // focused as '__new__' already and is re-pointed at its real id in
         // deliver() the moment the server mints one.
         holdOn(target);
-        deliver(target, queueSend(target, text, route));
+        // …and whether it also goes into my notes on this document: decided now, like the route, so a retry sends what was meant
+        const notes = target === '__new__' && !bare && !(D.pending && D.pending.mark === 'strike') && !!docNotes && docNotes.wants(route);
+        deliver(target, queueSend(target, text, route, notes ? ((docNotes.notes && docNotes.notes.entries) || 0) + 1 : 0));
       } finally {
         delete D.sendLock[target];
       }
@@ -10052,13 +10109,14 @@ ${bubbleShellHtml()}`;
 
     // The synchronous half: the message becomes a pending message, the composer
     // is emptied, the last error line goes.
-    function queueSend(target, text, route) {
+    function queueSend(target, text, route, notesAt) {
       const list = D.outbox[target] || (D.outbox[target] = []);
       const twins = list.filter(e => e.text === text).length;
       // `route` rides the entry rather than being recomputed on delivery: a
       // retry minutes later must go where the message was addressed when it was
       // written, not where the pill happens to point by then.
-      const entry = { id: 'o-' + (++outSeq), text, route: route || '', state: 'sending', error: '',
+      // `notesAt`: the notes entry count this comment makes (0: it does not go into the notes)
+      const entry = { id: 'o-' + (++outSeq), text, route: route || '', notesAt: notesAt || 0, state: 'sending', error: '',
                       seen: countSame(target, text) + twins };
       list.push(entry);
       closeMention();   // the message has gone; there is nothing left to complete
@@ -10091,7 +10149,7 @@ ${bubbleShellHtml()}`;
       let res;
       try {
         res = target === '__new__'
-          ? await cb('onSave')({ ...D.pending, text: entry.text, route: entry.route })
+          ? await cb('onSave')({ ...D.pending, text: entry.text, route: entry.route, ...(entry.notesAt ? { notes: true } : {}) })
           // the library is a page chat on a page nobody is standing on, so the
           // send says WHICH page rather than letting content.js assume this one
           : target === LIBRARY_TARGET
@@ -10112,6 +10170,8 @@ ${bubbleShellHtml()}`;
       // already there, and pushing it twice is what that guard is for), so the
       // pending copy simply goes.
       dropOutbox(target, entry);
+      // the notes line follows: the entry shows once the companion has added it; a first comment on a document makes its record, so a tick that was absent may appear now
+      if (target === '__new__' && docNotes) { if (entry.notesAt) docNotes.settle(entry.notesAt); else docNotes.recheck(); }
       // a fresh thread's status chip has to land on the id the SERVER minted
       // (content.js normalises /thread's {ok, thread} into thread_id; accept
       // the raw {thread:{id}} shape too so neither side can drift silently)
@@ -13667,6 +13727,8 @@ ${bubbleShellHtml()}`;
       }
       blygFromPage(page);
       blygAskIfOpen();
+      // the document is on the companion now: ask what its notes are (once; a send asks again where it matters)
+      if (docNotes && page && docNotes.state === 'idle') docNotes.load();
       render();
       landPending();
       return D;

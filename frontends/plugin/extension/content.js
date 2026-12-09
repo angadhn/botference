@@ -3077,9 +3077,13 @@
       // rather than resolving against whatever website this is
       filesBase: FILES_BASE,
 
+      // the running notes on this document: handed over for a paper or a book only, never an ordinary web page (drawer.js docNotesHtml, docnotes.js)
+      docNotes: (PAGE_KIND === 'pdf' || PAGE_KIND === 'book')
+        ? { kind: PAGE_KIND, call: body => api('POST', '/doc-notes', { url: URL_NOW, ...body }) } : null,
+
       onSelect: kind => commitSelection(kind),
 
-      onSave: async ({ quote, prefix, suffix, text, route, mark }) => {
+      onSave: async ({ quote, prefix, suffix, text, route, mark, notes }) => {
         // The act that earns the record. Order matters on the first one:
         // record, then snapshot, then the message — so a mention's turn is
         // planned against a page whose full text is already on disk.
@@ -3099,7 +3103,9 @@
         // `mark` rides only when it is not the default, so an article's payload
         // is byte-for-byte the one it always was
         const body = { url: URL_NOW, quote, prefix, suffix, msg: { text },
-          ...(mark === 'strike' ? { mark } : {}), ...(route ? { route } : {}) };
+          ...(mark === 'strike' ? { mark } : {}), ...(route ? { route } : {}),
+          // ticked "Add to my notes on this paper/book" (a saved book or paper only; the companion checks again)
+          ...(notes === true && (PAGE_KIND === 'pdf' || PAGE_KIND === 'book') ? { notes: true } : {}) };
         // page order is the extension's knowledge, not the server's: tell it
         // where in the stack this thread belongs (companion honours `index`)
         if (pendingSel) body.index = pageOrderIndex(pendingSel.start);

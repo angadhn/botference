@@ -140,6 +140,34 @@ await test('an agent\'s @ comment is never in the notes (the Hub\'s rule), and a
   assert.equal((await hubNotes(bookKey)).json.notes.entries, before, 'a comment addressed to an agent is not added');
 });
 
+await test('one entry per thread however it comes: the extension route (notes: true) and the phone route add to the one note once each, and the same thread id sent again by the phone\'s append adds nothing', async () => {
+  const pdfNote = () => noteFiles().map(n => fs.readFileSync(path.join(top, '_notes', n), 'utf8')).find(x => x.includes(`library_key: "${pdfKey}"`));
+  await POST(S, '/doc-notes', { url: PDF_URL, add: 'on' });
+  const ext = await POST(S, '/thread', { url: PDF_URL, quote: 'Results. The invented things grew.', prefix: '', suffix: '', msg: { text: 'Sent from the extension, ticked.' }, page: 2, notes: true });
+  assert.equal(ext.status, 200, JSON.stringify(ext.json));
+  const tid = ext.json.thread.id;
+  const s1 = await settle(pdfKey, 2);
+  assert.equal(s1.entries, 2, 'the earlier entry and this one');
+  // the phone route: its own thread (a new id) for another passage, with notes on
+  const ph = await send('reply', { rid: 'rid-dn-000000001', library: pdfKey, section: 1, start: 0, quote: 'Abstract. We study invented things.', comment: 'Sent from the phone.', intent: 'draft', notes: true });
+  assert.equal(ph.status, 200, ph.body);
+  const s2 = await settle(pdfKey, 3);
+  assert.equal(s2.entries, 3, 'one more entry, not two');
+  const text = pdfNote();
+  for (const w of ['Sent from the extension, ticked.', 'Sent from the phone.']) assert.equal(text.split(w).length - 1, 1, `${w} is in the note once`);
+  // the same phone request again is the same comment (rid): still three
+  await send('reply', { rid: 'rid-dn-000000001', library: pdfKey, section: 1, start: 0, quote: 'Abstract. We study invented things.', comment: 'Sent from the phone.', intent: 'draft', notes: true });
+  // …and the append the phone route makes, run again for the extension's thread id (a second process on the same data and site): adds nothing
+  const out = execFileSync(process.execPath, ['--input-type=module', '-e', `
+    const store = await import(${JSON.stringify(path.join(TEST, '..', 'store.mjs'))});
+    const { createLibraryNotes } = await import(${JSON.stringify(path.join(TEST, '..', 'library-notes.mjs'))});
+    const r = await createLibraryNotes({ store }).append(${JSON.stringify(pdfKey)}, ${JSON.stringify(tid)});
+    console.log(JSON.stringify({ ok: r.ok, added: r.added }));`], { env: { ...process.env, BOTFERENCE_PROJECT_ROOT: root }, encoding: 'utf8' });
+  assert.deepEqual(JSON.parse(out.trim().split('\n').pop()), { ok: true, added: 0 });
+  assert.equal((await hubNotes(pdfKey)).json.notes.entries, 3);
+  assert.equal(pdfNote().split('Sent from the extension, ticked.').length - 1, 1);
+});
+
 await test('the title is renamed over the same route; the note keeps its file', async () => {
   const r = await POST(S, '/doc-notes', { url: PDF_URL, title: 'My paper notes' });
   assert.equal(r.json.notes.title, 'My paper notes');

@@ -262,7 +262,7 @@
     wireReading();
     modes.move('ready');
     $('doc-meta').textContent = (m.authorLine ? m.authorLine + ' · ' : '') + chapters.length + ' chapters';
-    try { await loadScripts(['../vendor/katex/katex.min.js', '../anchor.js', '../config.js', '../drawer.js', '../content.js'].map(asset)); }
+    try { await loadScripts(['../vendor/katex/katex.min.js', '../anchor.js', '../config.js', '../docnotes.js', '../drawer.js', '../content.js'].map(asset)); }
     catch (e) { console.warn('[botference] the annotator did not load:', (e && e.message) || e); }
     watchTitle();
     await restore();
