@@ -133,7 +133,7 @@ await test('an agent\'s @ comment is never in the notes (the Hub\'s rule), and a
   await settle(bookKey, 1);
   const files = noteFiles(); assert.equal(files.length, 2, 'one note per document');
   const text = files.map(n => fs.readFileSync(path.join(top, '_notes', n), 'utf8')).find(x => x.includes('An Invented Book'));
-  assert.match(text, /> — A\. Writer, \*An Invented Book\*, ch\. 1, The Lamp\n\nA thought on the moth\./);
+  assert.match(text, /> — A\. Writer, \*An Invented Book\*, The Lamp\n\nA thought on the moth\./);
   const before = (await hubNotes(bookKey)).json.notes.entries;
   await POST(S, '/thread', { url: BOOK_URL, quote: 'The lamp was lit at dusk.', prefix: '', suffix: '', msg: { text: '@claude what is the lamp?' }, notes: true, route: 'claude' });
   await new Promise(r => setTimeout(r, 800));

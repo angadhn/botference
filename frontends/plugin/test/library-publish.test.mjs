@@ -129,9 +129,9 @@ test('FIRST PUBLISH: the whole note goes out as a new post; the draft is untouch
   assert.match(text, /^blyg: true$/m);
   assert.match(text, new RegExp(`^released: "${DAY}"$`, 'm'));
   assert.doesNotMatch(text, /library_key|blyg_stub_of|In response|bfp-book|blyg_sources|hub|library/i);
-  assert.match(text, /> The lamp was lit at dusk\.\n>\n> — A\. Writer, \*The Invented Lamp\*, ch\. 3, The Lamp\n\nFirst fragment\./);
+  assert.match(text, /> The lamp was lit at dusk\.\n>\n> — A\. Writer, \*The Invented Lamp\*, The Lamp\n\nFirst fragment\./);
   assert.match(text, /Second fragment\./);
-  assert.match(text, /ch\. 4, The Wall/);
+  assert.match(text, /\*, The Wall/);
   assert.deepEqual(r.calls().map(c => c.step), ['prepare', 'plan', 'apply', 'publish']);
   assert.equal(git(r.top, 'status', '--porcelain', '--untracked-files=no'), '', 'nothing of the owner\'s left modified');
   b.q.stop();
