@@ -5,7 +5,7 @@
 //
 //   node test/hub-link-library-publish.test.mjs
 //
-// Invented records only; no network; no real site (the real scripts/blyg-publish is exercised in test/library-publish-site.test.mjs).
+// Invented records only; no network; no real site (the real scripts/blyg-publish was run only by hand, plan only, on a scratch clone).
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';

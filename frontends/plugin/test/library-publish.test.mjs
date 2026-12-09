@@ -1,7 +1,7 @@
 // library-publish.test.mjs — publishing the running note of a saved book or paper from the Library: the note's own module (library-notes.mjs release,
 // plan, settle), and the real publish queue and runner (blyg-queue.mjs pressLibrary, blyg-run.mjs startLibrary) driving the fake command set in a
-// throwaway git checkout on a branch named wip. Invented documents only; no network; the real scripts/blyg-publish is not used here (see the scratch-
-// site run in test/library-publish-site.test.mjs).
+// throwaway git checkout on a branch named wip. Invented documents only; no network; the real scripts/blyg-publish is not used here (it was run, plan only, against a scratch
+// clone of the site by hand: see the hand-off report).
 //
 //   node test/library-publish.test.mjs
 import test from 'node:test';
