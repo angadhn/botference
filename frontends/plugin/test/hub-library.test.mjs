@@ -208,9 +208,9 @@ test('the reading place: kept in its own file, per document, validated; pruned w
   const r = l.setPlace(bookKey, { section: 2, offset: 40 });
   assert.equal(r.ok, true);
   const pl = l.doc(bookKey).place;
-  assert.deepEqual([pl.section, pl.offset, pl.label], [2, 40, 'ch. 2, The Moth & the Wall']);
+  assert.deepEqual([pl.section, pl.offset, pl.label], [2, 40, 'The Moth & the Wall']);
   assert.match(pl.at, /^\d{4}-\d\d-\d\dT/);
-  assert.equal(l.list().books.find(b => b.key === bookKey).place, 'ch. 2, The Moth & the Wall', 'the list row says where the reader is');
+  assert.equal(l.list().books.find(b => b.key === bookKey).place, 'The Moth & the Wall', 'the list row says where the reader is');
   assert.equal(l.doc(pdfKey).place, null);
   assert.equal(l.setPlace(bookKey, { section: -1, offset: 0 }).code, 'bad-place');
   assert.equal(l.setPlace(bookKey, { section: 1, offset: 1e12 }).code, 'bad-place');
@@ -224,6 +224,22 @@ test('the reading place: kept in its own file, per document, validated; pruned w
   assert.equal(store.readIndex()[bookKey].updated_at, before);
 });
 
+test('a chapter is named by its own title, never by its place in the EPUB; a place written before that is not shown until it is written again', () => {
+  const l = lib();
+  l.setPlace(bookKey, { section: 2, offset: 0 });
+  const file = path.join(store.DIR, 'library-places.json');
+  const all = JSON.parse(fs.readFileSync(file, 'utf8'));
+  assert.equal(all[bookKey].label, 'The Moth & the Wall', 'the title has no number of its own: the title alone, not "ch. 2"');
+  assert.equal(all[bookKey].lv, 2);
+  all[bookKey] = { ...all[bookKey], label: 'ch. 2, The Moth & the Wall', lv: undefined };
+  fs.writeFileSync(file, JSON.stringify(all));
+  assert.equal(l.getPlace(bookKey).label, '', 'an older label may carry the file position as a chapter');
+  assert.equal(l.list().books.find(b => b.key === bookKey).place, undefined);
+  assert.equal(l.doc(bookKey).place.label, '');
+  l.setPlace(bookKey, { section: 2, offset: 1 });
+  assert.equal(l.getPlace(bookKey).label, 'The Moth & the Wall');
+});
+
 test('one shared place: the Hub writes an offset, the extension a fraction; each gets the other worked out; the newest write wins; bad writes are refused', () => {
   let t = 1000;
   const l = L.createLibrary({ store, blocksOf: () => ({ blocks: [], cut: false }), now: () => new Date(2026, 11, 8, 12, 0, t++) });
@@ -233,7 +249,7 @@ test('one shared place: the Hub writes an offset, the extension a fraction; each
   const b = l.setPlace(bookKey, { section: 2, offset: 23 });
   assert.equal(b.place.offset, 23); assert.ok(b.place.frac > 0.2 && b.place.frac < 0.4);
   assert.ok(b.place.at > a.place.at, 'the later write is the stored one');
-  assert.deepEqual(l.getPlace(bookKey), { section: 2, offset: 23, frac: b.place.frac, label: 'ch. 2, The Moth & the Wall', at: b.place.at });
+  assert.deepEqual(l.getPlace(bookKey), { section: 2, offset: 23, frac: b.place.frac, label: 'The Moth & the Wall', at: b.place.at });
   assert.equal(l.setPlace(bookKey, { section: 2 }).code, 'bad-place');
   assert.equal(l.setPlace(bookKey, { section: 2, offset: 1, frac: 0.1 }).code, 'bad-place');
   assert.equal(l.setPlace(bookKey, { section: 2, frac: 1.5 }).code, 'bad-place');

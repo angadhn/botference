@@ -41,6 +41,7 @@ import path from 'node:path';
 import { createRequire } from 'node:module';
 import crypto from 'node:crypto';
 import { writeJson, readJson } from './fsjson.mjs';
+import { chapterLabel, sectionName, shownPlaceLabel, PLACE_LABEL_VERSION } from './chapter-label.mjs';
 
 const Anchor = createRequire(import.meta.url)('./extension/anchor.js');
 
@@ -119,7 +120,7 @@ export function parseSections(html) {
     const page = /^Page (\d{1,6})$/.exec(head);
     const sec = /^Section (\d{1,6}): ([\s\S]*)$/.exec(head);
     const n = page ? Number(page[1]) : m[1] ? Number(m[1]) : sec ? Number(sec[1]) : out.length + 1;
-    const title = line(sec ? sec[2] : head, LIBRARY_LIMITS.sectionTitleChars) || `Section ${n}`;
+    const title = line(sec ? sec[2] : head, LIBRARY_LIMITS.sectionTitleChars) || sectionName('', n);
     const lines = body.map(l => {
       const f = FIG_LINE_RE.exec(l);
       return f ? { fig: f[1], alt: line(f[2] || '', 200) } : l;
@@ -288,7 +289,7 @@ export function createLibrary({ store, blocksOf = () => ({ blocks: [], cut: fals
       const page = store.readPageByKey(key);
       const open = page ? (page.threads || []).filter(isOpen).length : 0;
       return { key, title: line(v.title, LIBRARY_LIMITS.titleChars) || '(untitled)', ...(v.author ? { author: line(v.author, LIBRARY_LIMITS.authorChars) } : {}), kind: v.kind,
-        shelf: shelfOf(key, shelves), ...(store.holdingOf(key) === 'trimmed' ? { holding: 'trimmed' } : (freeable[key] > 0 ? { freeable: freeable[key] } : {})), ...(places[key] && places[key].label ? { place: line(places[key].label, 90) } : {}), open_threads: open, has_text: store.hasSnapshot(key) && textSections(docOf(key)).length > 0, updated_at: String(v.updated_at || '') };
+        shelf: shelfOf(key, shelves), ...(store.holdingOf(key) === 'trimmed' ? { holding: 'trimmed' } : (freeable[key] > 0 ? { freeable: freeable[key] } : {})), ...(shownPlaceLabel(places[key]) ? { place: line(shownPlaceLabel(places[key]), 90) } : {}), open_threads: open, has_text: store.hasSnapshot(key) && textSections(docOf(key)).length > 0, updated_at: String(v.updated_at || '') };
     });
     return { total, next: from + n < total ? from + n : null, books: [...shown, ...essayRows] };
   }
@@ -337,7 +338,7 @@ export function createLibrary({ store, blocksOf = () => ({ blocks: [], cut: fals
   // a TRIMMED document has no text to place its comments in: they are listed by where the record says they were made (a paper's page, a book's chapter),
   // each with its quoted passage, in reading order. Nothing is read from the saved text, because there is none.
   function keptThreads(page, kind) {
-    const label = t => (kind === 'pdf' ? (Number(t.page) > 0 ? `p. ${Number(t.page)}` : '') : (Number(t.chapter_no) > 0 ? `ch. ${Number(t.chapter_no)}${t.section ? `, ${line(t.section, 50)}` : ''}` : line(t.section, 60)));
+    const label = t => (kind === 'pdf' ? (Number(t.page) > 0 ? `p. ${Number(t.page)}` : '') : chapterLabel(line(t.section, 60)));
     const at = t => (kind === 'pdf' ? Number(t.page) || 0 : Number(t.chapter_no) || 0);
     return (page.threads || []).filter(t => t && (t.msgs || []).length).sort((a, b) => at(a) - at(b))
       .slice(0, LIBRARY_LIMITS.threadsMax).map(t => ({ ...threadView(t, { unanchored: true }), label: label(t) }));
@@ -369,7 +370,7 @@ export function createLibrary({ store, blocksOf = () => ({ blocks: [], cut: fals
       has_text: secs.length > 0, notice: d.notice,
       sections: secs.slice(0, LIBRARY_LIMITS.sectionsMax).map(s => ({ n: s.n, title: s.title, ...(counts[s.n] ? { open: counts[s.n] } : {}) })),
       sections_cut: secs.length > LIBRARY_LIMITS.sectionsMax, unplaced, pictures: pics.length,
-      place: places[key] && Number.isInteger(places[key].section) ? { section: places[key].section, offset: places[key].offset | 0, label: line(places[key].label, 90), at: String(places[key].at || '') } : null,
+      place: places[key] && Number.isInteger(places[key].section) ? { section: places[key].section, offset: places[key].offset | 0, label: line(shownPlaceLabel(places[key]), 90), at: String(places[key].at || '') } : null,
       bookmarks: bookmarksOf(key),
       shelf, title_known: Boolean(page.title) };
   }
@@ -435,13 +436,13 @@ export function createLibrary({ store, blocksOf = () => ({ blocks: [], cut: fals
   }
 
   // ---- the reading place ----
-  const placeLabel = (kind, sec) => (kind === 'pdf' ? `p. ${sec.n}` : `ch. ${sec.ch || sec.n}${sec.chTitle || sec.title ? `, ${line(sec.chTitle || sec.title, 50)}` : ''}`);
+  const placeLabel = (kind, sec) => (kind === 'pdf' ? `p. ${sec.n}` : (chapterLabel(line(sec.chTitle || sec.title, 60)) || sectionName('', sec.ch || sec.n)));
   /** → { section, offset, frac, label, at } | null: where the owner left off (the shared place). */
   function getPlace(key) {
     const page = pageOf(key);
     if (!kindOk(page)) return { code: 'unknown' };
     const p = (readJson(placesFile, {}) || {})[key];
-    return p && Number.isInteger(p.section) ? { section: p.section, offset: p.offset | 0, frac: Number(p.frac) || 0, label: line(p.label, 90), at: String(p.at || '') } : null;
+    return p && Number.isInteger(p.section) ? { section: p.section, offset: p.offset | 0, frac: Number(p.frac) || 0, label: line(shownPlaceLabel(p), 90), at: String(p.at || '') } : null;
   }
   /** `offset` (the Hub: characters into the section's text) or `frac` (the extension: 0..1 down the chapter): the other is worked out here. */
   function setPlace(key, { section: n, offset, frac }) {
@@ -459,7 +460,7 @@ export function createLibrary({ store, blocksOf = () => ({ blocks: [], cut: fals
     const all = readJson(placesFile, {}) || {};
     const idx = store.readIndex();
     for (const k of Object.keys(all)) if (!idx[k]) delete all[k];
-    all[key] = { section: n, offset: off, frac: Math.round(fr * 10000) / 10000, label: sec ? placeLabel(store.kindOf(page), sec) : '', at: now().toISOString() };
+    all[key] = { section: n, offset: off, frac: Math.round(fr * 10000) / 10000, label: sec ? placeLabel(store.kindOf(page), sec) : '', lv: PLACE_LABEL_VERSION, at: now().toISOString() };
     writeJson(placesFile, all, { mode: 0o600 });
     return { ok: true, place: { section: n, offset: off, frac: all[key].frac, label: all[key].label, at: all[key].at } };
   }
