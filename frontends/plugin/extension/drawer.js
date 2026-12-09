@@ -3797,24 +3797,82 @@ ${bubbleShellHtml()}`;
       f.view = to;
     }
     const figs = new Map();   // the plot's path → { view, html, url, error, timer, win }
+    // A PICTURE IN A PASSAGE: a line that is only ![alt](/assets/imgs/<essay>/<file>.svg|png|jpg|webp). The companion serves it (GET /figure, owner only, the
+    // limits of tk-figures); the extension's background fetches it and hands it on as a data: address; it is shown only as an <img> (an svg that way cannot run
+    // anything, and is never put into the page). An address outside /assets/imgs/, or one the companion refuses, shows the alt text and "(picture not available)".
+    const PIC_LINE = /^[ \t]*!\[([^\]\n]{0,500})\]\(([^)\s]{1,2000})(?:[ \t]+"[^"\n]{0,500}")?\)[ \t]*$/gim;
+    const PIC_SRC = /^\/(assets\/imgs\/[A-Za-z0-9][A-Za-z0-9._-]{0,63}\/[A-Za-z0-9][A-Za-z0-9._-]{0,79}\.(?:svg|png|jpg|webp))$/i;
+    // ONE picture's view, one named list, one field, one function that moves it (picMove) and refuses an illegal move:
+    //   loading  the picture is being fetched from the companion;  shown  it came;  failed  it is not shown (its words: pic.error)
+    const PIC_VIEWS = ['loading', 'shown', 'failed'];
+    const PIC_MOVES = { loading: ['shown', 'failed'], shown: [], failed: [] };
+    function picMove(p, to) {
+      if (PIC_VIEWS.indexOf(to) === -1 || PIC_MOVES[p.view].indexOf(to) === -1) throw new Error('picture: cannot go from ' + p.view + ' to ' + to);
+      p.view = to;
+    }
+    const pics = new Map();   // the picture's path → { view, src, error }
     function figureParts(text) {
+      // the plot lines and the picture lines, in the order they stand
+      const cuts = [];
+      text.replace(FIG_LINE, (m, file, off) => { cuts.push({ at: off, len: m.length, m, file }); return m; });
+      text.replace(PIC_LINE, (m, alt, addr, off) => { cuts.push({ at: off, len: m.length, pic: addr, alt }); return m; });
+      cuts.sort((a, b) => a.at - b.at);
       const parts = [];
-      let at = 0;
-      text.replace(FIG_LINE, (m, file, off) => {
-        const tag = m.match(/<iframe\s[^>]*>/i);
-        const attr = n => { const x = tag && tag[0].match(new RegExp('\\b' + n + '="([^"]*)"', 'i')); return x ? x[1] : ''; };
-        const h = parseInt(attr('height'), 10);
-        parts.push({ md: text.slice(at, off) }, { fig: file, title: attr('title'), height: h >= 200 && h <= 1600 ? h : 500 });
-        at = off + m.length;
-        return m;
-      });
-      parts.push({ md: text.slice(at) });
-      return parts.filter(x => x.fig || x.md.trim());
+      let from = 0;
+      for (const c of cuts) {
+        if (c.at < from) continue;
+        parts.push({ md: text.slice(from, c.at) });
+        if (c.pic !== undefined) parts.push({ pic: c.pic, alt: c.alt });
+        else {
+          const tag = c.m.match(/<iframe\s[^>]*>/i);
+          const attr = n => { const x = tag && tag[0].match(new RegExp('\\b' + n + '="([^"]*)"', 'i')); return x ? x[1] : ''; };
+          const h = parseInt(attr('height'), 10);
+          parts.push({ fig: c.file, title: attr('title'), height: h >= 200 && h <= 1600 ? h : 500 });
+        }
+        from = c.at + c.len;
+      }
+      parts.push({ md: text.slice(from) });
+      return parts.filter(x => x.fig || x.pic !== undefined || x.md.trim());
     }
     function figureHtml(part) {
+      if (part.pic !== undefined) return `<div class="gappic" data-pic="${esc(part.pic)}" data-pic-alt="${esc(part.alt)}"></div>`;
       return `<div class="gapfig" data-fig="${esc(part.fig)}" data-fig-title="${esc(part.title)}" data-fig-height="${part.height}"></div>`;
     }
+    function fillPictures(scope) {
+      scope.querySelectorAll('.gappic[data-pic]').forEach(el => {
+        const addr = el.getAttribute('data-pic');
+        const alt = el.getAttribute('data-pic-alt') || '';
+        const m = PIC_SRC.exec(addr);
+        const path = m ? m[1] : '';
+        let p = path ? pics.get(path) : null;
+        if (!p) {
+          p = { view: 'loading', src: '', error: '' };
+          if (!path) { p.error = 'not a picture of this site'; picMove(p, 'failed'); }
+          else {
+            pics.set(path, p);
+            Promise.resolve(opts.fetchFigure ? opts.fetchFigure(path) : null).then(r => {
+              if (p.view !== 'loading') return;
+              if (r && r.ok && r.data && typeof r.data.image === 'string' && /^data:image\/(?:svg\+xml|png|jpeg|webp);base64,/.test(r.data.image)) { p.src = r.data.image; picMove(p, 'shown'); }
+              else { p.error = (r && r.error) || 'could not be loaded'; picMove(p, 'failed'); }
+              fillPictures(D.shadow);
+            }).catch(() => { if (p.view === 'loading') { p.error = 'could not be loaded'; picMove(p, 'failed'); fillPictures(D.shadow); } });
+          }
+        }
+        el.textContent = '';
+        const say = (cls, text) => { const d = document.createElement('div'); d.className = 'gaptext ' + cls; d.textContent = text; el.appendChild(d); };
+        if (p.view === 'loading') { say('wait', 'loading the picture…'); return; }
+        if (p.view === 'failed') { say('reason', (alt ? alt + ' ' : '') + '(picture not available)'); return; }
+        const img = document.createElement('img');
+        img.className = 'gappic-img';
+        img.alt = alt;
+        img.src = p.src;
+        img.addEventListener('error', () => { el.textContent = ''; say('reason', (alt ? alt + ' ' : '') + '(picture not available)'); });
+        el.appendChild(img);
+        if (alt) { const c = document.createElement('div'); c.className = 'gappic-cap'; c.textContent = alt; el.appendChild(c); }
+      });
+    }
     function fillFigures(scope) {
+      fillPictures(scope);
       scope.querySelectorAll('.gapfig[data-fig]').forEach(el => {
         const path = el.getAttribute('data-fig');
         let f = figs.get(path);
@@ -3893,7 +3951,7 @@ ${bubbleShellHtml()}`;
           + `<button class="rebtn" data-act="gap-cancel" type="button">cancel</button></div>`
         : g.mode === 'pending' ? '<div class="gaptext wait">the agent is writing this passage…</div>'
         : g.mode === 'failed' ? `<div class="gaptext reason">${esc(String(g.reason || 'not written'))}</div>`
-        : figureParts(String(g.text || '')).map(x => x.fig ? figureHtml(x)
+        : figureParts(String(g.text || '')).map(x => (x.fig || x.pic !== undefined) ? figureHtml(x)
           : `<div class="ctext md gaptext" data-md="${esc(mdSlot(x.md))}"></div>`).join('');
       const acts = editing ? '' : (GAP_ACTS[g.mode] || []).map(a =>
         `<button class="rebtn gapbtn" data-act="gap" data-op="${a}" data-gap-key="${esc(key)}" data-target="${esc(target)}" data-ts="${esc(r.ts)}" data-gap="${esc(g.id)}" type="button" title="${esc(GAP_ACT_TIPS[a])}">${GAP_ACT_WORDS[a]}</button>`).join('');

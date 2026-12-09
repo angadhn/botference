@@ -433,6 +433,18 @@ async function api(method, path, body, want) {
   // a plot an agent made (the drawer's live figure): the companion answers it as a page; handed on as text, at most FIGURE_MAX bytes
   if (want === 'figure') {
     const ct = String((res.headers && res.headers.get('content-type')) || '');
+    // a picture: handed on as a data: address of its own type (an <img> of it can run nothing)
+    const pic = /^image\/(svg\+xml|png|jpeg|webp)\s*$/i.exec(ct);
+    if (res.ok && pic && res.type !== 'opaqueredirect') {
+      const buf = await Promise.race([res.arrayBuffer().catch(() => null), expiry]);
+      clearTimeout(limit);
+      if (timedOut || !buf) return late();
+      if (buf.byteLength > PICTURE_MAX) return { ok: false, status: res.status, error: 'the picture is too large' };
+      const bytes = new Uint8Array(buf);
+      let bin = '';
+      for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+      return { ok: true, status: res.status, data: { image: 'data:image/' + pic[1].toLowerCase() + ';base64,' + btoa(bin) } };
+    }
     if (!res.ok || !/^text\/html\b/i.test(ct) || res.type === 'opaqueredirect') {
       const said = await Promise.race([res.json().catch(() => null), expiry]);
       clearTimeout(limit);
@@ -1143,6 +1155,9 @@ function isBlygPath(raw) {
 const PUB_IMAGE_MAX = 4 * 1024 * 1024;
 const FIGURE_MAX = 7 * 1024 * 1024;   // a page that carries plotly (the companion's own limit is 6 MB)
 const FIGURE_PATH_RE = /^assets\/plots\/[A-Za-z0-9][A-Za-z0-9._-]{0,63}\/[A-Za-z0-9][A-Za-z0-9._-]{0,79}\.html$/;
+// a picture an agent made (the companion refuses over 2 MiB; a data: address is handed on at most that)
+const PICTURE_PATH_RE = /^assets\/imgs\/[A-Za-z0-9][A-Za-z0-9._-]{0,63}\/[A-Za-z0-9][A-Za-z0-9._-]{0,79}\.(?:svg|png|jpg|webp)$/i;
+const PICTURE_MAX = 2 * 1024 * 1024 + 1024;
 async function blygPublish(msg, tabId) {
   await configReady;
   const op = String((msg && msg.op) || '');
@@ -1325,7 +1340,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       // (owner only); `url` is where the same page opens in a tab (the fallback when a page's own policy will not frame ours)
       case 'figure': {
         const rel = String(msg.path || '');
-        if (!FIGURE_PATH_RE.test(rel)) return { ok: false, error: 'not a plot of this site' };
+        if (!FIGURE_PATH_RE.test(rel) && !PICTURE_PATH_RE.test(rel)) return { ok: false, error: 'not a plot or a picture of this site' };
         await configReady;
         const route = '/figure?path=' + encodeURIComponent(rel);
         const r = await api('GET', route, undefined, 'figure');

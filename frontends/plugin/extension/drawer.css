@@ -2799,6 +2799,9 @@ button.mic.unavailable { opacity: .45 }
 .highlight-order-number { position:fixed; min-width:18px; padding:1px 3px; border-radius:8px; background:#176b71; color:white; font:bold 11px/16px system-ui,sans-serif; text-align:center; box-shadow:0 1px 3px #0005; }
 
 /* a plot an agent made, drawn live in the passage's box (drawer.js fillFigures): a sandboxed frame, as wide as the box */
+.gappic { margin: 6px 0 }
+.gappic .gappic-img { display: block; max-width: 100%; height: auto; background: #fff; border-radius: 4px }
+.gappic .gappic-cap { margin-top: 2px; font-size: 11px; color: var(--muted, #777) }
 .gapfig { margin: 6px 0 }
 .gapfig .figframe { width: 100%; max-width: 100%; border: 1px solid var(--line, #ddd); border-radius: 4px; background: #fff; display: block }
 
