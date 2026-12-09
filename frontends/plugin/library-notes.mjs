@@ -648,7 +648,7 @@ export function createLibraryNotes({ store, home = () => { const v = validateHom
       }
       const slug = path.basename(r.release.file, '.md');
       const created = (parts.front.find(l => /^created:/.test(l)) || '').replace(/^created:\s*/, '') || day;
-      const front = renderFront(S.template || DEFAULT_TEMPLATE, { title: r.title, created, released: day, slug, id: r.release.id, keyLines: keyLinesOf(r.entries) });
+      const front = renderFront(S.template || DEFAULT_TEMPLATE, { title: r.title, created, released: day, slug, id: r.release.id, keyLines: keyLinesOf(r.entries, promptsOf(r, cur)) });
       setLine(front, /^title:/, titleLine(r.title));
       const text = `---\n${front.join('\n')}\n---\n${parts.body}\n`;
       return { ok: true, kind: 'new', rel: r.release.file, text, title: r.title, id: r.release.id, permalink: `/b/${r.release.id}`, version: 1, generated, changelog: '' };
