@@ -1306,6 +1306,50 @@ export function createPublisher(deps) {
         prompts: '', forms_moved: false, outside_replaced: false, drawer_text: false, extent: 'whole', points: {}, further: 0 } });
   }
 
+  // ---- the running note of a saved book or paper, published from the Hub's Library (library-notes.mjs) ---------------------------------
+  // The text is the note's own (libraryNotes.plan: made when this turn comes, never by the Hub), so the run is the ordinary one: `new` writes
+  // the note as a NEW file (a fresh id; the draft it was made from is untouched, so a run that fails or is cancelled loses nothing and
+  // undraft() takes away only the new file), `edit` publishes the published file as the checkout has it (its appended comments are already
+  // committed there; undraft() puts back exactly the text it was given: nothing). No page, no thread: the run's `source` is 'library'.
+  const startLibrary = args => start(args, startLibraryChecked);
+  async function startLibraryChecked({ id, key, shown, presence = 'away' }) {
+    if (!PRESENCES.includes(presence)) return fail(400, 'no such presence');
+    const home = settingsNow();
+    if (!home.ok) { log.write(id, { ev: 'note', text: `settings: ${home.errors.join(' | ')}` }); return siteFail(409, 'Publish as blyg is not set up correctly on the companion: its “Where my blyg lives” setting does not pass its check. Open that setting on the companion to see why.'); }
+    const S = home.settings;
+    const notes = typeof deps.libraryNotes === 'function' ? deps.libraryNotes() : deps.libraryNotes;
+    if (!notes) return fail(409, 'Your library notes are not available on the companion.');
+    const p = await notes.plan(key);
+    // (a refusal of the plan, nothing written: handed back to the queue as `refused`, which gives the comment back as saved, said why)
+    if (!p.ok) { log.write(id, { ev: 'note', text: `library note not published: ${p.code}` }); return { ...fail(409, p.say), refused: p.code }; }
+    if (!EDIT_STEPS.every(k => S.commands[k]) && p.kind === 'edit') return fail(409, 'Publishing a new version is not set up on the companion yet (its edit commands are missing).');
+    { const pf = await preflight(S, id); if (pf) return pf; }
+    if (shown !== S.confirm) return fail(409, settingChangedSay(shown, S.confirm));
+    if (S.escape === 'liquid' && showsLiquid(p.text)) return fail(409, LIQUID_SAY);
+    const rel = p.rel;
+    if (typeof rel !== 'string' || !rel || path.isAbsolute(rel) || rel.split(/[\\/]/).includes('..') || rel.startsWith('-')) return fail(409, 'The note’s name is not one your site’s commands can be given.');
+    const target = path.join(S.top, rel);
+    if (p.kind === 'new') {
+      let realParent;
+      try { realParent = fs.realpathSync(path.dirname(target)); } catch { return fail(409, 'Your notes folder cannot be found.'); }
+      if (realParent !== S.folder || path.dirname(target) !== S.folder) return fail(409, 'The note would land outside your notes folder.');
+      try {
+        const fd = fs.openSync(target, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | (fs.constants.O_NOFOLLOW || 0), 0o644);
+        try { fs.writeSync(fd, p.text); } finally { fs.closeSync(fd); }
+      } catch (e) { return fail(409, e && e.code === 'EEXIST' ? 'A note of that name is already there; try again.' : 'Could not write the note.'); }
+    } else {
+      try {
+        const st = fs.lstatSync(target);
+        if (!st.isFile() || st.isSymbolicLink() || fs.realpathSync(path.dirname(target)) !== S.folder || fs.readFileSync(target, 'utf8') !== p.text) return fail(409, STALE_SAY);
+      } catch { return fail(409, 'The note of this post is no longer in your notes folder.'); }
+    }
+    const slug = path.basename(rel, '.md');
+    return drafted({ id, page: { url: `library-note:${key}` }, picked: [], scope: 'one', rendered: { text: p.text, title: p.title, permalink: p.permalink, snapshot: null, generated: p.generated || [], sources: [], notify: '' },
+      slug, rel, S, date: dayOf(clock(), S.timezone), kind: p.kind, presence, version: p.version,
+      extra: { source: 'library', library_key: key, changelog: p.changelog, changelog_from: 'program-fixed', prev_text: p.kind === 'edit' ? p.text : '', prev_sha: sha(p.text), chained_to: null, left_out: 0,
+        prompts: '', forms_moved: false, outside_replaced: false, drawer_text: false, extent: 'whole', points: {}, further: 0 } });
+  }
+
   function drafted({ id, page, picked, scope, rendered, slug, rel, S, date, kind, version, extra, presence = 'here' }) {
     const agentText = (rendered.generated || []).length > 0;
     const look = reviewFor(S.confirm, { agentText, notesRead: notesReadIn(rendered.generated), leftOut: !!(extra && extra.left_out), further: Number(extra && extra.further) > 0, linkStub: !!(extra && extra.link_stub),
@@ -1366,6 +1410,12 @@ export function createPublisher(deps) {
         const rec = run.permalink ? postOf(run.permalink) : null;
         if (rec) recordPost(run.permalink, { ...rec, version: run.version || rec.version || 1, hub_edit: { at: published.at, note_sha: run.note_sha, version: run.version || 1 } });
       } catch { published.record_error = 'The post is live, but the companion could not note that it was edited from the Hub.'; }
+      return book.move('published', { published, steps: book.run.steps });
+    }
+    // A LIBRARY NOTE has no page and no post record of the thread kind: the notes module is told it is live (its phase, file and address move on)
+    if (run.source === 'library') {
+      try { const n = typeof deps.libraryNotes === 'function' ? deps.libraryNotes() : deps.libraryNotes; if (n) n.published(run.library_key, { address, version: run.version || 1 }); }
+      catch { published.record_error = 'The post is live, but the companion could not note that on your library notes.'; }
       return book.move('published', { published, steps: book.run.steps });
     }
     try {
@@ -1567,7 +1617,7 @@ export function createPublisher(deps) {
   /** Stop whatever is running (the companion is shutting down). */
   function stopAll() { if (RUNNING_MODES.includes(book.mode) && stopHandle) { try { stopHandle(); } catch { /* gone */ } } }
 
-  return { book, log, start, startNote, earlierOf, earlierPublicOf, earlierPublicOrPending, publishedMsgsOf, confirm, retry, carryOn, cancel, abandon, forget, current, previewOf, stopAll, STEPS };
+  return { book, log, start, startNote, startLibrary, earlierOf, earlierPublicOf, earlierPublicOrPending, publishedMsgsOf, confirm, retry, carryOn, cancel, abandon, forget, current, previewOf, stopAll, STEPS };
 }
 // A QUEUED PRESS WHOSE LOOK IS FORCED (LOOK_FORCED) is answered with the reason and nothing written (blyg-queue sets it aside).
 const parked = reason => ({ ok: false, status: 409, park: reason, about: 'entry', error: 'This post needs your look before it is published.' });

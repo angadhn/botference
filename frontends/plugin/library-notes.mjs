@@ -5,7 +5,18 @@
 // quote, the citation under it, then the owner's words. The note is the owner's own writing: the agents' replies in the thread are NOT
 // appended (an agent passage the owner asked for with /tk in their own comment is, as the note writer writes it everywhere else).
 //
-// What it is NOT. It is never published from here and never reaches a feed: the note has NO `released:` line (a draft: the site's private
+// WHERE A COMMENT GOES, one named list (WHERE) and one field per document (`where`): `comment` (only on the passage), `notes` (also a draft
+// entry of the note), `publish` (also an entry, and the note is published: the first time a new blyg post, afterwards a new VERSION of it).
+// A comment that summons an agent is always `comment`. Publishing rides the publish queue as an entry of its own source (`library`,
+// blyg-queue.mjs pressLibrary; blyg-run.mjs startLibrary): the same runner, the same site commands, the same status words as a reply.
+//
+// THE NOTE'S PHASE, one field (`phase`, PHASES), moved only by movePhase: `draft` (no `released:`, never public) → `published` (live; it
+// never goes back). The first publish makes a NEW file (a fresh id, `released:` set, no `library_key`, no `blyg_stub_of`: it quotes no
+// blyg and answers nothing) from the draft, so the draft is never changed by a publish that fails or is cancelled; when the post is live
+// the draft file is taken away (a local commit) and the sidecar names the published file. Later appends go to the published file, as drafts
+// until the next publish. `library_key` is written into a DRAFT only; the sidecar is the mapping, and the published file never carries it.
+//
+// What it is NOT (as a draft). It never reaches a feed: the note has NO `released:` line (a draft: the site's private
 // drafts preview shows it, no feed does), no `blyg_stub_of` (these are notes, not a reply to anything), no address of the private
 // library, no `blyg_sources`. blyg-publish publishes named notes only, so a draft on wip is never swept onto main by it, and
 // scripts/blyg-responses-auto commits and ships only _blyg/responses.json (it steps aside, though, while a tracked file has uncommitted
@@ -32,11 +43,35 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { writeJson, readJson } from './fsjson.mjs';
+import { sha } from './hub-posts.mjs';
 import { validateHome, filenameFor, draftsUrlFor, minimalEnv } from './blyg-home.mjs';
 import { DEFAULT_TEMPLATE, DEFAULT_PROMPTS, ESCAPES, DEFAULT_ESCAPE, blygKeyLines, renderFront, ownText, quoteBlock, isPublishableMsg, slugOf, uniqueSlug, newBlygId, dayOf, yamlString, clean } from './blyg-note.mjs';
 
-/** Whether a comment goes into the document's note: ONE field, one named list, changed only by setAdd. `unasked`: the owner has not said. */
-export const ADD_CHOICES = Object.freeze(['unasked', 'on', 'off']);
+/** Where a comment goes, one named list; the choice is ONE field per document (`where`), changed only by setWhere. '' (never chosen): `notes` once
+ *  the note exists, else `comment`. MIGRATION, once, when the sidecar is read: the old `add` field (on | off | unasked) becomes `where`:
+ *  on → notes, off → comment, unasked → not chosen; `add` is then deleted. */
+export const WHERE = Object.freeze(['comment', 'notes', 'publish']);
+/** The note's phase: one field, moved only by movePhase. */
+export const PHASES = Object.freeze(['draft', 'published']);
+export const PHASE_MOVES = Object.freeze({ draft: Object.freeze(['published']), published: Object.freeze([]) });
+export class IllegalPhaseMove extends Error {}
+export function movePhase(rec, to) {
+  if (!PHASES.includes(to) || !(PHASE_MOVES[rec.phase] || []).includes(to)) throw new IllegalPhaseMove(`library notes: cannot go from ${rec.phase} to ${to}`);
+  rec.phase = to;
+  return rec;
+}
+const LEGACY_ADD = Object.freeze({ on: 'notes', off: 'comment' });
+/** The words the Hub shows for why a publish was not made (the codes are the reply path's where it has one: hub-link CANNOT_ADD). */
+export const RELEASE_SAY = Object.freeze({
+  'cannot-add-outside': 'Your notes were edited by hand since they were last published, so this was not published from here. It is saved in your notes as a draft.',
+  'cannot-add-changed': 'Your notes changed on your computer before this could go out, so it was not published. It is saved in your notes as a draft.',
+  'release-open': 'Your notes are being published just now. This is saved in your notes as a draft and goes out with the next publish.',
+  'not-added': 'That comment is not added to your notes (it is addressed to an agent, or not typed by you).',
+  'not-staged': 'Your site could not take the draft right now, so nothing was published. Your comment is saved on the passage and waits to be added to your notes.',
+  waiting: 'An agent passage in this comment is not written yet. It waits, and is added to your notes when it is.',
+  'queue-refused': 'Your computer did not queue the publish. Your comment is saved in your notes as a draft.',
+  'no-site': 'No site is set up for your notes.'
+});
 export const NOTE_LIMITS = Object.freeze({ titleChars: 120, entries: 1000, noteChars: 400_000, pending: 50 });
 const KEY_RE = /^[0-9a-f]{40}$/;
 const THREAD_RE = /^[A-Za-z0-9_-]{1,80}$/;
@@ -131,12 +166,27 @@ function keyLinesOf(entries) {
   return blygKeyLines({ generated, silentLinks: silent, prompts: DEFAULT_PROMPTS });
 }
 
-/** createLibraryNotes({ store, home, now, git, siteBusy }) → { status, setOptions, setAdd, append, flush, find }. */
+/** createLibraryNotes({ store, home, now, git, siteBusy, press, entry }) → { status, setWhere, setAdd, setTitle, append, release, plan, published, flush, flushAll, find }.
+ *  `press({ key, label })` → { ok, queued: { id } } | { ok: false, error }: puts the note's publish in the publish queue (blyg-queue pressLibrary).
+ *  `entry(id)` → the queue's view of an entry ({ state, paused_by, result }) or null: how a publish's outcome is known (never a stored mode). */
 export function createLibraryNotes({ store, home = () => { const v = validateHome(store.readConfig().blyg_home); return v.ok ? v.settings : null; }, now = () => new Date(),
   dir = store.DIR, git = (args, cwd) => execFileSync('git', args, { cwd, encoding: 'utf8', env: minimalEnv([]), stdio: ['ignore', 'pipe', 'pipe'], timeout: 20_000 }),
-  siteBusy = top => { try { return fs.existsSync(path.join(top, '.git', 'blyg-publish.lock')); } catch { return false; } } } = {}) {
+  siteBusy = top => { try { return fs.existsSync(path.join(top, '.git', 'blyg-publish.lock')); } catch { return false; } },
+  press = () => ({ ok: false, error: 'Publishing is not set up on your computer.' }), entry = () => null } = {}) {
   const file = path.join(dir, 'library-notes.json');
-  const read = () => readJson(file, {}) || {};
+  // (the old `add` field is migrated to `where` the first time the file is read, and written back once)
+  const read = () => {
+    const all = readJson(file, {}) || {};
+    let changed = false;
+    for (const v of Object.values(all)) {
+      if (v && typeof v === 'object' && 'add' in v) {
+        if (!v.where && LEGACY_ADD[v.add]) v.where = LEGACY_ADD[v.add];
+        delete v.add; changed = true;
+      }
+    }
+    if (changed) writeJson(file, all, { mode: 0o600 });
+    return all;
+  };
   const write = all => writeJson(file, all, { mode: 0o600 });
   const pageOf = key => (KEY_RE.test(String(key)) ? store.readPageByKey(key) : null);
   // ONE QUEUE PER NOTE: a second append for the same record waits for the first
@@ -149,34 +199,112 @@ export function createLibraryNotes({ store, home = () => { const v = validateHom
     return next;
   }
   const docTitle = page => oneLine((page.article_meta && page.article_meta.title) || page.title || '');
-  const rec = (all, key, page) => ({ refused: [], ...(all[key] || { file: '', id: '', title: defaultTitle(docTitle(page)), add: 'unasked', entries: [], pending: [] }) });
+  const rec = (all, key, page) => ({ refused: [], where: '', phase: 'draft', ours: '', release: null, published: null, stale: [],
+    ...(all[key] || { file: '', id: '', title: defaultTitle(docTitle(page)), entries: [], pending: [] }) });
   const rel = (S, name) => path.relative(S.top, path.join(S.folder, name));
   const exists = (S, r) => !!r.file && fs.existsSync(path.join(S.top, r.file));
+  const textOf = (S, r) => { try { return fs.readFileSync(path.join(S.top, r.file), 'utf8'); } catch { return null; } };
 
-  /** What the reader shows. → { available, title, add, exists, file, url, entries } — `available` false when no site is set up (the option is absent). */
+  // ---- a publish's outcome, derived from its queue entry (never a mode of its own) ----
+  /** Is the publish this record started still going (queued, running, or failed where the site may have published and the queue waits for the owner)? */
+  const OPEN = Object.freeze(['queued', 'filling', 'needs_look', 'running', 'reverifying', 'giving_up']);
+  const entryOpen = e => !!e && (OPEN.includes(e.state) || (e.state === 'failed' && e.paused_by === true));
+  const releaseOpen = r => !!r.release && entryOpen(entry(r.release.entry));
+  /** A publish that ended: published → the note's phase and file move on; failed or cancelled → the record is as it was (the draft was never changed). */
+  function settle(key, facts = null) {
+    const all = read();
+    const r = all[key];
+    if (!r || !r.release) return false;
+    const e = facts ? null : entry(r.release.entry);
+    const done = facts || (e && e.state === 'published' ? e.result || {} : null);
+    if (!done) {
+      if (entryOpen(e)) return false;
+      console.warn(`[library-notes] ${key.slice(0, 8)} the publish ended without going out (${e ? e.state : 'entry gone'}): the draft is as it was`);
+      all[key] = { ...r, release: null };
+      write(all);
+      return true;
+    }
+    const S = home();
+    const rl = r.release;
+    const next = { ...r, release: null };
+    if (rl.kind === 'new') {
+      movePhase(next, 'published');
+      next.stale = [...new Set([...(r.stale || []), r.file].filter(Boolean))];
+      next.draft_sha = rl.draft_sha || '';
+      next.file = rl.file; next.id = rl.id;
+    }
+    next.published = { address: String(done.address || ''), version: Number(done.version) || (r.published ? r.published.version + 1 : 1), at: now().toISOString(), entries: rl.entries || r.entries.length };
+    const text = S ? textOf(S, next) : null;
+    next.ours = text === null ? '' : sha(text);
+    all[key] = next;
+    write(all);
+    if (S) cleanStale(key, S);
+    return true;
+  }
+  /** The old draft file, once its post is live: taken away by a local commit on wip, only if it is still exactly what was published from. */
+  function cleanStale(key, S) {
+    const all = read();
+    const r = all[key];
+    if (!r || !(r.stale || []).length) return;
+    const keep = [];
+    for (const f of r.stale) {
+      const abs = path.join(S.top, f);
+      if (!fs.existsSync(abs)) continue;
+      if (f === r.file) continue;
+      if (sha(fs.readFileSync(abs, 'utf8')) !== r.draft_sha) { console.warn(`[library-notes] ${key.slice(0, 8)} the old draft ${path.basename(f)} was changed since it was published from: left as it is`); continue; }
+      if (guard(S, f)) { keep.push(f); continue; }
+      try {
+        git(['rm', '-q', '--', f], S.top);
+        git(['-c', 'core.hooksPath=/dev/null', 'commit', '--only', '--no-verify', '-q', '-m', `Notes on a saved document: ${r.title} (the draft, now published)`, '--', f], S.top);
+      } catch (e) { keep.push(f); console.warn(`[library-notes] ${key.slice(0, 8)} the old draft could not be taken away: ${String((e && e.stderr) || (e && e.message) || e).split('\n')[0].slice(0, 120)}`); }
+    }
+    all[key] = { ...r, stale: keep };
+    write(all);
+  }
+  /** Has the published note been edited by hand since this module last wrote it (and is it not simply what is live)? */
+  function handEdited(S, r) {
+    if (r.phase !== 'published' || !r.ours) return false;
+    const cur = textOf(S, r);
+    if (cur === null || sha(cur) === r.ours) return false;
+    // (the owner published their own edit from their computer: the note is then what main has, and it is theirs and live)
+    try { if (git(['show', `main:${r.file}`], S.top) === cur) return false; } catch { /* no such file on main */ }
+    return true;
+  }
+
+  /** What the reader shows. → { available, title, where, phase, exists, file, url, entries, unpublished, published?, release, publish } — `available` false when no site is set up. */
   function status(key) {
     const page = pageOf(key);
     if (!page) return { code: 'unknown' };
     const S = home();
     if (!S) return { available: false };
+    settle(key);
     const r = rec(read(), key, page);
     const has = exists(S, r);
-    const url = has && S.drafts_url && r.id ? draftsUrlFor(S.drafts_url, { permalink: `/b/${r.id}`, slug: path.basename(r.file, '.md'), id: r.id }) : '';
-    // (once the note exists, the option is on unless the owner said off; before, it is asked)
-    const add = r.add === 'unasked' && has ? 'on' : r.add;
+    const url = has && S.drafts_url && r.id && r.phase === 'draft' ? draftsUrlFor(S.drafts_url, { permalink: `/b/${r.id}`, slug: path.basename(r.file, '.md'), id: r.id }) : '';
     // a comment waiting (the site was busy, a passage not written yet) is tried again whenever the reader asks, if the site is free now: no timer
-    if (r.pending.length && !queues.has(key) && !siteBusy(S.top)) flush(key).then(x => { if (x && x.ok === false && x.say) console.warn(`[library-notes] retry: ${x.say}`); }).catch(() => {});
-    return { available: true, kind: store.kindOf(page), title: r.title, add, exists: has, file: has ? path.basename(r.file) : '', ...(url ? { url } : {}), entries: r.entries.length, pending: r.pending.length, refused: r.refused.length, ...(r.refused.length ? { refused_why: r.refused[r.refused.length - 1].why } : {}) };
+    if (r.pending.length && !queues.has(key) && !siteBusy(S.top) && !releaseOpen(r)) flush(key).then(x => { if (x && x.ok === false && x.say) console.warn(`[library-notes] retry: ${x.say}`); }).catch(() => {});
+    const e = r.release ? entry(r.release.entry) : null;
+    const edited = handEdited(S, r);
+    const why = releaseOpen(r) ? 'release-open' : edited ? 'cannot-add-outside' : '';
+    return { available: true, kind: store.kindOf(page), title: r.title, where: WHERE.includes(r.where) ? r.where : (has ? 'notes' : 'comment'), phase: r.phase,
+      // `add` is not stored: it is `where` as the Discuss extension's tick reads it (docnotes.js), worked out here on every ask
+      add: !WHERE.includes(r.where) ? 'unasked' : r.where === 'comment' ? 'off' : 'on', exists: has, file: has ? path.basename(r.file) : '',
+      ...(url ? { url } : {}), entries: r.entries.length, unpublished: Math.max(0, r.entries.length - (r.published ? r.published.entries || 0 : 0)), pending: r.pending.length,
+      refused: r.refused.length, ...(r.refused.length ? { refused_why: r.refused[r.refused.length - 1].why } : {}),
+      ...(r.published && r.published.address ? { address: r.published.address } : {}), ...(r.published ? { version: r.published.version } : {}),
+      ...(e ? { release: e.state === 'failed' && e.paused_by ? 'paused' : e.state } : {}), publish: { can: !why, ...(why ? { why } : {}) } };
   }
-  function setAdd(key, to) {
-    if (!ADD_CHOICES.includes(to) || to === 'unasked') return { code: 'bad-add' };
+  function setWhere(key, to) {
+    if (!WHERE.includes(to)) return { code: 'bad-where' };
     const page = pageOf(key);
     if (!page) return { code: 'unknown' };
     const all = read();
-    all[key] = { ...rec(all, key, page), add: to };
+    all[key] = { ...rec(all, key, page), where: to };
     write(all);
     return { ok: true };
   }
+  /** The old on/off tick (an older Hub): on → notes, off → comment. */
+  const setAdd = (key, to) => (LEGACY_ADD[to] ? setWhere(key, LEGACY_ADD[to]) : { code: 'bad-add' });
 
   // ---- writing + staging ----
   function guard(S, relNote) {
@@ -214,18 +342,25 @@ export function createLibraryNotes({ store, home = () => { const v = validateHom
     return `---\n${front.join('\n')}\n---\n${blocks.join('\n\n')}\n`;
   }
 
-  /** Add the comment in thread `threadId` to the document's note. → { ok, added, file? } | { ok: false, code, say } — idempotent per thread. */
-  function append(key, threadId) {
-    return serial(key, async () => {
+  /** Add the comment in thread `threadId` to the document's note. → { ok, added, file? } | { ok: false, code, say } — idempotent per thread.
+   *  While a publish of the note is going out, nothing is written (the run is reading the note): the comment waits, as a draft entry to come. */
+  function appendNow(key, threadId) {
+    return (async () => {
       const page = pageOf(key);
       if (!page) return { ok: false, code: 'unknown', say: 'That book or paper is no longer in your library.' };
       if (!THREAD_RE.test(String(threadId))) return { ok: false, code: 'bad-thread', say: 'no such comment' };
       const S = home();
       if (!S) return { ok: false, code: 'no-site', say: 'No site is set up for your notes.' };
+      settle(key);
       const all = read();
       const r = rec(all, key, page);
       const queue = [...new Set([...r.pending, String(threadId)])].filter(t => !r.entries.some(e => e.thread === t));
       if (!queue.length) return { ok: true, added: 0, file: r.file ? path.basename(r.file) : '' };
+      if (releaseOpen(r)) {
+        r.pending = [...new Set([...r.pending, String(threadId)])].slice(-NOTE_LIMITS.pending);
+        all[key] = r; write(all);
+        return { ok: false, code: 'release-open', say: RELEASE_SAY['release-open'] };
+      }
       // every comment waiting, in the order made (the thread's own order on the record), each once
       const order = (page.threads || []).map(t => t.id);
       queue.sort((a, b) => order.indexOf(a) - order.indexOf(b));
@@ -260,6 +395,7 @@ export function createLibraryNotes({ store, home = () => { const v = validateHom
       const problem = guard(S, r.file);
       if (problem) { r.pending = [...new Set([...r.pending, ...made.map(m => m.thread)])].slice(-NOTE_LIMITS.pending); if (!hadFile) { r.file = ''; r.id = ''; } all[key] = r; write(all); return { ok: false, code: 'not-staged', say: problem }; }
       const entries = [...r.entries, ...made.map(m => ({ thread: m.thread, generated: m.generated, silent: m.silent }))];
+      const edited = handEdited(S, r);
       let text;
       if (!hadFile) text = newNoteText(S, r, page, key, entries, made.map(m => m.block));
       else {
@@ -270,20 +406,90 @@ export function createLibraryNotes({ store, home = () => { const v = validateHom
         text = `---\n${front.join('\n')}\n---\n${[cur.body, ...made.map(m => m.block)].filter(Boolean).join('\n\n')}\n`;
       }
       if (text.length > NOTE_LIMITS.noteChars) return { ok: false, code: 'too-long', say: 'the note would be longer than it may be' };
-      const bad = put(S, r, text, `Notes on a saved document: ${r.title} (draft, not published)`);
+      const bad = put(S, r, text, `Notes on a saved document: ${r.title} (${r.phase === 'published' ? 'draft addition to a published post' : 'draft, not published'})`);
       if (bad) { r.pending = [...new Set([...r.pending, ...made.map(m => m.thread)])].slice(-NOTE_LIMITS.pending); if (!hadFile) { r.file = ''; r.id = ''; } all[key] = r; write(all); return { ok: false, code: 'not-staged', say: bad }; }
       r.entries = entries;
       r.pending = r.pending.filter(t => !made.some(m => m.thread === t));
+      // (a note edited by hand stays "edited by hand": its own words are not made the baseline by an append)
+      if (!edited) r.ours = sha(text);
       all[key] = r;
       write(all);
       return { ok: true, added: made.length, file: path.basename(r.file) };
-    });
+    })();
   }
+  const append = (key, threadId) => serial(key, () => appendNow(key, threadId));
   /** Try the comments that were waiting (an agent passage not written yet, a site that was busy). */
   function flush(key) {
     const r = read()[key];
     return r && r.pending && r.pending.length ? append(key, r.pending[r.pending.length - 1]) : Promise.resolve({ ok: true, added: 0 });
   }
+
+  // ---- PUBLISHING ----
+  /** The owner's Publish for the comment in `threadId`: it is added to the note (a draft entry, always first, so nothing is lost whatever follows),
+   *  then the note's publish is put in the queue. → { ok: true, queued } | { ok: false, code, say, kept } — `kept`: the comment is in the note as a draft. */
+  function release(key, threadId) {
+    return serial(key, async () => {
+      const page = pageOf(key);
+      if (!page) return { ok: false, code: 'unknown', say: 'That book or paper is no longer in your library.' };
+      const S = home();
+      if (!S) return { ok: false, code: 'no-site', say: RELEASE_SAY['no-site'] };
+      settle(key);
+      const edited = handEdited(S, rec(read(), key, page));
+      const a = await appendNow(key, threadId);
+      if (!a.ok) return { ok: false, code: a.code, say: RELEASE_SAY[a.code] || a.say, kept: a.code === 'release-open' };
+      const all = read();
+      const r = rec(all, key, page);
+      if (edited) return { ok: false, code: 'cannot-add-outside', say: RELEASE_SAY['cannot-add-outside'], kept: true };
+      const q = await press({ key, label: r.title });
+      if (!q || !q.ok) return { ok: false, code: 'queue-refused', say: RELEASE_SAY['queue-refused'], why: String((q && q.error) || '').slice(0, 200), kept: true };
+      r.release = { entry: String(q.queued.id), kind: r.phase === 'draft' ? 'new' : 'edit', entries: r.entries.length, at: now().toISOString() };
+      all[key] = r;
+      write(all);
+      return { ok: true, queued: q.queued };
+    });
+  }
+  /** WHAT THE RUN IS TO PUBLISH, asked for when the entry's turn comes (blyg-run startLibrary). The note as it is then:
+   *    new   the first publish: a NEW file made from the draft (a fresh id and name, `released:` today, no `library_key`), so the draft is untouched
+   *    edit  a later one: the published file as it is on wip (appends are already committed there), version + 1
+   *  → { ok: true, kind, rel, text, title, id, permalink, version, generated, changelog } | { ok: false, code, say } */
+  function plan(key) {
+    return serial(key, async () => {
+      const page = pageOf(key);
+      const S = home();
+      if (!page || !S) return { ok: false, code: 'no-site', say: RELEASE_SAY['no-site'] };
+      const all = read();
+      const r = rec(all, key, page);
+      if (!r.release) return { ok: false, code: 'queue-refused', say: 'This publish is no longer wanted.' };
+      const cur = textOf(S, r);
+      if (cur === null) return { ok: false, code: 'cannot-add-changed', say: RELEASE_SAY['cannot-add-changed'] };
+      const generated = r.entries.flatMap(e => e.generated || []);
+      if (r.phase === 'published') {
+        if (handEdited(S, r)) return { ok: false, code: 'cannot-add-changed', say: RELEASE_SAY['cannot-add-changed'] };
+        return { ok: true, kind: 'edit', rel: r.file, text: cur, title: r.title, id: r.id, permalink: `/b/${r.id}`, version: (r.published ? r.published.version : 1) + 1, generated,
+          changelog: 'Added to the notes.' };
+      }
+      const parts = splitNote(cur);
+      if (!parts) return { ok: false, code: 'cannot-add-changed', say: RELEASE_SAY['cannot-add-changed'] };
+      const day = dayOf(now(), S.timezone);
+      // (the same new file and id on a retry: chosen once, kept in the record)
+      if (!r.release.file) {
+        const taken = new Set((fs.existsSync(S.folder) ? fs.readdirSync(S.folder) : []).map(n => n.replace(/\.md$/, '')));
+        const slug = uniqueSlug(slugOf(r.title, { date: day }), taken);
+        r.release.file = rel(S, filenameFor(S.filename, { slug, date: day }));
+        r.release.id = newBlygId();
+        r.release.draft_sha = sha(cur);
+        all[key] = r; write(all);
+      }
+      const slug = path.basename(r.release.file, '.md');
+      const created = (parts.front.find(l => /^created:/.test(l)) || '').replace(/^created:\s*/, '') || day;
+      const front = renderFront(S.template || DEFAULT_TEMPLATE, { title: r.title, created, released: day, slug, id: r.release.id, keyLines: keyLinesOf(r.entries) });
+      setLine(front, /^title:/, titleLine(r.title));
+      const text = `---\n${front.join('\n')}\n---\n${parts.body}\n`;
+      return { ok: true, kind: 'new', rel: r.release.file, text, title: r.title, id: r.release.id, permalink: `/b/${r.release.id}`, version: 1, generated, changelog: '' };
+    });
+  }
+  /** The run went live (blyg-run finish): the note's phase, file and address move on now (the queue entry would say the same, later). */
+  function published(key, facts) { return settle(key, facts || {}); }
 
   /** The owner's title for the note: kept; the note's `title:` line is rewritten (same file, same entries) when the note exists. */
   function setTitle(key, title) {
@@ -296,26 +502,33 @@ export function createLibraryNotes({ store, home = () => { const v = validateHom
       const r = rec(all, key, page);
       const S = home();
       if (S && exists(S, r)) {
+        if (releaseOpen(r)) return { ok: false, code: 'not-staged', say: 'your notes are being published: rename them when that is done' };
         const problem = guard(S, r.file);
         if (problem) return { ok: false, code: 'not-staged', say: problem };
+        const edited = handEdited(S, r);
         const cur = splitNote(fs.readFileSync(path.join(S.top, r.file), 'utf8'));
         if (!cur) return { ok: false, code: 'not-a-note', say: 'your note no longer has front matter: it was not changed' };
         const front = setLine(cur.front.slice(), /^title:/, titleLine(t));
-        const bad = put(S, r, `---\n${front.join('\n')}\n---\n${cur.body}\n`, `Notes on a saved document: new title (draft, not published)`);
+        const text = `---\n${front.join('\n')}\n---\n${cur.body}\n`;
+        const bad = put(S, r, text, `Notes on a saved document: new title (${r.phase === 'published' ? 'draft change to a published post' : 'draft, not published'})`);
         if (bad) return { ok: false, code: 'not-staged', say: bad };
+        if (!edited) r.ours = sha(text);
       }
       all[key] = { ...r, title: t };
       write(all);
       return { ok: true, title: t };
     });
   }
-  /** The record key of the note a file belongs to (found again whatever its title or name): the sidecar, else the note's own front matter. */
+  /** The record key of the note a file belongs to (found again whatever its title or name): the sidecar. */
   function find(fileName) {
     const all = read();
     for (const [k, v] of Object.entries(all)) if (v.file && path.basename(v.file) === fileName) return k;
     return '';
   }
-  /** A publish run finished (or the site is free): try every note's waiting comments. */
-  function flushAll() { return Promise.all(Object.keys(read()).filter(k => (read()[k].pending || []).length).map(k => flush(k))); }
-  return { status, setAdd, setTitle, append, flush, flushAll, find, identifierOf };
+  /** A publish run finished (or the site is free): settle every note whose publish ended, clean up, and try every note's waiting comments. */
+  function flushAll() {
+    for (const k of Object.keys(read())) { try { settle(k); const S = home(); if (S) cleanStale(k, S); } catch (e) { console.warn(`[library-notes] settle: ${String((e && e.message) || e).slice(0, 120)}`); } }
+    return Promise.all(Object.keys(read()).filter(k => (read()[k].pending || []).length).map(k => flush(k)));
+  }
+  return { status, setWhere, setAdd, setTitle, append, release, plan, published, flush, flushAll, find, identifierOf };
 }

@@ -160,15 +160,18 @@ test('a comment to an agent is not added; the choice is one named field; no site
   t.msgs[0].provenance = 'owner-typed'; store.savePage(p);
   const r = await n.append(key, t.id);
   assert.equal(r.ok, false);
-  assert.equal(n.setAdd(key, 'maybe').code, 'bad-add');
-  assert.equal(n.setAdd(key, 'unasked').code, 'bad-add');
-  assert.equal(n.status(key).add, 'on', 'a note exists: on unless said off');
-  assert.equal(n.setAdd(key, 'off').ok, true);
-  assert.equal(n.status(key).add, 'off');
+  assert.equal(n.setWhere(key, 'maybe').code, 'bad-where');
+  assert.equal(n.setWhere(key, 'unasked').code, 'bad-where');
+  assert.equal(n.setAdd(key, 'maybe').code, 'bad-add', 'the old tick still answers, for an older Hub');
+  assert.equal(n.status(key).where, 'notes', 'a note exists and nothing was chosen: notes');
+  assert.equal(n.setWhere(key, 'comment').ok, true);
+  assert.equal(n.status(key).where, 'comment');
+  assert.equal(n.setAdd(key, 'on').ok, true);
+  assert.equal(n.status(key).where, 'notes');
   assert.equal(mk({ home: () => null }).status(key).available, false);
   assert.equal(n.status('0'.repeat(40)).code, 'unknown');
   const fresh = mk();
-  assert.equal(fresh.status(keyOf(book)).add, 'on');
+  assert.equal(fresh.status(keyOf(book)).where, 'notes');
 });
 
 test('the drafts address: https only, never a local or private host; preview_url is not used', async () => {
