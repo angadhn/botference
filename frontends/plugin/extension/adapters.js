@@ -1038,10 +1038,12 @@
   //             file. A path is never an identity.
   //   chapter   whereOf(node) → the chapter's title (the drawer's "§" line),
   //             its 1-based place in the reading order and its spine href.
-  //   text      the snapshot is one <section><h2>Section N: chapter</h2>…</section>
-  //             per chapter (N is its place in the reading order, so "chapter 4"
-  //             can be found by title and by number), capped (BOOK_SNAPSHOT_MAX)
-  //             so a long book cannot exceed what the companion accepts; the
+  //   text      the snapshot is one <section data-bfp-n="N"><h2>title</h2><p>…</p>…</section>
+  //             per chapter or contents entry (N is the chapter's place in the
+  //             reading order; the title is the book's own contents entry, numbered
+  //             "…, part 2" where files share one), a <p> per paragraph; capped
+  //             (BOOK_SNAPSHOT_MAX) so a long book cannot exceed what the companion
+  //             accepts, and a closing section says so if it ever is; the
   //             inline first-turn context is the chapter in view.
   //   figures   a picture inside the book is one line in its chapter,
   //             `[figure fig-<hash>.png: alt]`, where the file is one the viewer
@@ -1053,12 +1055,12 @@
   // the shape of a book identity; epub/epub.js (BOOK_IDENT_RE) holds the twin
   const BOOK_IDENT_RE = /^bfp-book:\/\/(?:isbn\/(?:\d{13}|\d{9}[0-9X])|(?:id|text)\/[0-9a-f]{64})$/;
   const isBookIdentUrl = u => BOOK_IDENT_RE.test(String(u == null ? '' : u).trim());
-  // HTML bytes the snapshot may be; the companion refuses 2 MiB (sanitize.mjs
-  // SNAPSHOT_MAX). Chars here, with room for tags and for multi-byte text.
-  const BOOK_SNAPSHOT_MAX = 1200000;
+  // UTF-8 bytes of HTML a book's snapshot may be; the companion accepts 24 MiB of a book's (sanitize.mjs BOOK_SNAPSHOT_MAX), so this
+  // is under it with room for what its sanitiser re-escapes. (It was 1.2 MB, which a novel does not fit.)
+  const BOOK_SNAPSHOT_MAX = 20000000;
   // Bump when the SHAPE of the snapshot changes (headings, figure lines): a book
   // saved under an older shape is then saved again on its next opening.
-  const BOOK_SNAPSHOT_VERSION = 'b2';
+  const BOOK_SNAPSHOT_VERSION = 'b3';
   // …and a paper's (a PDF's): bump when pdfSnapshotHtml's shape changes, so a saved paper is saved again
   const PDF_SNAPSHOT_VERSION = 'p1';
   // The figure limits the viewer applies BEFORE sending (the companion holds its
@@ -1116,64 +1118,143 @@
     return { index, href: (ch && ch.href) || el.getAttribute('data-bfp-href') || '', title: String(title || '').trim() };
   }
 
-  // [{index, title, lines}] for every chapter in the DOM, in order. Block
-  // boundaries and <br> are line breaks, as anchor.js reads them.
-  const BOOK_BLOCK = /^(?:ADDRESS|ASIDE|BLOCKQUOTE|BR|DD|DIV|DL|DT|FIGCAPTION|FIGURE|FOOTER|H[1-6]|HEADER|HR|LI|OL|P|PRE|SECTION|TABLE|TR|UL)$/;
-  function bookLines(el, figures) {
-    let raw = '';
-    (function walk(node) {
+  // [{index, title, lines, cuts}] for every chapter in the DOM, in order. `lines` are BLOCKS: one per paragraph, heading, list item,
+  // quotation or figure, in the words a browser would lay out. Whitespace in a block is collapsed exactly as a browser collapses it
+  // (the newlines an editor soft-wrapped the source at are spaces, not breaks); only a real <br>, or text that is truly
+  // preformatted (a <pre>, or computed `white-space: pre*`), keeps its line breaks, as "\n" inside the block.
+  // `cuts` are the places in the chapter where the book's own contents list starts a new entry: [{at (a block number), title}].
+  const BOOK_BLOCK = /^(?:ADDRESS|ASIDE|BLOCKQUOTE|CAPTION|DD|DETAILS|DIV|DL|DT|FIGCAPTION|FIGURE|FOOTER|H[1-6]|HEADER|HR|LI|OL|P|PRE|SECTION|SUMMARY|TABLE|TR|UL)$/;
+  const BOOK_PRE_TAG = /^(?:PRE|LISTING|XMP|TEXTAREA|PLAINTEXT)$/;
+  // is this element laid out with preformatted white-space? The computed style where the page has one to ask (the viewer's own
+  // stylesheet and the browser's defaults decide), else what an element is by name or says inline.
+  function bookIsPre(n) {
+    try {
+      const v = n.ownerDocument && n.ownerDocument.defaultView;
+      const w = v && typeof v.getComputedStyle === 'function' ? v.getComputedStyle(n).whiteSpace : '';
+      if (w) return /^(?:pre|break-spaces)/.test(w);
+    } catch (_) { /* ask the markup */ }
+    if (BOOK_PRE_TAG.test(String(n.nodeName).toUpperCase())) return true;
+    const st = n.getAttribute && n.getAttribute('style');
+    return !!st && /white-space\s*:\s*(?:pre|break-spaces)/i.test(st);
+  }
+  function bookWalk(el, figures, markTitles) {
+    const lines = [];
+    const cuts = [];
+    let cur = '';
+    const flush = () => {
+      if (!cur) return;
+      const pieces = cur.split('\n').map(l => l.replace(/\s+/g, ' ').trim()).filter(Boolean);
+      cur = '';
+      if (pieces.length) lines.push(pieces.join('\n'));
+    };
+    (function walk(node, pre) {
       for (let n = node.firstChild; n; n = n.nextSibling) {
-        if (n.nodeType === 3) { raw += n.data; continue; }
+        if (n.nodeType === 3) {
+          // a soft hyphen is shown only at a line end, and there is none here
+          const t = String(n.data).replace(/­/g, '');
+          cur += pre ? t.replace(/\r\n?/g, '\n') : t.replace(/[ \t\r\n\f]+/g, ' ');
+          continue;
+        }
         if (n.nodeType !== 1) continue;
         const tag = n.nodeName.toUpperCase();
         if (tag === 'SCRIPT' || tag === 'STYLE') continue;
+        if (tag === 'BR') { cur += '\n'; continue; }
         if (tag === 'IMG') {
+          flush();
           const name = figures && figures[n.getAttribute('data-bfp-asset') || ''];
           if (name) {
             const alt = String(n.getAttribute('alt') || '').replace(/\s+/g, ' ').trim().slice(0, 200);
-            raw += '\n[figure ' + name + (alt ? ': ' + alt : '') + ']\n';
+            lines.push('[figure ' + name + (alt ? ': ' + alt : '') + ']');
           }
           continue;
         }
+        const mark = markTitles && n.getAttribute ? markTitles.get(n.getAttribute('id') || '') : undefined;
+        if (mark !== undefined) { flush(); cuts.push({ at: lines.length, title: mark }); }
         const block = BOOK_BLOCK.test(tag);
-        if (block) raw += '\n';
-        walk(n);
-        if (block) raw += '\n';
+        if (block) flush();
+        walk(n, pre || bookIsPre(n));
+        if (block) flush();
+        else if (tag === 'TD' || tag === 'TH') cur += ' ';
       }
-    })(el);
-    return raw.split('\n').map(l => l.replace(/\s+/g, ' ').trim()).filter(Boolean);
+    })(el, false);
+    flush();
+    return { lines, cuts };
   }
+  function bookLines(el, figures) { return bookWalk(el, figures, null).lines; }
   function bookChaptersFromDom(doc, book) {
     const d = doc || (typeof document !== 'undefined' ? document : null);
     if (!d || !d.querySelectorAll) return [];
     return Array.from(d.querySelectorAll('[' + BOOK_CH_ATTR + ']')).map(el => {
       const index = parseInt(el.getAttribute(BOOK_CH_ATTR), 10);
       const ch = book && Array.isArray(book.chapters) ? book.chapters[index] : null;
-      return { index, title: (ch && ch.title) || 'Section ' + (index + 1), lines: bookLines(el, book && book.figures) };
+      const marks = book && book.marks && book.marks[index];
+      const w = bookWalk(el, book && book.figures, marks && marks.length ? new Map(marks.map(m => [m.id, m.title])) : null);
+      return { index, title: (ch && ch.title) || 'Section ' + (index + 1), lines: w.lines, cuts: w.cuts };
     }).filter(c => c.index >= 0);
   }
-  // The snapshot, capped. A chapter that does not fit whole is cut at a line,
-  // and a closing section says the rest is not in this copy.
+
+  // The saved sections: one per chapter, or per contents entry where a file holds several, each {ch (the chapter's number in the
+  // reading order), title, lines}. A title several consecutive sections share (one "Book" over three files) is numbered: "Book 1, part 2".
+  function bookSections(chapters) {
+    const out = [];
+    for (const c of chapters || []) {
+      if (!c || !c.lines || !c.lines.length) continue;
+      const base = String(c.title || '').replace(/\s+/g, ' ').trim() || 'Section ' + (Number(c.index) + 1);
+      const at = [];
+      for (const k of (c.cuts || []).slice().sort((x, y) => x.at - y.at)) {
+        if (k.at >= c.lines.length) continue;
+        if (at.length && at[at.length - 1].at === k.at) at[at.length - 1] = k;
+        else at.push(k);
+      }
+      if (!at.length || at[0].at > 0) at.unshift({ at: 0, title: base });
+      at.forEach((k, i) => {
+        const lines = c.lines.slice(k.at, i + 1 < at.length ? at[i + 1].at : c.lines.length);
+        if (lines.length) out.push({ ch: Number(c.index) + 1, title: String(k.title || '').replace(/\s+/g, ' ').trim() || base, lines });
+      });
+    }
+    for (let i = 0; i < out.length;) {
+      let j = i + 1;
+      while (j < out.length && out[j].title === out[i].title) j++;
+      if (j - i > 1) for (let k = i; k < j; k++) out[k].title += ', part ' + (k - i + 1);
+      i = j;
+    }
+    return out;
+  }
+  // UTF-8 bytes of a string, counted without making a copy (the cap is in bytes: it is the companion's)
+  function utf8Len(s) {
+    let n = 0;
+    for (let i = 0; i < s.length; i++) {
+      const c = s.charCodeAt(i);
+      n += c < 0x80 ? 1 : c < 0x800 ? 2 : (c >= 0xd800 && c <= 0xdbff) ? (i++, 4) : 3;
+    }
+    return n;
+  }
+  // The snapshot: one <section data-bfp-n="chapter"> per saved section, one <p> per block (a real <br> stays a <br>). Whole, unless
+  // it cannot be: a book past the cap is cut at a block, and a closing section says plainly that the copy stops there.
   function bookSnapshotHtml(chapters, max) {
     const cap = max || BOOK_SNAPSHOT_MAX;
+    const mb = Math.round(cap / 1048576 * 10) / 10;
+    const notice = '<section><h2>Truncated</h2><p>The saved copy of this book stops here: the book is longer than the largest copy that can be saved (about '
+      + mb + ' MB of text), so everything after this point is NOT in this copy.</p></section>';
+    const reserve = notice.length + 8;
     const parts = [];
     let size = 0;
     let cut = false;
-    for (const c of chapters || []) {
-      if (!c || !c.lines || !c.lines.length) continue;
-      const head = '<section><h2>' + escPdf('Section ' + (Number(c.index) + 1) + ': ' + c.title) + '</h2><p>';
-      const lines = [];
-      let used = size + head.length + 12;
-      for (const l of c.lines) {
-        const e = escPdf(l);
-        if (used + e.length + 4 > cap) { cut = true; break; }
-        lines.push(e);
-        used += e.length + 4;
+    for (const s of bookSections(chapters)) {
+      const head = '<section data-bfp-n="' + s.ch + '"><h2>' + escPdf(s.title) + '</h2>';
+      const body = [];
+      let used = size + utf8Len(head) + 12 + reserve;
+      for (const l of s.lines) {
+        const p = '<p>' + escPdf(l).replace(/\n/g, '<br>') + '</p>';
+        const n = utf8Len(p);
+        if (used + n > cap) { cut = true; break; }
+        body.push(p);
+        used += n;
       }
-      if (lines.length) { parts.push(head + lines.join('<br>') + '</p></section>'); size = used; }
+      if (body.length) { parts.push(head + body.join('') + '</section>'); size = used - reserve; }
       if (cut) break;
     }
-    if (cut) parts.push('<section><h2>Truncated</h2><p>This book is longer than the saved copy can hold; the rest of it is not here.</p></section>');
+    if (cut) parts.push(notice);
     return parts.join('\n');
   }
   // What the bots read inline on a first turn: the chapter in view, labelled.
@@ -1228,6 +1309,8 @@
           const w = bookWhere(node, info());
           return w ? { section: w.title, chapter_no: w.index + 1, chapter_href: w.href } : null;
         },
+        // the book's cap is its own: the generic one (content.js SNAP_MAX) is for an article
+        snapshotMax: BOOK_SNAPSHOT_MAX,
         snapshotHtml() { return bookSnapshotHtml(bookChaptersFromDom(dom, info())); },
         async articleText() {
           ad.lastError = '';
@@ -1710,7 +1793,7 @@
     // books (EPUB)
     BOOK_VIEWER_PATH, BOOK_CH_ATTR, BOOK_SNAPSHOT_MAX, BOOK_SNAPSHOT_VERSION, PDF_SNAPSHOT_VERSION,
     BOOK_FIGURE_TYPES, BOOK_FIGURE_MIN_BYTES, BOOK_FIGURE_MAX_BYTES, BOOK_FIGURES_MAX_COUNT, BOOK_FIGURES_MAX_TOTAL, isBookIdentUrl, bookViewerSrc, bookWhere,
-    bookLines, bookChaptersFromDom, bookSnapshotHtml, bookContextText,
+    bookLines, bookWalk, bookSections, bookChaptersFromDom, bookSnapshotHtml, bookContextText,
     // local PDFs: the durable identity is the words; the byte hash is the
     // scan fallback and the fast-path cache key
     isFileUrl, isPdfHashUrl, isPdfTextUrl, isPdfIdentUrl, bytesToHex,

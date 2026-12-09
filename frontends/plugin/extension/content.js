@@ -980,7 +980,8 @@
     // below is the honest fallback, exactly as for articleText(). Where the
     // DOM is not the document (Docs' canvas, a scanned PDF) '' stays final.
     if (SITE && typeof SITE.snapshotHtml === 'function') {
-      const fit = h => { h = String(h || ''); return h.length > SNAP_MAX ? '' : h; };
+      const max = Math.max(SNAP_MAX, Number(SITE.snapshotMax) || 0);
+      const fit = h => { h = String(h || ''); return h.length > max ? '' : h; };
       const ordinary = CAPS.highlights && CAPS.textFallback !== false;
       const orClone = h => (h || !ordinary ? h : cloneSnapshot());
       let out;

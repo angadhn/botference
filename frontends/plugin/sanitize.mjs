@@ -71,6 +71,8 @@ const ATTRS = {
   blockquote: new Set(['cite']),
   ol: new Set(['start', 'reversed', 'type']),
   li: new Set(['value']),
+  // a saved book's chapter number (hub-library.mjs reads it back); a number, nothing the page can run
+  section: new Set(['data-bfp-n']),
 };
 const URL_ATTRS = new Set(['href', 'src', 'cite']);
 
@@ -157,6 +159,8 @@ function* attrPairs(src) {
 }
 
 export const SNAPSHOT_MAX = 2 * 1024 * 1024; // 2 MB of sanitized HTML
+// …and a saved BOOK's, which is its whole text (a novel is 1 to 5 MB or more of it): 24 MiB. The extension stops under this and says so in the copy.
+export const BOOK_SNAPSHOT_MAX = 24 * 1024 * 1024;
 
 // WELL-FORMED BY CONSTRUCTION. What this writes is built from a stack of its own: every element it opens it closes, and the
 // rules HTML's own parser applies (an <li> ends the <li> before it, a <p> ends at a block, a <td> needs a <tr>, a <table> holds

@@ -2,7 +2,8 @@
 // read one section at a time, their threads placed in the text, and a new comment anchored exactly as the extension anchors one.
 //
 // WHAT IS READ. Only what the companion already keeps for the extension: the record (title, author, kind, threads), the snapshot
-// (`snapshots/<key>.html`, one <section> per PDF page headed "Page N" or per book chapter headed "Section N: title"), a book's figures
+// (`snapshots/<key>.html`, one <section> per PDF page headed "Page N" or per book chapter or contents entry headed by its title, a <p> per paragraph;
+// expandSections cuts a long chapter at its scene breaks and into parts the phone can show whole), a book's figures
 // (`<key>-figs/`) and a PDF's saved page pictures (`<key>-pN.png|jpg`). Nothing is fetched, nothing is copied anywhere else: a section's
 // text goes out of this module only into the answer of ONE signed request, in pieces no larger than LIBRARY_LIMITS says.
 //
@@ -56,7 +57,10 @@ export const LIBRARY_LIMITS = Object.freeze({
   titleChars: 200, authorChars: 200,
   sectionsMax: 3000,        // sections named in one document answer
   sectionTitleChars: 120,
-  sectionTextBytes: 90 * 1024,   // one section's text in one answer (a chapter longer than this is cut at a line, and says so)
+  sectionTextBytes: 90 * 1024,   // one section's text in one answer (a last guard: expandSections has already cut every section to partBytes)
+  partBytes: 60 * 1024,          // the most text expandSections puts in one section of a long chapter
+  partLines: 1500,               // …and the most lines (the Hub reader keeps 4000)
+  lineChars: 4000,               // a longer line is cut at a space into pieces (the Hub reader cuts one at 6000 characters)
   threadsMax: 60, msgsMax: 30, msgChars: 6000, quoteChars: 600,
   threadsBytes: 140 * 1024,      // every thread of one section answer, as JSON (the link's whole answer is read back to 320 KB)
   figuresMax: 40,
@@ -90,30 +94,127 @@ const unescapeText = s => String(s).replace(/&(#x[0-9a-f]+|#\d+|[a-z]+);/gi, (m,
 const line = (s, n) => String(s ?? '').replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, n);
 
 /**
- * The saved text, as sections: [{ n (the number in the heading: a PDF page, a book's place in reading order), title, lines }].
+ * The saved text, as the snapshot has it: [{ n (the number in the snapshot: a PDF page, a book chapter's place in reading order), ch (the
+ * chapter it belongs to), title, lines, page (a PDF page) }]. A snapshot saved by the extension up to version b2 is ONE <p> per section with a
+ * <br> at every line, headed "Section N: title"; from b3 it is a <p> per paragraph, headed by the contents title, the chapter number in
+ * `data-bfp-n`. Both are read, and a <p> holding a real <br> is read as several lines (a line is what the phone shows as one block).
  * A line that names a figure of this document is { fig: '<key>-figs/<file>', alt } instead of a string. A closing "Truncated" notice
- * (the saved copy of a long book was cut) is `notice` on the result, never a section.
+ * (the saved copy of a long book was cut) is `notice` on the result: expandSections shows it as the last section.
  */
 export function parseSections(html) {
   const out = [];
   let notice = '';
-  const re = /<section>\s*<h2>([\s\S]*?)<\/h2>\s*<p>([\s\S]*?)<\/p>\s*<\/section>/g;
+  const re = /<section(?:\s+data-bfp-n="(\d{1,6})")?>\s*<h2>([\s\S]*?)<\/h2>([\s\S]*?)<\/section>/g;
   let m;
   while ((m = re.exec(String(html || '')))) {
-    const head = unescapeText(m[1].replace(/<[^>]*>/g, '')).trim();
-    const body = m[2].split(/<br\s*\/?>/i).map(l => unescapeText(l.replace(/<[^>]*>/g, '')).replace(/\s+/g, ' ').trim()).filter(Boolean);
-    if (head === 'Truncated') { notice = body.join(' ').slice(0, 300); continue; }
+    const head = unescapeText(m[2].replace(/<[^>]*>/g, '')).trim();
+    const body = [];
+    for (const p of m[3].matchAll(/<p>([\s\S]*?)<\/p>/g)) {
+      for (const piece of p[1].split(/<br\s*\/?>/i)) {
+        const l = unescapeText(piece.replace(/<[^>]*>/g, '')).replace(/\s+/g, ' ').trim();
+        if (l) body.push(l);
+      }
+    }
+    if (head === 'Truncated') { notice = body.join(' ').slice(0, 600); continue; }
     const page = /^Page (\d{1,6})$/.exec(head);
     const sec = /^Section (\d{1,6}): ([\s\S]*)$/.exec(head);
-    const n = page ? Number(page[1]) : sec ? Number(sec[1]) : out.length + 1;
+    const n = page ? Number(page[1]) : m[1] ? Number(m[1]) : sec ? Number(sec[1]) : out.length + 1;
     const title = line(sec ? sec[2] : head, LIBRARY_LIMITS.sectionTitleChars) || `Section ${n}`;
     const lines = body.map(l => {
       const f = FIG_LINE_RE.exec(l);
       return f ? { fig: f[1], alt: line(f[2] || '', 200) } : l;
     });
-    out.push({ n, title, lines });
+    out.push({ n, ch: n, title, lines, ...(page ? { page: true } : {}) });
   }
   return { sections: out, notice };
+}
+
+/**
+ * A separator paragraph: a short line made only of rule/ornament characters and spaces (`= = = = = =`, `* * *`, `***`, `---`, a centred
+ * ornament), at most SEPARATOR_MAX characters. → the line without its spaces, or ''. A lone dash or two is not one (it is a dialogue dash).
+ */
+export const SEPARATOR_MAX = 20;
+const SEPARATOR_CHARS = /^[\s*#=~_+\-–—•·∗⁎⁂❖❦❧☙§†‡◆◇○●■□▪▫◊★☆✦✧✱✲∼≈]+$/u;
+export function separatorOf(l) {
+  if (typeof l !== 'string' || l.length > SEPARATOR_MAX || !SEPARATOR_CHARS.test(l)) return '';
+  const t = l.replace(/\s+/g, '');
+  return t && (t.length >= 3 || /[^-–—=_]/.test(t)) ? t : '';
+}
+const firstWords = (lines, n = 6) => {
+  const l = lines.find(x => typeof x === 'string' && !separatorOf(x));
+  if (!l) return '';
+  const w = l.replace(/^[\s"'‘’“”«»(\[—–-]+/, '').split(' ');
+  return w.slice(0, n).join(' ') + (w.length > n ? '…' : '');
+};
+// a line too long for the phone's reader (it cuts a line at 6000 characters) is cut at a space into pieces, never cut short
+function splitLong(l, max) {
+  if (typeof l !== 'string' || l.length <= max) return [l];
+  const out = [];
+  let rest = l;
+  while (rest.length > max) {
+    let at = rest.lastIndexOf(' ', max);
+    if (at < max / 2) at = max;
+    out.push(rest.slice(0, at).trimEnd());
+    rest = rest.slice(at).trimStart();
+  }
+  if (rest) out.push(rest);
+  return out;
+}
+
+/**
+ * The sections the reader is given, from the snapshot's: each book section is cut (1) at a recurring separator paragraph (two or more of the
+ * same in one section: a scene or chapter break in a book with no chapter headings), the part after it titled by its first words and
+ * starting with the separator, and (2) into parts no longer than LIBRARY_LIMITS.partBytes / partLines, because the phone's reader shows a
+ * section up to a limit and cuts anything past it. Every part has its own unique `n` (the first part of a chapter keeps the chapter's), and
+ * `ch`, the chapter, to find a thread by its chapter. A cut-short copy ends with a section that says so.
+ */
+export function expandSections(sections, notice = '') {
+  const out = [];
+  const taken = new Set(sections.map(s => s.n));
+  const claimed = new Set();   // the numbers a first part already has (two snapshot sections may carry one chapter number)
+  const fresh = (base) => {
+    for (let j = 1; ; j++) {
+      const c = base + 1000 * j;
+      if (c <= 999_999 && !taken.has(c)) { taken.add(c); return c; }
+      if (c > 999_999) { for (let k = 1; k <= 999_999; k++) if (!taken.has(k)) { taken.add(k); return k; } }
+    }
+  };
+  for (const s of sections) {
+    if (s.page || !s.lines.some(l => typeof l === 'string')) { out.push({ ...s, chTitle: s.title }); continue; }
+    const counts = new Map();
+    for (const l of s.lines) { const k = separatorOf(l); if (k) counts.set(k, (counts.get(k) || 0) + 1); }
+    const breaks = new Set([...counts].filter(([, c]) => c >= 2).map(([k]) => k));
+    // cut at the breaks
+    const pieces = [];
+    let cur = [];
+    const hasText = a => a.some(x => typeof x !== 'string' || !separatorOf(x));
+    for (const l of s.lines) {
+      if (breaks.size && breaks.has(separatorOf(l)) && hasText(cur)) { pieces.push(cur); cur = []; }
+      cur.push(l);
+    }
+    if (cur.length) pieces.push(cur);
+    // cut to size
+    let first = true;
+    pieces.forEach((lines, pi) => {
+      const base = pi === 0 ? s.title : (firstWords(lines) || s.title);
+      let part = [], bytes = 0, k = 1;
+      const emit = () => {
+        if (!part.length) return;
+        out.push({ n: first && !claimed.has(s.n) ? (claimed.add(s.n), s.n) : fresh(s.n), ch: s.ch, chTitle: s.title, title: k === 1 ? base : `${base} (cont. ${k})`, lines: part });
+        first = false; k += 1; part = []; bytes = 0;
+      };
+      for (const l0 of lines) {
+        for (const l of splitLong(l0, LIBRARY_LIMITS.lineChars)) {
+          const cost = typeof l === 'string' ? Buffer.byteLength(l) + 1 : 0;
+          if (part.length && (bytes + cost > LIBRARY_LIMITS.partBytes || part.length >= LIBRARY_LIMITS.partLines)) emit();
+          part.push(l); bytes += cost;
+        }
+      }
+      emit();
+    });
+  }
+  if (notice) out.push({ n: fresh(0), ch: 0, title: 'The saved copy stops here', chTitle: '', lines: [notice], synthetic: true });
+  return out;
 }
 
 /** One section's text for anchoring: its text lines (figure lines are not text) joined by a line break. */
@@ -124,6 +225,7 @@ export function indexOfSections(sections) {
   let raw = '';
   const at = [];
   for (const s of sections) {
+    if (s.synthetic) continue;
     const r = rawOf(s);
     if (raw) raw += '\n';
     at.push({ n: s.n, start: raw.length, end: raw.length + r.length });
@@ -150,7 +252,8 @@ export function createLibrary({ store, blocksOf = () => ({ blocks: [], cut: fals
     const hit = parsed.get(key);
     if (hit && hit.sig === sig) return hit.doc;
     const p = parseSections(store.readSnapshot(key));
-    const doc = { ...p, ...indexOfSections(p.sections) };
+    const sections = expandSections(p.sections, p.notice);
+    const doc = { notice: p.notice, sections, ...indexOfSections(sections) };
     parsed.set(key, { sig, doc });
     if (parsed.size > 6) parsed.delete(parsed.keys().next().value);
     return doc;
@@ -191,22 +294,23 @@ export function createLibrary({ store, blocksOf = () => ({ blocks: [], cut: fals
   }
 
   // ---- placing threads in the text ----
-  // The section a thread was made in, as the record says: a PDF's page, a book's chapter number, else its chapter title.
-  function hintOf(thread, doc, kind) {
-    const secs = doc.sections;
-    if (kind === 'pdf' && Number(thread.page) > 0) return secs.find(s => s.n === Number(thread.page)) || null;
+  // The sections a thread was made in, as the record says: a PDF's page, a book's chapter number (every part of that chapter), else
+  // its chapter title.
+  function hintsOf(thread, doc, kind) {
+    const secs = doc.sections.filter(s => !s.synthetic);
+    if (kind === 'pdf' && Number(thread.page) > 0) return secs.filter(s => s.n === Number(thread.page));
     if (kind === 'book') {
-      if (Number(thread.chapter_no) > 0) { const s = secs.find(x => x.n === Number(thread.chapter_no)); if (s) return s; }
-      if (thread.section) return secs.find(s => Anchor.normalize(s.title) === Anchor.normalize(thread.section)) || null;
+      if (Number(thread.chapter_no) > 0) { const c = secs.filter(x => x.ch === Number(thread.chapter_no)); if (c.length) return c; }
+      if (thread.section) { const t = Anchor.normalize(thread.section); return secs.filter(s => Anchor.normalize(s.chTitle) === t || Anchor.normalize(s.title) === t); }
     }
-    return null;
+    return [];
   }
   /** → { sec (the section it is in, or the one it was hinted to), start, end (in that section's text) } | { sec, unanchored: true } | { sec: null, unanchored: true } */
   function place(thread, doc, kind) {
     const anchor = { quote: thread.quote, prefix: thread.prefix, suffix: thread.suffix, ordinal: thread.ordinal, occurrences: thread.occurrences };
-    if (!Anchor.normalize(thread.quote || '')) return { sec: hintOf(thread, doc, kind), unanchored: true };
-    const hint = hintOf(thread, doc, kind);
-    if (hint) {
+    const hints = hintsOf(thread, doc, kind);
+    if (!Anchor.normalize(thread.quote || '')) return { sec: hints[0] || null, unanchored: true };
+    for (const hint of hints) {
       const r = Anchor.locate(rawOf(hint), anchor);
       if (r.ok) return { sec: hint, start: r.start, end: r.end };
     }
@@ -217,7 +321,7 @@ export function createLibrary({ store, blocksOf = () => ({ blocks: [], cut: fals
       const sec = slot ? doc.sections.find(s => s.n === slot.n) : null;
       if (sec && slot) return { sec, start: Math.max(0, r.start - slot.start), end: Math.min(slot.end, r.end) - slot.start };
     }
-    return { sec: hint, unanchored: true };
+    return { sec: hints[0] || null, unanchored: true };
   }
   const agentAuthor = a => /^(claude|codex)\b/i.test(String(a || '').trim());
   function threadView(t, where) {
@@ -331,7 +435,7 @@ export function createLibrary({ store, blocksOf = () => ({ blocks: [], cut: fals
   }
 
   // ---- the reading place ----
-  const placeLabel = (kind, sec) => (kind === 'pdf' ? `p. ${sec.n}` : `ch. ${sec.n}${sec.title ? `, ${line(sec.title, 50)}` : ''}`);
+  const placeLabel = (kind, sec) => (kind === 'pdf' ? `p. ${sec.n}` : `ch. ${sec.ch || sec.n}${sec.chTitle || sec.title ? `, ${line(sec.chTitle || sec.title, 50)}` : ''}`);
   /** → { section, offset, frac, label, at } | null: where the owner left off (the shared place). */
   function getPlace(key) {
     const page = pageOf(key);
@@ -444,7 +548,7 @@ export function createLibrary({ store, blocksOf = () => ({ blocks: [], cut: fals
     const d = docOf(key);
     const slot = d.at.find(a => a.n === Number(n));
     const sec = d.sections.find(s => s.n === Number(n));
-    if (!slot || !sec) return { ok: false, code: 'no-such-section' };
+    if (!slot || !sec || sec.synthetic) return { ok: false, code: 'no-such-section' };
     const spans = Anchor.findSpans(rawOf(sec), quote);
     if (!spans.length) return { ok: false, code: 'not-found' };
     const want = Number.isInteger(start) ? start : 0;
@@ -457,9 +561,9 @@ export function createLibrary({ store, blocksOf = () => ({ blocks: [], cut: fals
     else {
       // a document with no pages: the chapter (its title, its number in reading order, and its spine href when another thread of the
       // chapter has one), and which copy of the words this is where they repeat
-      anchor.section = sec.title;
-      anchor.chapter_no = sec.n;
-      const sib = (page.threads || []).find(t => t && Number(t.chapter_no) === sec.n && t.chapter_href);
+      anchor.section = sec.chTitle || sec.title;
+      anchor.chapter_no = sec.ch || sec.n;
+      const sib = (page.threads || []).find(t => t && Number(t.chapter_no) === anchor.chapter_no && t.chapter_href);
       if (sib) anchor.chapter_href = sib.chapter_href;
       // (a copy cut short of the end of the book counts only the copies it has: the extension counts all of them, so claim nothing)
       if (!d.notice) {

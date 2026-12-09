@@ -686,7 +686,8 @@ Contract deltas agreed during live testing — authoritative over the sections a
     reads). The companion sanitizes on the way in and stores the result at
     `.botference/plugin/snapshots/<pageKey>.html`, replaced whole on refresh,
     ≤2 MB after sanitizing (`sanitize.SNAPSHOT_MAX`; larger ⇒
-    `{ok:true, stored:false, reason}`). Answers `{ok, stored, bytes, dropped}`
+    `{ok:true, stored:false, reason}`); a BOOK's is its whole text, ≤24 MiB
+    (`sanitize.BOOK_SNAPSHOT_MAX`, body ≤40 MiB). Answers `{ok, stored, bytes, dropped}`
     and broadcasts a `page` event. Deleting a page deletes its snapshot.
   · The extension sends on the cadence the article TEXT already used: once when
     the page gets its first thread, and thereafter only when an FNV-1a hash of
@@ -939,10 +940,12 @@ Contract deltas agreed during live testing — authoritative over the sections a
     reading order) and `chapter_href` (the OPF's spine href), beside the usual
     quote/prefix/suffix anchor.
   · **What the agents read**: the snapshot (`POST /snapshot`), one
-    `<section><h2>chapter</h2>…` per chapter for the whole book, capped at
-    1.2 M chars (`BOOK_SNAPSHOT_MAX`) with a closing "Truncated" section, so it stays
-    under the companion's 2 MiB limit; the inline first-turn context is the chapter
-    in view, labelled `[chapter: …]`.
+    `<section data-bfp-n=N><h2>title</h2><p>…</p>…` per chapter (or contents entry)
+    for the whole book, a `<p>` per paragraph (source soft-wraps are spaces; a
+    real `<br>` or `<pre>` keeps its breaks), capped at 20 MB of UTF-8
+    (`BOOK_SNAPSHOT_MAX`, under the companion's 24 MiB) with, only past that, a closing
+    "Truncated" section that says plainly the copy stops there; the inline first-turn
+    context is the chapter in view, labelled `[chapter: …]`.
   · **Exports** cite "title, author, chapter" (`note-quotes.bookCiteOf`): the
     Obsidian note adds `book:`/`author:` front matter and a `> — Title, Author,
     Chapter` line; a short blyg post quoting it does the same and writes no
@@ -960,8 +963,11 @@ Contract deltas agreed during live testing — authoritative over the sections a
   a `sig` (`BOOK_SNAPSHOT_VERSION` + sha-256 of the snapshot html). `GET /page`
   on a book carries `snapshot: {bytes, captured_at, sig}`; the same sig means
   the book is not sent again, and a figure that failed leaves no sig so the
-  next opening retries. The snapshot is `<section><h2>Section N: title</h2>`
-  per chapter (N = place in reading order) and a figure is one line
+  next opening retries. The snapshot is `<section data-bfp-n="N"><h2>title</h2>`
+  per chapter or contents entry (N = place in reading order; the title is the
+  contents entry, "Book 1, part 2" where files share one; b2 and older said
+  `Section N: title` with one `<p>` and a `<br>` per source line, and are read
+  too, then saved again because the sig's version changed to b3) and a figure is one line
   `[figure <key>-figs/fig-<hash12>.<ext>: alt]` (the companion adds the folder
   to the bare name), the file under `snapshots/<key>-figs/`. Limits are the
   store's (`BOOK_FIGURE_*`: png/jpg/gif/webp sniffed from the bytes, never SVG;

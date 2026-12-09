@@ -58,7 +58,7 @@ import { loadHostedAuth, createAccess, AccessConfigError, connectionRecord, conn
 import { createHosted, hostedPeopleOf, isLocalDirect, sanitizeHandle, originVerdict, sourceRefusal, corsFor, hostVerdict, hostRefused, pageCsp, newNonce } from './hosted.mjs';
 import { pageView, pagesView, articleView, quizView } from './views.mjs';
 import * as questions from './questions.mjs';
-import { sanitizeArticle } from './sanitize.mjs';
+import { sanitizeArticle, BOOK_SNAPSHOT_MAX } from './sanitize.mjs';
 import * as run from './run.mjs';
 import * as keys from '../shared/keys.mjs';
 import { transcribeRequest, whisperStatus } from '../shared/transcribe.mjs';
@@ -210,6 +210,8 @@ const storedFileHead = (mime, extra = {}) => ({
 // above the document limit, not at it
 const DOCX_MAX = 8 * 1024 * 1024;
 const BODY_MAX = 12 * 1024 * 1024;
+// …and POST /snapshot's: a book's whole text (sanitize.mjs BOOK_SNAPSHOT_MAX, 24 MiB) in a JSON body
+const SNAPSHOT_BODY_MAX = 40 * 1024 * 1024;
 // One rendered page, PNG or JPEG. A text page at 1700px is a few hundred KB
 // and a page of photographs is a couple of megabytes; 4 MB is well clear of
 // both and well under the wire limit, which base64 inflates by a third.
@@ -3000,7 +3002,7 @@ const isForm = req => /^application\/x-www-form-urlencoded/i.test(req.headers['c
 const FORM_ROUTES = new Set(['/following/read-here', '/reply', '/edit', '/rename-page', '/tag-page', '/resolve', '/addressed',
   '/quiz-keep', '/quiz-answer', '/quiz-flag', '/quiz-delete']);
 const isJsonType = ct => !ct || /^application\/(?:[\w.+-]*\+)?json\b/i.test(ct);
-function readBody(req, res, fn) {
+function readBody(req, res, fn, maxBytes = BODY_MAX) {
   const chunks = [];
   let size = 0;
   let over = false;
@@ -3018,7 +3020,7 @@ function readBody(req, res, fn) {
     size += c.length;
     // answer before hanging up: a dropped socket reads as "the companion is
     // down" in the extension, which is the wrong thing to tell the user
-    if (size > BODY_MAX) { over = true; fail(res, 413, 'request too large'); req.destroy(); }
+    if (size > maxBytes) { over = true; fail(res, 413, 'request too large'); req.destroy(); }
   });
   req.on('end', () => {
     if (over) return;
@@ -5738,7 +5740,8 @@ export function handler(req, res) {
       if (!data.url) return fail(res, 400, 'url required');
       const page = store.readPage(data.url);
       if (!page) return fail(res, 404, 'unknown page');
-      const { html, dropped, tooBig } = sanitizeArticle(String(data.html || ''));
+      // a book's snapshot is its whole text: it has its own, larger, limit (the sender's own cap sits under it)
+      const { html, dropped, tooBig } = sanitizeArticle(String(data.html || ''), store.kindOf(page) === 'book' ? { max: BOOK_SNAPSHOT_MAX } : {});
       if (tooBig) return ok(res, { stored: false, reason: 'article too large to snapshot' });
       const isPaper = store.kindOf(page) === 'pdf';
       // A PDF that was opened and has no words at all is a scan: nothing to
@@ -5762,7 +5765,7 @@ export function handler(req, res) {
       if (paper && paper.source === 'wanted' && paperSourcePolicy() === 'auto') paperQueue.enqueue(data.url);
       broadcast({ type: 'page', url: page.url });
       return ok(res, { stored: true, bytes: Buffer.byteLength(kept), dropped, ...(paper ? { paper } : {}) });
-    });
+    }, SNAPSHOT_BODY_MAX);
   }
   // --- a picture that is inside a book ----------------------------------------
   // The EPUB reader posts each figure the book carries, once, as it saves the
