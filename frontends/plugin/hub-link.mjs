@@ -42,7 +42,7 @@ import { audioTypeOf, sniffAudio, SPEECH_LIMITS } from './hub-speech.mjs';
 import { IMAGE_LIMITS, IMAGE_TYPE, startsLikeJpeg } from './hub-image.mjs';
 import { FIGURE_SERVE_PATH_RE } from './tk-figure-serve.mjs';
 import { pagesOf, bodyText, partAt, placeWhole, contentsOf } from './clippings.mjs';
-import { SHELVES as LIBRARY_SHELVES } from './hub-library.mjs';
+import { SHELVES as LIBRARY_SHELVES, LIST_KINDS as LIBRARY_LIST_KINDS } from './hub-library.mjs';
 import { CLIP_FAILURES } from './clip.mjs';
 const CLIPPING_ID_RE = /^[0-9a-f]{16}$/;
 const TK_USED_WORDS = Object.freeze(['none', 'web', 'notes', 'both']);
@@ -871,6 +871,8 @@ export function createHubLink(deps) {
     },
     async 'clip-remove'(data) {
       if (!(typeof data.id === 'string' && CLIPPING_ID_RE.test(data.id))) return { status: 400, body: { ok: false, error: 'id must be a clipping id' } };
+      // only an essay on the Not reading shelf can be taken off (the shelf is where "read" now lives)
+      if (deps.library && deps.library.shelfOf && deps.library.shelfOf(data.id) !== 'not-reading') return { status: 409, body: { ok: false, error: 'not on Not reading', say: 'Only an essay on Not reading can be removed.' } };
       const r = deps.clipper ? deps.clipper.remove(data.id) : { ok: false, status: 404, error: 'not found' };
       if (!r.ok) return { status: r.status, body: { ok: false, error: r.error, say: CLIP_FAILURES[r.error] || '' } };
       if (deps.library && deps.library.dropBookmarks) deps.library.dropBookmarks(data.id);   // its bookmarks leave with it (library-bookmarks.json)
@@ -892,7 +894,8 @@ export function createHubLink(deps) {
       const offset = data.offset === undefined ? 0 : data.offset, limit = data.limit === undefined ? 30 : data.limit;
       if (!Number.isInteger(offset) || offset < 0 || !Number.isInteger(limit) || limit < 1) return { status: 400, body: { ok: false, error: 'offset and limit must be whole numbers' } };
       if (data.shelf !== undefined && !LIBRARY_SHELVES.includes(data.shelf)) return { status: 400, body: { ok: false, error: `shelf must be one of ${LIBRARY_SHELVES.join(', ')}` } };
-      return { status: 200, body: { ok: true, ...deps.library.list({ offset, limit, ...(data.shelf === undefined ? {} : { shelf: data.shelf }) }) } };
+      if (data.kind !== undefined && !LIBRARY_LIST_KINDS.includes(data.kind)) return { status: 400, body: { ok: false, error: `kind must be one of ${LIBRARY_LIST_KINDS.join(', ')}` } };
+      return { status: 200, body: { ok: true, ...deps.library.list({ offset, limit, ...(data.shelf === undefined ? {} : { shelf: data.shelf }), ...(data.kind === undefined ? {} : { kind: data.kind }) }) } };
     },
     async 'library-doc'(data) {
       if (!deps.library) return { status: 404, body: { ok: false, error: 'not found' } };
@@ -960,7 +963,10 @@ export function createHubLink(deps) {
 
     async 'library-shelf'(data) {
       if (!deps.library) return { status: 404, body: { ok: false, error: 'not found' } };
-      if (!(typeof data.key === 'string' && /^[0-9a-f]{40}$/.test(data.key))) return { status: 400, body: { ok: false, error: 'key required' } };
+      // (a book or paper by its record key, or an essay by its clipping id)
+      if (!(typeof data.key === 'string' && /^(?:[0-9a-f]{40}|[0-9a-f]{16})$/.test(data.key))) return { status: 400, body: { ok: false, error: 'key required' } };
+      // no shelf asked for: which shelf it is on now
+      if (data.shelf === undefined) return deps.library.known(data.key) ? { status: 200, body: { ok: true, shelf: deps.library.shelfOf(data.key) } } : { status: 404, body: { ok: false, error: 'unknown', say: HUB_LINK_SAY['unknown-library'] } };
       const r = deps.library.setShelf(data.key, data.shelf);
       return r.code ? { status: r.code === 'unknown' ? 404 : 400, body: { ok: false, error: r.code, ...(r.code === 'unknown' ? { say: HUB_LINK_SAY['unknown-library'] } : {}) } } : { status: 200, body: { ok: true, shelf: r.shelf } };
     },

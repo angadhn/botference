@@ -45,6 +45,8 @@ const Anchor = createRequire(import.meta.url)('./extension/anchor.js');
 
 /** What a record may be to be in the Library: books and papers only (never an article, a Google Doc or the library conversation). */
 export const LIBRARY_KINDS = Object.freeze(['book', 'pdf']);
+/** The kinds a Library list can be asked for (one named list): `essay` is a clipping, `book` a book, `pdf` a paper; no kind asked = all of them. */
+export const LIST_KINDS = Object.freeze(['essay', 'book', 'pdf']);
 /** Every size, one list. A section's text, a thread's words, a list page, a figure: each answer is cut or refused at these. */
 /** The two shelves, one named list; a document with no stored shelf is on the first. */
 export const SHELVES = Object.freeze(['reading', 'not-reading']);
@@ -159,25 +161,33 @@ export function createLibrary({ store, blocksOf = () => ({ blocks: [], cut: fals
   const isOpen = t => t && !store.isResolved(t) && !t.deleted;
 
   // ---- the list ----
-  function list({ offset = 0, limit = LIBRARY_LIMITS.page, shelf } = {}) {
+  function list({ offset = 0, limit = LIBRARY_LIMITS.page, shelf, kind } = {}) {
     const idx = store.readIndex();
     const shelves = readJson(shelvesFile, {}) || {};
     const rows = Object.entries(idx)
       .filter(([, v]) => v && LIBRARY_KINDS.includes(v.kind) && !v.owner_only && v.url !== store.LIBRARY_URL)
+      .filter(([, v]) => kind === undefined || v.kind === kind)
       .filter(([k]) => shelf === undefined || shelfOf(k, shelves) === shelf)
       .sort((a, b) => String(b[1].updated_at || '').localeCompare(String(a[1].updated_at || '')));
+    // the essays (clippings the allow-list lists) come after the books and papers; only the kinds and the shelf asked for
+    const essays = (kind === undefined || kind === 'essay') && clips && clips.all ? clips.all().filter(e => shelf === undefined || shelfOf(e.id, shelves) === shelf) : [];
     const n = Math.max(1, Math.min(Number(limit) || LIBRARY_LIMITS.page, LIBRARY_LIMITS.page));
     const from = Math.max(0, Number(offset) || 0);
     const places = readJson(placesFile, {}) || {};
-    const pageKeys = rows.slice(from, from + n).map(([k]) => k);
+    const bookRows = rows.slice(from, from + n);
+    const pageKeys = bookRows.map(([k]) => k);
     const freeable = shelf === 'not-reading' && sizes ? sizes(pageKeys) : {};
-    const shown = rows.slice(from, from + n).map(([key, v]) => {
+    const total = rows.length + essays.length;
+    const essayFrom = Math.max(0, from - rows.length), essayTake = Math.max(0, from + n - rows.length) - essayFrom;
+    const essayRows = essays.slice(essayFrom, essayFrom + essayTake).map(e => ({ key: e.id, title: line(e.title, LIBRARY_LIMITS.titleChars) || '(untitled)', ...(e.author ? { author: line(e.author, LIBRARY_LIMITS.authorChars) } : {}), kind: 'essay',
+      shelf: shelfOf(e.id, shelves), has_text: true, open_threads: 0 }));
+    const shown = bookRows.map(([key, v]) => {
       const page = store.readPageByKey(key);
       const open = page ? (page.threads || []).filter(isOpen).length : 0;
       return { key, title: line(v.title, LIBRARY_LIMITS.titleChars) || '(untitled)', ...(v.author ? { author: line(v.author, LIBRARY_LIMITS.authorChars) } : {}), kind: v.kind,
         shelf: shelfOf(key, shelves), ...(store.holdingOf(key) === 'trimmed' ? { holding: 'trimmed' } : (freeable[key] > 0 ? { freeable: freeable[key] } : {})), ...(places[key] && places[key].label ? { place: line(places[key].label, 90) } : {}), open_threads: open, has_text: store.hasSnapshot(key) && textSections(docOf(key)).length > 0, updated_at: String(v.updated_at || '') };
     });
-    return { total: rows.length, next: from + n < rows.length ? from + n : null, books: shown };
+    return { total, next: from + n < total ? from + n : null, books: [...shown, ...essayRows] };
   }
 
   // ---- placing threads in the text ----
@@ -409,13 +419,13 @@ export function createLibrary({ store, blocksOf = () => ({ blocks: [], cut: fals
   }
 
   // ---- the shelf ----
+  // (a book or paper by its record key, or an essay by its clipping id: the one identity function says which, and that it is still there)
   function setShelf(key, shelf) {
     if (!SHELVES.includes(shelf)) return { code: 'bad-shelf' };
-    const page = pageOf(key);
-    if (!kindOk(page)) return { code: 'unknown' };
+    if (identityKind(key) === 'clipping' ? !identityLive(key) : !kindOk(pageOf(key))) return { code: 'unknown' };
     const all = readJson(shelvesFile, {}) || {};
     const idx = store.readIndex();
-    for (const k of Object.keys(all)) if (!idx[k]) delete all[k];
+    for (const k of Object.keys(all)) if (!identityLive(k, idx)) delete all[k];
     if (shelf === DEFAULT_SHELF) delete all[key]; else all[key] = shelf;
     writeJson(shelvesFile, all, { mode: 0o600 });
     return { ok: true, shelf };
@@ -460,5 +470,5 @@ export function createLibrary({ store, blocksOf = () => ({ blocks: [], cut: fals
     return { ok: true, url: page.url, anchor, text: rawOf(sec) };
   }
 
-  return { has: key => kindOk(pageOf(key)), list, doc, section, figure, getPlace, setPlace, bookmark, bookmarksOf, dropBookmarks, setShelf, shelfOf, bind, docOf };
+  return { has: key => kindOk(pageOf(key)), known: key => (identityKind(key) === 'clipping' ? identityLive(key) : kindOk(pageOf(key))), list, doc, section, figure, getPlace, setPlace, bookmark, bookmarksOf, dropBookmarks, setShelf, shelfOf, bind, docOf };
 }

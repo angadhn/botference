@@ -89,6 +89,21 @@ await test('CLIPPING: markdown and its plain text, paged; anything not on the li
   assert.equal((await send('clipping', { id: ID1, page: 2 })).status, 400);
 });
 
+await test('ONE LIBRARY: an essay is listed with a kind and a shelf; it moves between shelves; it can be taken off its list only from Not reading', async () => {
+  const ZERO = C.clippingId('Ships zero.md');
+  const l = await send('library', { kind: 'essay' });
+  assert.equal(l.status, 200);
+  assert.ok(l.json.books.some(b => b.key === ZERO && b.kind === 'essay' && b.shelf === 'reading'));
+  assert.equal((await send('library', { kind: 'novel' })).status, 400);
+  assert.equal((await send('library-shelf', { key: ZERO })).json.shelf, 'reading');
+  const refused = await send('clip-remove', { id: ZERO });
+  assert.equal(refused.status, 409, 'not from Currently reading'); assert.match(refused.json.say, /Not reading/);
+  assert.equal((await send('library-shelf', { key: ZERO, shelf: 'not-reading' })).json.shelf, 'not-reading');
+  assert.ok((await send('library', { kind: 'essay', shelf: 'not-reading' })).json.books.some(b => b.key === ZERO));
+  assert.equal((await send('library-shelf', { key: ZERO, shelf: 'reading' })).status, 200);
+  assert.equal((await send('library-shelf', { key: 'dddddddddddddddd', shelf: 'reading' })).status, 404);
+});
+
 await test('A REPLY TO A CLIPPING: checked against its text, filed on the SOURCE page record, published by the web-page path; earlier names it', async () => {
   const bad = await send('reply', { rid: 'rid-clip-bad-01', clipping: ID1, quote: 'words that are not in the clipping at all', comment: 'x', intent: 'draft' });
   assert.deepEqual([bad.status, bad.json.reason], [422, 'not-in-clipping']);

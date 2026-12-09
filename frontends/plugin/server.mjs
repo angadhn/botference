@@ -3443,6 +3443,8 @@ const hubLibrary = createLibrary({ store, blocksOf: hubBlocksOf, sizes: keys => 
     const get = id => { const s = clippingSettings(); return s ? findClipping(s, id) : null; };
     return {
       live: id => !!get(id),
+      // every listed essay, once (the Library's Essays): id, title, author
+      all: () => { const s = clippingSettings(); if (!s) return []; const seen = new Set(), out = []; for (const col of listClippings(s).collections) for (const c of col.clippings) if (!seen.has(c.id)) { seen.add(c.id); out.push({ id: c.id, title: c.title, author: c.author }); } return out; },
       page: (id, n) => { const c = get(id); return c && Number.isInteger(n) && n >= 1 && n <= c.splitInfo.parts.length ? c.splitInfo.parts[n - 1].text : null; },
       // where a (part, offset) is in the whole plain text, which does not depend on how the essay is split; and where an older one is now
       whole: (id, n, off) => { const c = get(id); return c ? wholeOf(c.splitInfo, n, off) : null; },

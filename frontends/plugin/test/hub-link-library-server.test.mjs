@@ -134,7 +134,7 @@ await test('library-shelf: set, filtered list, shown in the document; bad shelf,
   assert.deepEqual((await send('library', { shelf: 'reading' })).json.books.map(b => b.key), [pdfKey]);
   assert.equal((await send('library-doc', { key: bookKey })).json.shelf, 'not-reading');
   assert.equal((await send('library-shelf', { key: bookKey, shelf: 'done' })).status, 400);
-  assert.equal((await send('library-shelf', { key: bookKey })).status, 400);
+  assert.equal((await send('library-shelf', { key: bookKey })).json.shelf, 'not-reading', 'no shelf given: it says which shelf it is on');
   assert.equal((await send('library', { shelf: 'done' })).status, 400);
   assert.equal((await send('library-shelf', { key: '../x', shelf: 'reading' })).status, 400);
   assert.equal((await send('library-shelf', { key: '0'.repeat(40), shelf: 'reading' })).status, 404);

@@ -15330,3 +15330,10 @@ Routes (read only; each answer is bounded by `LIBRARY_LIMITS`; they have a reque
   `whole`; an old one (part + offset) is read under the old size split, then found again by its snippet when the words moved. One that cannot be
   found is listed with `lost: true`, never dropped. `facts.rev` includes `split-v2`, so a Hub that kept parts under the old cut drops them.
 - A `clipping` answer is long (markdown and text of the whole page); the Hub reads it up to `LONG_ANSWERS.clipping`.
+
+### One Library: essays with the books and papers (`hub-library.mjs`, routes `library`, `library-shelf`, `clip-remove`)
+- `library` lists essays (clippings the allow-list lists; `kind: 'essay'`, key = the 16-hex clipping id) after the books and papers, one running offset; `kind` (`LIST_KINDS`: `essay`,
+  `book`, `pdf`) narrows it, `shelf` narrows it. `library-shelf` takes a record key OR a clipping id (the one identity function) and, with no `shelf`, says which shelf it is on.
+- An essay's shelf is kept in the same `library-shelves.json`; an entry for an essay no longer listed is dropped at the next write.
+- `clip-remove` takes an essay off its list only when it is on `not-reading` (409 with a plain sentence otherwise). Free up space stays for books and papers.
+- The Hub moves its old per-essay Read mark onto the shelves once (an essay marked read goes to `not-reading`); the Hub's read record is kept (the Archive and `reading-mark` still read it).
