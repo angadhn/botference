@@ -76,6 +76,7 @@ export const RELEASE_SAY = Object.freeze({
 /** What the thread says when the passage a rerun wrote could not be put in the note's entry (kept per thread in the sidecar: `says`). */
 export const NOTE_SAY = Object.freeze({
   hand: 'Your notes were edited by hand, so the passage there was not changed.',
+  lost: 'The earlier passage could not be found in your notes, so the passage there was not changed.',
   published: 'The published notes still show the earlier passage; it changes when you next publish.'
 });
 export const NOTE_LIMITS = Object.freeze({ titleChars: 120, entries: 1000, noteChars: 400_000, pending: 50 });
@@ -128,17 +129,34 @@ export function citationOf(page, thread, kind = page && page.kind) {
   return line || link ? `— ${[line, link].filter(Boolean).join(' · ')}` : '';
 }
 
-/** One comment as the entry the note gets. → { ok: true, block, generated, silent } | { ok: false, why, wait? } (`wait`: an agent passage not written yet: ask again later) */
-export function entryOf({ page, thread, home, kind }) {
+/** The citation of a book's passage as the first version of this module wrote it (until aa46c25): `ch. <the chapter file's place in the EPUB>, <title>`. Used ONLY
+ *  to recognise an entry written then (backfillBlocks); nothing is written with it. A paper's citation never changed. */
+export function legacyCitationOf(page, thread, kind = page && page.kind) {
+  if (kind !== 'book') return citationOf(page, thread, kind);
+  const meta = (page && page.article_meta) || {};
+  const title = plain(meta.title || (page && page.title) || '');
+  const author = plain(meta.author || '');
+  const parts = [];
+  if (author) parts.push(author);
+  if (title) parts.push(`*${title}*`);
+  const n = Number(thread && thread.chapter_no) > 0 ? `ch. ${Number(thread.chapter_no)}` : '';
+  const where = [n, plain((thread && thread.section) || '')].filter(Boolean).join(', ');
+  if (where) parts.push(where);
+  return parts.length ? `— ${parts.join(', ')}` : '';
+}
+
+/** One comment as the entry the note gets. → { ok: true, block, generated, silent } | { ok: false, why, wait? } (`wait`: an agent passage not written yet: ask again later)
+ *  `form` 'old' and `escape` are for recognising entries written earlier (backfillBlocks): the first citation form, and one of ESCAPES in place of the site's own. */
+export function entryOf({ page, thread, home, kind, form = 'now', escape: only }) {
   const first = (thread.msgs || []).find(m => m && m.kind !== 'tools');
   if (!isPublishableMsg(first)) return { ok: false, why: 'a comment addressed to an agent, or not typed by you, is not added to your notes' };
-  const escape = ESCAPES.includes(home && home.escape) ? home.escape : DEFAULT_ESCAPE;
+  const escape = ESCAPES.includes(only) ? only : ESCAPES.includes(home && home.escape) ? home.escape : DEFAULT_ESCAPE;
   const r = ownText(first, { escape, titleFrom: 'words' });
   if (r.blocked.length) return { ok: false, why: r.blocked[0], wait: r.blocked.some(b => /not written yet/.test(b)) };
   const words = r.parts ? r.parts.filter(Boolean).join('\n\n') : r.text;
   if (!words) return { ok: false, why: 'that comment has no words' };
   const quote = clean(thread.quote).trim();
-  const cite = quote ? citationOf(page, thread, kind) : '';
+  const cite = quote ? (form === 'old' ? legacyCitationOf(page, thread, kind) : citationOf(page, thread, kind)) : '';
   const quoted = quote ? [quoteBlock(quote, { escape }), cite ? `>\n> ${cite}` : ''].filter(Boolean).join('\n') : '';
   return { ok: true, block: [quoted, words].filter(Boolean).join('\n\n'), generated: r.generated, silent: [...new Set(r.bareLinks || [])] };
 }
@@ -161,6 +179,60 @@ function withoutKeyBlocks(front) {
     out.push(l);
   }
   return out;
+}
+
+// ---- ENTRIES WRITTEN BEFORE `block` WAS KEPT ---------------------------------------------------------------------------------------------------------------------
+// An entry added before the module kept its exact text (`block`) cannot be found again in the note, so a rewritten passage could not be put in place. The text is
+// recovered ONCE (backfillBlocks, below) and only when the note is provably the module's own writing, by one of two proofs; both end in a cut of the body that is
+// checked to give the body back exactly. These two functions are the checks; they read nothing but their arguments.
+const JOIN = '\n\n';
+/** PROOF A, the body is exactly what the module itself would write for these entries. `candidates[k]`: the texts entry k may have been written as (one for an entry that
+ *  already has its block). The body is compared after normalising trailing whitespace only. → the matched text of each entry, in order | null */
+export function matchRendered(body, candidates) {
+  const text = String(body).replace(/\s+$/, '');
+  let pos = 0;
+  const out = [];
+  for (let k = 0; k < candidates.length; k++) {
+    const last = k === candidates.length - 1;
+    const hit = candidates[k].find(c => { const t = last ? String(c).replace(/\s+$/, '') : String(c); return t && text.startsWith(t, pos) && (last ? pos + t.length === text.length : text.startsWith(JOIN, pos + t.length)); });
+    if (hit === undefined) return null;
+    const t = last ? String(hit).replace(/\s+$/, '') : String(hit);
+    out.push(t);
+    pos += t.length + (last ? 0 : JOIN.length);
+  }
+  return pos === text.length && out.join(JOIN) === text ? out : null;
+}
+/** PROOF B's cut: the body of a note that is the module's own writing, cut into its entries. Entries are joined by a blank line and each begins with its quote block when
+ *  it has one, so entry k ends where entry k+1 begins: at the ONE place after k's own beginning where a blank line is followed by k+1's beginning (its stored block, or
+ *  its quote block). `entries[k]`: { block?: string, quotes: [the quote blocks the entry may begin with; none when its comment quotes nothing] }. An entry whose
+ *  beginning cannot be told, a boundary found twice or not at all, or a cut that does not join back to the body exactly: null (nothing is backfilled). → the text of each entry | null */
+export function cutByEntries(body, entries) {
+  const text = String(body).replace(/\s+$/, '');
+  const begins = (e, at) => (e.block ? text.startsWith(e.block, at) : e.quotes.some(q => text.startsWith(q, at)));
+  let pos = 0;
+  const out = [];
+  for (let k = 0; k < entries.length; k++) {
+    const e = entries[k];
+    if (!begins(e, pos) && !(e.quotes.length === 0 && !e.block)) return null;
+    if (e.block) { if (!text.startsWith(e.block, pos)) return null; }
+    let end;
+    if (k === entries.length - 1) end = text.length;
+    else {
+      const n = entries[k + 1];
+      const marks = n.block ? [n.block] : n.quotes;
+      if (!marks.length) return null;
+      const own = e.block ? e.block.length : Math.max(0, ...e.quotes.filter(q => text.startsWith(q, pos)).map(q => q.length));
+      const at = new Set();
+      for (const m of marks) for (let i = text.indexOf(JOIN + m, pos + own); i >= 0; i = text.indexOf(JOIN + m, i + 1)) at.add(i);
+      if (at.size !== 1) return null;
+      end = [...at][0];
+    }
+    const block = text.slice(pos, end);
+    if (!block || (e.block && block !== e.block)) return null;
+    out.push(block);
+    pos = end + (k === entries.length - 1 ? 0 : JOIN.length);
+  }
+  return pos === text.length && out.join(JOIN) === text ? out : null;
 }
 const titleLine = t => `title: ${yamlString(t)}`;
 function setLine(front, re, line) {
@@ -212,6 +284,61 @@ export function createLibraryNotes({ store, home = () => { const v = validateHom
   const rel = (S, name) => path.relative(S.top, path.join(S.folder, name));
   const exists = (S, r) => !!r.file && fs.existsSync(path.join(S.top, r.file));
   const textOf = (S, r) => { try { return fs.readFileSync(path.join(S.top, r.file), 'utf8'); } catch { return null; } };
+
+
+  // ---- BACKFILL of `block` (see ENTRIES WRITTEN BEFORE `block` WAS KEPT) ----
+  // WHEN: a document with a note file and at least one entry without its block. WHAT: each such entry's `block` is stored, nothing else is changed (the note file is not
+  // touched). ONLY IF the note is provably the module's own writing, by either:
+  //   A  the note's body is exactly what the module itself would write for its entries, each rendered from the record (the citation in its current form or the first one,
+  //      `ch. <file position>, <title>`; the site's escaping or the other; the brace-escaped maths as written) joined by a blank line, trailing whitespace the only thing
+  //      not compared; the entries are then those renderings;
+  //   B  every commit that touched the note file in the site checkout has a subject starting "Notes on a saved document:" and the working file is HEAD's (so a hand edit,
+  //      committed or not, or any other tool's commit, rules it out); the body is then cut at the entry boundaries (cutByEntries), which must give the body back exactly.
+  // Otherwise nothing is stored and the note is left as it is: a rewrite then says why (refreshNow). IDEMPOTENT: an entry with a block is never touched, and a document that
+  // fails is not examined again until its note changes (`unhealed`, in memory). → true when blocks were stored.
+  const unhealed = new Map();
+  const machineHistory = (S, r) => {
+    try {
+      git(['ls-files', '--error-unmatch', '--', r.file], S.top);
+      const subjects = git(['log', '--format=%s', '--', r.file], S.top).split('\n').filter(Boolean);
+      return subjects.length > 0 && subjects.every(x => x.startsWith('Notes on a saved document:')) && git(['status', '--porcelain', '--', r.file], S.top).trim() === '';
+    } catch { return false; }
+  };
+  function backfillBlocks(key) {
+    const page = pageOf(key);
+    const S = home();
+    if (!page || !S) return false;
+    const all = read();
+    const r = all[key];
+    if (!r || !r.file || !(r.entries || []).some(e => !e.block)) return false;
+    const cur = textOf(S, r);
+    const parts = cur === null ? null : splitNote(cur);
+    if (!parts) return false;
+    const fingerprint = `${sha(cur)}:${r.entries.length}`;
+    if (unhealed.get(key) === fingerprint) return false;
+    const kind = store.kindOf(page);
+    const threadOf = e => (page.threads || []).find(x => x.id === e.thread);
+    const escapes = [...new Set([ESCAPES.includes(S.escape) ? S.escape : DEFAULT_ESCAPE, ...ESCAPES])];
+    const rendered = e => {
+      const thread = threadOf(e);
+      const out = new Set();
+      if (thread) for (const form of ['now', 'old']) for (const escape of escapes) { const x = entryOf({ page, thread, home: S, kind, form, escape }); if (x.ok) out.add(x.block); }
+      return [...out];
+    };
+    let blocks = matchRendered(parts.body, r.entries.map(e => (e.block ? [e.block] : rendered(e))));
+    if (!blocks && machineHistory(S, r)) {
+      blocks = cutByEntries(parts.body, r.entries.map(e => {
+        const thread = threadOf(e);
+        const quote = thread ? clean(thread.quote).trim() : '';
+        return { block: e.block || '', quotes: quote ? escapes.map(escape => quoteBlock(quote, { escape })) : [] };
+      }));
+    }
+    if (!blocks) { unhealed.set(key, fingerprint); return false; }
+    all[key] = { ...r, entries: r.entries.map((e, k) => (e.block ? e : { ...e, block: blocks[k] })) };
+    write(all);
+    unhealed.delete(key);
+    return true;
+  }
 
   // ---- a publish's outcome, derived from its queue entry (never a mode of its own) ----
   /** Is the publish this record started still going (queued, running, or failed where the site may have published and the queue waits for the owner)? */
@@ -286,6 +413,7 @@ export function createLibraryNotes({ store, home = () => { const v = validateHom
     const S = home();
     if (!S) return { available: false };
     settle(key);
+    backfillBlocks(key);
     const r = rec(read(), key, page);
     const has = exists(S, r);
     const url = has && S.drafts_url && r.id && r.phase === 'draft' ? draftsUrlFor(S.drafts_url, { permalink: `/b/${r.id}`, slug: path.basename(r.file, '.md'), id: r.id }) : '';
@@ -391,6 +519,7 @@ export function createLibraryNotes({ store, home = () => { const v = validateHom
       const S = home();
       if (!S) return { ok: false, code: 'no-site', say: 'No site is set up for your notes.' };
       settle(key);
+      backfillBlocks(key);
       const all = read();
       const r = rec(all, key, page);
       const queue = [...new Set([...r.pending, String(threadId)])].filter(t => !r.entries.some(e => e.thread === t));
@@ -461,8 +590,8 @@ export function createLibraryNotes({ store, home = () => { const v = validateHom
 
   /** A comment's agent passage was written AGAIN (a rerun, or its instruction reworded and run): the comment's entry in the note is made again from the thread
    *  as it now stands, IN PLACE (the same entry, the same place; never a second one), and `blyg_generated` / `blyg_figures` are written again from the entries.
-   *  The old block is found by its exact words (kept on the entry when it was added); where it cannot be found exactly (the owner edited the note), the note is
-   *  left alone and the thread says so. A published note is changed on the draft side only (its file here, until the next publish) and the thread says the
+   *  The old block is found by its exact words (kept on the entry when it was added; an entry from before that is given its block first, backfillBlocks, when the
+   *  note is provably the module's own); where it cannot be found exactly the note is left alone and the thread says why: edited by hand, or not found. A published note is changed on the draft side only (its file here, until the next publish) and the thread says the
    *  published one still shows the earlier passage. A comment that is not an entry of the note: nothing to do. */
   function refreshNow(key, threadId) {
     return (async () => {
@@ -472,6 +601,7 @@ export function createLibraryNotes({ store, home = () => { const v = validateHom
       const S = home();
       if (!S) return { ok: true, changed: 0 };
       settle(key);
+      backfillBlocks(key);
       const all = read();
       const r = rec(all, key, page);
       const i = r.entries.findIndex(e => e.thread === String(threadId));
@@ -486,7 +616,12 @@ export function createLibraryNotes({ store, home = () => { const v = validateHom
       const cur = exists(S, r) ? textOf(S, r) : null;
       const parts = cur === null ? null : splitNote(cur);
       const found = old && parts ? parts.body.split(old).length - 1 : 0;
-      if (found !== 1 || handEdited(S, r)) { keepSay('hand'); return { ok: false, code: 'hand-edited', say: NOTE_SAY.hand }; }
+      // TWO DIFFERENT REFUSALS: the note is not what this module last wrote (the owner edited it: `hand`), or it is and the earlier passage is still not to be found
+      // exactly once (`lost`: say so, never blame the owner)
+      if (found !== 1 || handEdited(S, r)) {
+        const byHand = cur !== null && ((!!r.ours && sha(cur) !== r.ours) || handEdited(S, r));
+        const why = byHand ? 'hand' : 'lost'; keepSay(why); return { ok: false, code: why === 'hand' ? 'hand-edited' : 'not-found', say: NOTE_SAY[why] };
+      }
       const problem = guard(S, r.file);
       if (problem) return { ok: false, code: 'not-staged', say: problem };
       const entries = r.entries.map((x, k) => (k === i ? { ...x, generated: e.generated, silent: e.silent, block: e.block } : x));
