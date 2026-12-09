@@ -4793,7 +4793,7 @@ export function handler(req, res) {
       return readBody(req, res, data => {
         const page = pageOf(req, res, data);
         if (!page) return;
-        const r = blygPublish.earlierOf({ page, threadId: String(data.thread_id || '') });
+        const r = blygPublish.earlierOf({ page, threadId: String(data.thread_id || ''), busy: hubLinkPageBusy(page.url) });
         return r.ok ? ok(res, { earlier: r.earlier, own: r.own }) : fail(res, r.status, r.error);
       });
     }

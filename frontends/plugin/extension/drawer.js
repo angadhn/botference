@@ -8970,12 +8970,11 @@ ${bubbleShellHtml()}`;
       'order-down': (btn, target) => moveThreadOrder(target, 1),
       'pub-open': (btn, target) => pubOpen(target),
       'pub-open-upto': (btn, target) => pubOpen(target, btn.dataset.ts),
-      'pub-scope': (btn, t, e) => pubStart(btn.dataset.scope, e),
+      'pub-scope': (btn, t, e) => pubStart(btn.dataset.scope, e, btn.dataset.join || ''),
       'pub-prompts': (btn) => { if (D.pub.view === 'choosing') pubPrompts(btn.checked ? 'shown' : 'locked'); },
       // a post changed outside the plugin: keep it (nothing is written) or replace it (the start again, with outside: 'replace')
       'pub-outside-keep': () => { if (D.pub.view === 'choosing' && D.pub.outside !== 'none') pubClose(); },
       'pub-outside-replace': (btn, t, e) => { if (D.pub.view === 'choosing' && D.pub.outside !== 'none') { pubOutside('replacing'); pubStart(D.pub.scope || 'one', e); } },
-      'pub-join': (btn) => { if (D.pub.view === 'choosing' && D.pub.join !== 'none' && D.pub.join !== btn.dataset.join) { pubJoin(btn.dataset.join); paintPub(); } },
       'pub-confirm': (btn, t, e) => pubAct('confirm', e),
       'pub-cancel': () => pubAct('cancel'),
       'pub-retry': (btn, t, e) => pubAct('retry', e),
@@ -11586,9 +11585,14 @@ ${bubbleShellHtml()}`;
     const pubWordsFor = (t, extent) => CFG.pubWords(extent || D.pub.extent, pubSingle(t));
     const pubCap = s => s.charAt(0).toUpperCase() + s.slice(1);
     async function pubOpen(id, upto) {
-      if (!D.owner || D.pub.view !== 'closed') return;
+      if (!D.owner) return;
+      // a one-click publish this drawer started goes through with its dialog out of the way (pubQuiet) while the view is still
+      // working/running: the plane on another thread then steps it into the background (the run goes on, the chip says so) and opens
+      // its own dialog, which says the post goes out after it. (Before, this press returned here with nothing said.)
+      if (D.pub.view !== 'closed' && pubQuiet()) pubGo('closed', { error: '' });
+      if (D.pub.view !== 'closed') { setFootNote('error', 'Another publish dialog is open. Close it, then press Publish again.'); return; }
       const t = ((D.page && D.page.threads) || []).find(x => x && x.id === id);
-      if (!t || !pubThreadOk(t)) return;
+      if (!t || !pubThreadOk(t)) { setFootNote('error', 'That comment cannot be published as it is: Publish needs your own words in it.'); return; }
       pubJoin('none');
       pubExtent(upto ? 'upto' : 'whole', upto);
       { const framed = pubFramed(); if (framed) { pubGo('problem', { thread: id, error: framed, run: null, opener: 'plane' }); return; } }
@@ -11621,7 +11625,7 @@ ${bubbleShellHtml()}`;
         const facts = x => ({ prompts: PROMPT_CHOICES.indexOf(x && x.prompts) !== -1 ? x.prompts : 'locked', agent_text: !!(x && x.agent_text === true) });
         D.pub.own = e && e.ok && e.own && typeof e.own === 'object' ? facts(e.own) : null;
         if (!pubPublished(t) && e && e.ok && e.earlier && typeof e.earlier === 'object') {
-          earlier = { title: String(e.earlier.title || ''), version: Number(e.earlier.version) || 1, post: String(e.earlier.post || ''), ...facts(e.earlier) };
+          earlier = { title: String(e.earlier.title || ''), version: Number(e.earlier.version) || 1, post: String(e.earlier.post || ''), pending: e.earlier.pending === true, ...facts(e.earlier) };
         } }
       if (earlier) { pubJoin('add'); D.pub.earlier = earlier; }
       // (a run going on in the background stays known: its chip and the header's mark keep saying it)
@@ -11767,8 +11771,16 @@ ${bubbleShellHtml()}`;
       // (a scroll of the page behind, inertial or not, that does not move the buttons changes nothing)
       for (const ev of ['scroll', 'resize']) window.addEventListener(ev, () => pubArmMoved(), { passive: true, capture: true });
     }
-    async function pubStart(scope, e) {
-      if (!D.owner || D.pub.view !== 'choosing' || ['one', 'above'].indexOf(scope) === -1) return;
+    // EVERY EXIT SAYS SOMETHING: in the dialog while it is showing the choice, else in the footbar. `join`: the button's own answer to
+    // "where does it go" ('add' | 'new'), applied only once the press counts; '' keeps what the dialog already has.
+    const PUB_START_STUCK = 'That press could not start a publish. Close the dialog, open Publish again and choose once more.';
+    function pubStartSays(sentence) {
+      if (D.pub.view === 'choosing') { D.pub.error = sentence; paintPub(); } else setFootNote('error', sentence);
+    }
+    async function pubStart(scope, e, join) {
+      if (!D.owner) { pubStartSays(PUB_START_STUCK); return; }
+      if (D.pub.view !== 'choosing' || ['one', 'above'].indexOf(scope) === -1 || (join && ['add', 'new'].indexOf(join) === -1)
+        || (join === 'add' && !D.pub.earlier) || (join && D.pub.join === 'none')) { pubStartSays(PUB_START_STUCK); return; }
       { const framed = pubFramed(); if (framed) { D.pub.error = framed; paintPub(); return; } }
       const early = pubArmRefusal();
       if (early) { D.pub.error = early; paintPub(); return; }
@@ -11776,17 +11788,20 @@ ${bubbleShellHtml()}`;
       if (over) { pubGo('problem', { error: over, run: null }); return; }
       D.pub.error = '';
       const thread = D.pub.thread;
-      const join = D.pub.join === 'none' ? '' : D.pub.join;
+      // the button pressed is the answer: set through the one setter (a tick on "show my prompts" is kept, any other box starts from the
+      // choice's own default)
+      if (join && D.pub.join !== join) { pubJoin(join); if (D.pub.prompts !== 'shown') pubPromptsReset(); }
+      const joined = D.pub.join === 'none' ? '' : D.pub.join;
       // adding: the post the dialog named, so the companion adds to that one or to none
-      const shownPost = join === 'add' && D.pub.earlier ? { post: D.pub.earlier.post, post_version: String(D.pub.earlier.version) } : {};
+      const shownPost = joined === 'add' && D.pub.earlier ? { post: D.pub.earlier.post, post_version: String(D.pub.earlier.version) } : {};
       const replacing = D.pub.outside === 'replacing';
       const looking = D.pub.opener === 'look';
       // (read while the box is still the choosing one: the owner saw it, ticked or not, or saw no box at all)
       const promptsNow = pubPromptsOffered() ? D.pub.prompts : '';
-      if (!pubGo('starting', { scope, opener: 'start' })) return;
+      if (!pubGo('starting', { scope, opener: 'start' })) { pubStartSays(PUB_START_STUCK); return; }
       let r = null;
       const cut = D.pub.extent === 'upto' && D.pub.upto ? { extent: 'upto', upto: D.pub.upto } : {};
-      try { r = await cb('onBlygPublish')('start', { thread_id: thread, scope, confirm: D.pub.shown, ...(join ? { join } : {}), ...shownPost, ...(replacing ? { outside: 'replace' } : {}), ...cut, ...(looking ? { look: 'yes' } : {}), prompts: promptsNow }); } catch (_) { r = null; }
+      try { r = await cb('onBlygPublish')('start', { thread_id: thread, scope, confirm: D.pub.shown, ...(joined ? { join: joined } : {}), ...shownPost, ...(replacing ? { outside: 'replace' } : {}), ...cut, ...(looking ? { look: 'yes' } : {}), prompts: promptsNow }); } catch (_) { r = null; }
       pubHeard(r);
       // ACCEPTED INTO THE QUEUE: the dialog steps out of the way at once; the thread's chip says its place
       if (r && r.ok && r.queued) {
@@ -11981,22 +11996,25 @@ ${bubbleShellHtml()}`;
               <p>${look ? `This makes version ${v} of your post. Nothing is published yet: first you will see it.` : `This publishes version ${v} of your post now.`}</p>
               ${pubPromptsHtml()}<div class="pubbtns"><button class="pbtn primary" type="button" data-act="pub-scope" data-scope="one">${look ? 'Prepare version ' + v : 'Publish version ' + v}</button>${closeBtn}</div>`;
           }
-          // an earlier post from this page can take it: ONE choice, adding to it by default (D.pub.join)
-          const joinHtml = P.join === 'none' ? '' : `<div class="pubjoin" role="radiogroup" aria-label="Where this post goes">`
-            + ['add', 'new'].map(j => `<button class="pjoin" type="button" role="radio" aria-checked="${P.join === j ? 'true' : 'false'}" data-act="pub-join" data-join="${j}">`
-              + `${j === 'add' ? 'Add to your earlier post from this page' : 'Publish as a new post'}</button>`).join('') + '</div>';
-          if (P.join === 'add' && P.earlier) {
-            const v = (Number(P.earlier.version) || 1) + 1;
-            const named = P.earlier.title ? `“${esc(P.earlier.title)}”` : 'your earlier post';
-            const additions = pubAbove(P.thread, P.shown).length;
-            const bulk = additions ? `<p>Update the existing essay with this thread and ${additions} earlier unpublished threads, plus the latest edits and replies in its already-published threads. Uses your current thread order.</p><button class="pbtn primary" type="button" data-act="pub-scope" data-scope="above">${look ? 'Preview' : 'Update'} entire essay through this thread</button>` : '';
-            return `<h2>${esc(pubCap('Publish ' + words.head))}</h2><p class="pubq">${esc(first)}</p>${err}${lookSay}${queueSay}${joinHtml}${uptoSay}
-              <p>Updating ${named} to version ${v}. Choose how many new threads to include. ${look ? 'You will review the result before publishing.' : 'Your choice starts the update.'}</p>
-              ${bulk}<p>Or add only this thread; other unpublished threads stay private. Existing published threads are retained with their saved edits.</p>${pubPromptsHtml()}<div class="pubbtns"><button class="pbtn" type="button" data-act="pub-scope" data-scope="one">${look ? 'Preview adding' : 'Add'} only this thread</button>${closeBtn}</div>`;
-          }
+          // AN EARLIER POST FROM THIS PAGE (or the page's first post, still being published now): every button is an action that starts
+          // something, in ONE row, primary first and Close last; no radio. The button carries where it goes (data-join) and how much (data-scope).
           const n = pubAbove(P.thread, P.shown).length;
           const aboveWords = n === 1 ? '1 thread above' : n + ' threads above';
-          return `<h2>${esc(pubCap('Publish ' + words.head))}</h2><p class="pubq">${esc(first)}</p>${err}${lookSay}${queueSay}${joinHtml}${uptoSay}
+          const btn = (cls, scope, join, text) => `<button class="pbtn${cls}" type="button" data-act="pub-scope" data-scope="${scope}" data-join="${join}">${esc(text)}</button>`;
+          if (P.join !== 'none' && P.earlier) {
+            const v = (Number(P.earlier.version) || 1) + 1;
+            const named = P.earlier.title ? `“${P.earlier.title}”` : 'your earlier post';
+            const pend = !!P.earlier.pending;
+            const cap = P.earlier.title ? `“${P.earlier.title.length > 40 ? P.earlier.title.slice(0, 39) + '…' : P.earlier.title}”` : 'your earlier post';
+            const sentence = (pend ? `${named} is being published now: adding to it waits until it is out, then goes in as version ${v}. ` : `Adding to ${named} makes version ${v}. `)
+              + 'Your other unpublished threads stay private.' + (look ? ' You will review the result before it is published.' : '');
+            const row = btn(' primary', 'one', 'add', (look ? 'Preview adding to ' : 'Add to ') + cap + ` (version ${v})`)
+              + (n ? btn('', 'above', 'add', (look ? 'Preview adding this and the ' : 'Add this and the ') + aboveWords + ' to it') : '')
+              + btn('', 'one', 'new', look ? 'Preview as a new post' : 'Publish as a new post') + closeBtn;
+            return `<h2>${esc(pubCap('Publish ' + words.head))}</h2><p class="pubq">${esc(first)}</p>${err}${lookSay}${queueSay}${uptoSay}
+              <p>${esc(sentence)}</p>${pubPromptsHtml()}<div class="pubbtns">${row}</div>`;
+          }
+          return `<h2>${esc(pubCap('Publish ' + words.head))}</h2><p class="pubq">${esc(first)}</p>${err}${lookSay}${queueSay}${uptoSay}
             <p>${look ? `Turn ${esc(words.into)} into a short post on your own site. Nothing is published yet: first you will see exactly what would be.` : `Turn ${esc(words.into)} into a short post on your own site. Choosing one of these publishes it now: there is no further step.`}</p>
             ${pubPromptsHtml()}<div class="pubbtns"><button class="pbtn primary" type="button" data-act="pub-scope" data-scope="one">${esc(pubCap((look ? 'Prepare ' : 'Publish ') + words.head))}</button>
             ${n ? `<button class="pbtn" type="button" data-act="pub-scope" data-scope="above">${look ? 'This thread and the ' + aboveWords : 'Publish this thread and the ' + aboveWords}</button>` : ''}${closeBtn}</div>`;

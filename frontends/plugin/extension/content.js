@@ -2215,19 +2215,6 @@
     } catch { /* no storage: the markup shows, which is the default */ }
   }
 
-  // Where a new anchor sits in the visual order of the page: every already
-  // anchored thread that starts at or before it comes first. Orphans keep
-  // whatever slot they already had.
-  function pageOrderIndex(start) {
-    let i = 0;
-    for (const t of (PAGE && PAGE.threads) || []) {
-      const l = locs[t.id];
-      if (l && l.start <= start) i++;
-      else if (!l) i++; // orphaned/unlocated: never jump ahead of it
-    }
-    return i;
-  }
-
   // ---- is the companion there? ---------------------------------------------
   //
   // Two different facts used to be one flag, and the cheaper one kept winning.
@@ -3107,9 +3094,7 @@
           ...(mark === 'strike' ? { mark } : {}), ...(route ? { route } : {}),
           // ticked "Add to my notes on this paper/book" (a saved book or paper only; the companion checks again)
           ...(notes === true && (PAGE_KIND === 'pdf' || PAGE_KIND === 'book') ? { notes: true } : {}) };
-        // page order is the extension's knowledge, not the server's: tell it
-        // where in the stack this thread belongs (companion honours `index`)
-        if (pendingSel) body.index = pageOrderIndex(pendingSel.start);
+        // (no place in the stack is sent: a comment's number is the order it was written in, so the companion appends it; THREAD_ORDERS)
         // …and which page of the document it came off, where that is a thing
         // this document has. Absent everywhere else, so nothing about an
         // article's payload changes.

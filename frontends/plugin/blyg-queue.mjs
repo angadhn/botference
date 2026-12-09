@@ -111,6 +111,7 @@ export const PRESSED_BY = Object.freeze(['owner', 'hub-link']);
 /** Why the QUEUE took an entry out (`entry.cancelled_for`; absent: the owner cancelled it, or a later press replaced it):
  *    cannot-add  a Hub addition whose earlier post, when its turn came, was no longer the post a comment there is added to (gone,
  *                changed by hand, another post since): nothing was written; the hub link gives the reply back as a saved draft */
+export const CANNOT_ADD_SAY = 'This comment was to be added to your earlier post, but that post is not there to add to now (it did not go out, or it was changed). Nothing was published. Press Publish on the comment again to choose where it goes.';
 export const ENTRY_CANCEL_REASONS = Object.freeze(['cannot-add']);
 /** The waits before each re-run of a push whose live check failed: three tries over about five minutes (30 s, 90 s, 180 s after the failure). */
 export const VERIFY_BACKOFF_MS = Object.freeze([30_000, 90_000, 180_000]);
@@ -386,9 +387,15 @@ export function createQueue(deps) {
     if (gapsOf(e, page).some(g => g.mode === 'pending')) { moveEntry(e, 'filling', { fill_since: clock().toISOString() }); return; }
     // A HUB ADDITION is added to the earlier post AS IT STANDS NOW (an addition pressed while another to the same post was publishing
     // carries the version it saw): the same question the press asked, asked again; the post as it now is, or the entry is taken out
-    if (e.pressed_by === 'hub-link' && e.args.join === 'add' && typeof pub.earlierPublicOf === 'function') {
+    // (the same for the owner's own press in the drawer: an addition to the page's first post, pressed while that post was still being
+    // published, names it; when its turn comes it is added as that post's next version, or it FAILS saying so: never a separate post)
+    if (e.args.join === 'add' && typeof pub.earlierPublicOf === 'function') {
       const now = pub.earlierPublicOf({ page, threadId: e.thread_id });
-      if (!now || now.post !== e.args.post) { moveEntry(e, 'cancelled', { cancelled_for: 'cannot-add' }); return; }
+      if (!now || now.post !== e.args.post) {
+        if (e.pressed_by === 'hub-link') moveEntry(e, 'cancelled', { cancelled_for: 'cannot-add' });
+        else moveEntry(e, 'failed', { failure: { say: CANNOT_ADD_SAY } });
+        return;
+      }
       e.args.post_version = String(now.version);
     }
     await startEntry(e, page, { drawerText: !!got.park });

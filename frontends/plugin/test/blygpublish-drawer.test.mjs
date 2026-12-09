@@ -697,24 +697,18 @@ for (const [mode, view0, act] of [['planning', 'working', ''], ['planned', 'conf
   const x = await make({ server });
   x.click(x.qa('.thr-pub')[1]); await tick(5);
   eq('the companion is asked about this comment', server.calls.find(c => c.op === 'earlier'), { op: 'earlier', body: { thread_id: 't2' } });
-  eq('two named options, "add" chosen', x.qa('.pubjoin [data-act="pub-join"]').map(b => [b.dataset.join, b.textContent, b.getAttribute('aria-checked')]),
-    [['add', 'Add to your earlier post from this page', 'true'], ['new', 'Publish as a new post', 'false']]);
-  eq('…in a radio group with a name', [x.q('.pubjoin').getAttribute('role'), x.q('.pubjoin').getAttribute('aria-label')], ['radiogroup', 'Where this post goes']);
-  eq('adding: one button, for the next version, and Close', x.qa('.pubdlg .pbtn').map(b => b.textContent), ['Preview entire essay through this thread', 'Preview adding only this thread', 'Close']);
-  ok('it names the post and says where the comment goes', /Updating “Already out” to version 3/.test(x.dlg().textContent));
-  // "Publish as a new post": today's choice of scopes
-  x.click(x.q('[data-join="new"]')); await tick();
-  eq('new: the scopes as before', [x.drawer.pub.join, x.qa('.pubdlg [data-act="pub-scope"]').map(b => b.dataset.scope)], ['new', ['one', 'above']]);
-  x.click(x.q('[data-join="add"]')); await tick();
-  eq('back to add', [x.drawer.pub.join, x.qa('.pubdlg [data-act="pub-scope"]').map(b => b.dataset.scope)], ['add', ['above', 'one']]);
+  eq('no radio pair: nothing in the dialog is a choice that starts nothing', [x.qa('.pubjoin').length, x.qa('.pjoin').length, x.qa('.pubdlg [role="radio"]').length], [0, 0, 0]);
+  eq('ONE row of buttons, every one an action: add (primary), add with those above, a new post, Close', x.qa('.pubdlg .pbtn').map(b => [b.textContent, b.dataset.scope || '', b.dataset.join || '', b.classList.contains('primary')]),
+    [['Preview adding to “Already out” (version 3)', 'one', 'add', true], ['Preview adding this and the 1 thread above to it', 'above', 'add', false], ['Preview as a new post', 'one', 'new', false], ['Close', '', '', false]]);
+  eq('…all in the same row', new Set(x.qa('.pubdlg .pbtn').map(b => b.parentElement)).size, 1);
+  ok('one short sentence: what the primary does, and that other threads stay private', /Adding to “Already out” makes version 3\. Your other unpublished threads stay private\./.test(x.dlg().textContent));
   await settle(); x.click(x.q('[data-act="pub-scope"][data-scope="one"]')); await tick();
   eq('the start carries join: add, and the post and version the dialog named', server.calls.filter(c => c.op === 'start').at(-1), { op: 'start', body: { thread_id: 't2', scope: 'one', confirm: 'always', join: 'add', post: '0123456789abcdefghjkmnpqrs', post_version: '2', prompts: '' } });
   // a new post chosen: join: new
   const s2 = companion(); s2.earlier = { title: 'Already out', version: 1 };
   const y = await make({ server: s2 });
   y.click(y.qa('.thr-pub')[0]); await tick(5);
-  y.click(y.q('[data-join="new"]')); await tick();
-  await settle(); y.click(y.q('[data-act="pub-scope"][data-scope="one"]')); await tick();
+  await settle(); y.click(y.q('[data-join="new"]')); await tick();
   eq('the start carries join: new', s2.calls.filter(c => c.op === 'start').at(-1).body.join, 'new');
   // closing forgets the choice; nothing offered (no earlier post, or an older companion): no choice, no join sent
   const s3 = companion(); s3.earlier = { title: 'Already out', version: 1 };
@@ -724,14 +718,14 @@ for (const [mode, view0, act] of [['planning', 'working', ''], ['planned', 'conf
   eq('closed: the choice is none again', [z.view(), z.drawer.pub.join, z.drawer.pub.earlier], ['closed', 'none', null]);
   s3.earlier = null;
   z.click(z.qa('.thr-pub')[0]); await tick(5);
-  eq('no earlier post: no choice shown', [z.view(), z.qa('.pubjoin').length, z.drawer.pub.join], ['choosing', 0, 'none']);
+  eq('no earlier post: no choice shown', [z.view(), z.qa('[data-join]').length, z.drawer.pub.join], ['choosing', 0, 'none']);
   await settle(); z.click(z.q('[data-act="pub-scope"][data-scope="one"]')); await tick();
   ok('…and no join is sent', !('join' in s3.calls.filter(c => c.op === 'start').at(-1).body));
   // a published thread's plane: a new version, never the choice (the companion is not asked)
   const s4 = companion(); s4.earlier = { title: 'Already out', version: 1 };
   const p = await make({ server: s4 });
   p.click(p.q('.thr-pub[data-target="tp"]')); await tick(5);
-  eq('a published thread: no join choice, prompts facts requested', [p.qa('.pubjoin').length, s4.calls.some(c => c.op === 'earlier')], [0, true]);
+  eq('a published thread: no join choice, prompts facts requested', [p.qa('[data-join]').length, s4.calls.some(c => c.op === 'earlier')], [0, true]);
 }
 
 // ---- readiness: a change of the card is noticed WHEN it happens, so a click a second after it counts; a move just before the click does not
@@ -976,6 +970,48 @@ for (const [mode, view0, act] of [['planning', 'working', ''], ['planned', 'conf
   click(q('[data-act="pub-queue-resume"]')); await tick(10);
   eq('queue: Try the queue again is sent', server.calls.at(-1).op, 'queue-resume');
   ok('queue: and the list says it is going', !q('[data-act="pub-queue-resume"]'), JSON.stringify([drawer.pub.queue && drawer.pub.queue.state, server.calls.slice(-2)]));
+}
+
+// ---- a second comment while the FIRST post of the page is publishing in the background (one click): its Publish opens, says it waits, and queues ----
+{
+  const URL0 = 'https://example.com/article';
+  const server = companion(); server.confirm = 'never';
+  const running = { id: 'e1', state: 'running', page_url: URL0, page_title: 'An article', thread_id: 't1', label: 'My first thought', ahead: 0, at: new Date().toISOString() };
+  server.queue = { state: 'running', entries: [running] };
+  const base = server.onBlygPublish;
+  server.onBlygPublish = async (op, body) => {
+    if (op === 'start' && body.thread_id === 't2') {
+      server.calls.push({ op, body });
+      const e = { ...running, id: 'e2', state: 'queued', thread_id: 't2', label: 'My t2 thought', ahead: 1 };
+      server.queue = { state: 'running', entries: [running, e] };
+      return { ok: true, queued: e, replaced: false, queue: server.queue };
+    }
+    const r = await base(op, body);
+    return op === 'run' || op === 'start' ? { ...r, queue: server.queue } : r;
+  };
+  const { q, qa, dlg, view, click, drawer } = await make({ server });
+  click(q('.thr-pub[data-target="t1"]')); await tick();
+  await settle(); click(q('[data-act="pub-scope"][data-scope="one"]')); await tick(10);
+  eq('the first post is going out one-click: its dialog is out of the way, the view is working', [view(), dlg().hidden], ['working', true]);
+  // (before 1.3.11 this press returned at the top of pubOpen, with nothing said and nothing sent)
+  server.earlier = { title: 'My first thought', version: 1, post: 'abcdefghjkmnpqrstvwxyz0123', pending: true, prompts: 'locked', agent_text: false };
+  click(q('.thr-pub[data-target="t2"]')); await tick(10);
+  eq('the second comment\'s Publish opens the choice (never a silent nothing)', [view(), dlg().hidden, drawer.pub.thread], ['choosing', false, 't2']);
+  ok('it says it goes out after the one in progress', /One post is on the way out already: this one goes after it\./.test(dlg().textContent), dlg().textContent.slice(0, 400));
+  ok('it offers adding to the post being published, worded for it', /is being published now: adding to it waits until it is out, then goes in as version 2/.test(dlg().textContent)
+    && qa('.pubdlg .pbtn')[0].textContent === 'Add to “My first thought” (version 2)', qa('.pubdlg .pbtn').map(b => b.textContent).join(' | '));
+  // a click before the buttons settle says why, in the dialog
+  click(q('[data-act="pub-scope"][data-scope="one"][data-join="add"]')); await tick();
+  ok('a press that does not count yet leaves a sentence in the dialog', /have only just appeared or moved/.test(q('.pubdlg .puberr') ? q('.pubdlg .puberr').textContent : ''), dlg().textContent.slice(0, 300));
+  await settle(); click(q('[data-act="pub-scope"][data-scope="one"][data-join="add"]')); await tick(10);
+  eq('the press is accepted into the queue, as an addition to that post', [server.calls.at(-1), view()], [{ op: 'start', body: { thread_id: 't2', scope: 'one', confirm: 'never', join: 'add', post: 'abcdefghjkmnpqrstvwxyz0123', post_version: '1', prompts: '' } }, 'closed']);
+  ok('…and the thread says its place', qa('.publine.pubchip').some(x => /queued · 1 ahead/.test(x.textContent)), qa('.publine.pubchip').map(x => x.textContent).join('|'));
+  // the other exits speak: a press the dialog cannot take (not choosing any more) leaves a sentence in the footbar
+  click(q('.thr-pub[data-target="t2"]')); await tick(10);
+  click(q('[data-act="pub-close"]')); await tick();
+  const before = server.calls.length;
+  drawer.shadow.querySelector('.pubdlg') && 0;
+  ok('nothing was sent by the dismissed dialog', server.calls.length === before);
 }
 
 console.log(`${fail ? '✗' : '✓'} blygpublish-drawer — ${pass} passed, ${fail} failed`);

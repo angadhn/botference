@@ -224,7 +224,7 @@ test('the receipt names the new shape, so a book saved before is saved again on 
   assert.notEqual(A.BOOK_SNAPSHOT_VERSION, 'b2');
   assert.match(A.BOOK_SNAPSHOT_VERSION, /^b\d+$/);
   const man = JSON.parse(fs.readFileSync(path.join(here, '..', 'extension', 'manifest.json'), 'utf8'));
-  assert.equal(man.version, '1.3.10');
+  assert.equal(man.version, '1.3.11');
 });
 
 test('a thread made on the old one-<p>-with-<br> copy lands on its words after the book is saved again in the new shape', () => {

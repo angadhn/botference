@@ -453,6 +453,7 @@ export function readPage(url) {
   // …and so does a thread written before `status` existed (see "a thread's
   // status"): converted here, persisted by the next ordinary save
   for (const t of page.threads || []) normalizeThreadStatus(t);
+  if (page.threads) page.threads = orderThreadsOf(page);
   const kept = (page.threads || []).filter(t => (t.msgs || []).length);
   if (kept.length !== (page.threads || []).length) {
     page.threads = kept;
@@ -2373,8 +2374,33 @@ export function reorderThreads(page, ids, expected) {
       new Set(ids).size !== current.length || ids.some(id => !current.includes(id))) return false;
   const byId = new Map(page.threads.map(t => [t.id, t]));
   page.threads = ids.map(id => byId.get(id));
-  page.thread_order = 'custom';
+  setThreadOrder(page, 'custom');
   return true;
+}
+
+// HOW A PAGE'S COMMENTS ARE NUMBERED AND LISTED, one named field (`page.thread_order`), changed only by setThreadOrder:
+//   written  the default (a record with no field is this): the order they were written in, oldest first (#1 = the first comment written),
+//            whatever place in the text each one sits. Applied when a record is READ (orderThreadsOf), so no stored page is rewritten.
+//   custom   the owner moved a comment themselves (the up/down controls or drag): the stored order is theirs, and a new comment goes to
+//            the END of it
+// (Until 1.3.11 the default was the place in the text, the extension telling the store where each new highlight sat.)
+export const THREAD_ORDERS = Object.freeze(['written', 'custom']);
+export const THREAD_ORDER_MOVES = Object.freeze({ written: Object.freeze(['custom']), custom: Object.freeze([]) });
+export const threadOrderOf = page => (page && page.thread_order === 'custom' ? 'custom' : 'written');
+export function setThreadOrder(page, to) {
+  if (!THREAD_ORDERS.includes(to)) throw new Error(`thread order: no such order ${String(to).slice(0, 20)}`);
+  const from = threadOrderOf(page);
+  if (from === to) return page;
+  if (!THREAD_ORDER_MOVES[from].includes(to)) throw new Error(`thread order: cannot go from ${from} to ${to}`);
+  page.thread_order = to;
+  return page;
+}
+const writtenAt = t => String(((t.msgs || []).find(m => m && m.ts) || {}).ts || '');
+// → the threads in the page's order: written order (stable on ties) unless the owner set one
+export function orderThreadsOf(page) {
+  const list = (page && page.threads) || [];
+  if (threadOrderOf(page) === 'custom') return list;
+  return list.map((t, i) => ({ t, i, ts: writtenAt(t) })).sort((a, b) => (a.ts < b.ts ? -1 : a.ts > b.ts ? 1 : a.i - b.i)).map(x => x.t);
 }
 
 export function addThread(page, { quote, prefix, suffix, text, author, index, page_number, section, chapter_no, chapter_href, ordinal, occurrences, route, origin, ts, mark, from_thread, from_msg, from_idx, passage_named }) {
@@ -2445,11 +2471,8 @@ export function addThread(page, { quote, prefix, suffix, text, author, index, pa
   const occ = countOf(occurrences);
   const ord = countOf(ordinal);
   if (occ > 1 && ord >= 1 && ord <= occ) { thread.ordinal = ord; thread.occurrences = occ; }
-  // the extension knows the page order of its highlights; when it tells us
-  // where the new one sits we honor it, otherwise the thread appends
-  const at = page.thread_order !== 'custom' && Number.isInteger(index) && index >= 0 && index <= page.threads.length
-    ? index : page.threads.length;
-  page.threads.splice(at, 0, thread);
+  // (the place in the text no longer decides: a new comment is the newest, at the end, in either order: see THREAD_ORDERS)
+  page.threads.push(thread);
   return thread;
 }
 

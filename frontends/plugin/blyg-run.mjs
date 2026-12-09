@@ -1038,13 +1038,18 @@ export function createPublisher(deps) {
    *  agent_text } | null, own: { prompts, agent_text } | null }. `prompts` and `agent_text` are the post's own, read from its NOTE
    *  (promptsFactsOf): the publish box draws its prompts choice for the post that will result and starts from that post's own choice.
    *  `own`: for a thread already published, its own post's (a new version). */
-  function earlierOf({ page, threadId }) {
+  // (`busy`: a publish of this page is queued or running. Then, when the page has no post yet but its FIRST post is being published right
+  // now, that post is the one offered, marked `pending: true`: the addition is queued behind it, and the queue asks again when its turn comes)
+  function earlierOf({ page, threadId, busy = false }) {
     const home = settingsNow();
     if (!home.ok || !page) return { ok: true, earlier: null, own: null };
     const here = (page.threads || []).find(t => t && t.id === threadId);
     if (!here) return fail(404, 'That thread is not on this page any more.');
     const e = earlierPostFor(page, here, home.settings);
-    return { ok: true, earlier: e ? { title: e.title, version: e.version, post: e.post, ...e.facts } : null, own: ownFactsOf(here, home.settings) };
+    if (e) return { ok: true, earlier: { title: e.title, version: e.version, post: e.post, ...e.facts }, own: ownFactsOf(here, home.settings) };
+    const p = busy && !isPublishedThread(here) ? earlierPublicOrPending({ page, threadId, busy }) : null;
+    // (its prompts and agent text are not known until it is out: the box then says "locked", and the post keeps its own choice)
+    return { ok: true, earlier: p && p.post ? { title: p.title, version: p.version, post: p.post, pending: true, prompts: 'locked', agent_text: false } : null, own: ownFactsOf(here, home.settings) };
   }
   // a published thread's own post, as its note says (null: not published, or its note cannot be found)
   function ownFactsOf(here, S) {
