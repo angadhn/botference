@@ -3302,7 +3302,10 @@ function figuresGrantFor(page, target, title) {
   const root = home.ok && home.settings && home.settings.top;
   if (!root) return null;
   const names = page.figures_names && typeof page.figures_names === 'object' ? page.figures_names : {};
-  const name = essayNameFor({ stored: names[target || store.PAGE_CHAT], title, taken: n => figureNameTaken(root, n) });
+  // A SAVED BOOK OR PAPER (the Hub Library, the extension's drawer on it): the name of that document's RUNNING NOTE (library-notes.mjs slugFor), so the files sit
+  // beside the note that will show them, whichever comment makes them; any other conversation keeps the name made from its title
+  const libraryName = ['book', 'pdf'].includes(store.kindOf(page)) ? hubLibraryNotes.slugFor(store.pageKey(page.url), { also: n => figureNameTaken(root, n) }) : '';
+  const name = libraryName || essayNameFor({ stored: names[target || store.PAGE_CHAT], title, taken: n => figureNameTaken(root, n) });
   const g = checkGrant({ name, dirs: figureDirs(root, name) });
   return g.ok ? { grant: g.grant, name } : null;
 }

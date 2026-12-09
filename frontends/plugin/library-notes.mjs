@@ -209,7 +209,7 @@ export function createLibraryNotes({ store, home = () => { const v = validateHom
   }
   const docTitle = page => oneLine((page.article_meta && page.article_meta.title) || page.title || '');
   const rec = (all, key, page) => ({ refused: [], where: '', phase: 'draft', ours: '', release: null, published: null, stale: [],
-    ...(all[key] || { file: '', id: '', title: defaultTitle(docTitle(page)), entries: [], pending: [] }) });
+    ...(all[key] || { file: '', id: '', slug: '', title: defaultTitle(docTitle(page)), entries: [], pending: [] }) });
   const rel = (S, name) => path.relative(S.top, path.join(S.folder, name));
   const exists = (S, r) => !!r.file && fs.existsSync(path.join(S.top, r.file));
   const textOf = (S, r) => { try { return fs.readFileSync(path.join(S.top, r.file), 'utf8'); } catch { return null; } };
@@ -351,6 +351,32 @@ export function createLibraryNotes({ store, home = () => { const v = validateHom
     return `---\n${front.join('\n')}\n---\n${blocks.join('\n\n')}\n`;
   }
 
+  const freshSlug = (S, r, day, also = () => false) => {
+    const taken = new Set((fs.existsSync(S.folder) ? fs.readdirSync(S.folder) : []).map(n => n.replace(/\.md$/, '')));
+    const base = slugOf(r.title, { date: day });
+    let slug = uniqueSlug(base, taken);
+    // (never a name some essay's figure folder already holds: `also`)
+    while (also(slug)) { taken.add(slug); slug = uniqueSlug(base, taken); }
+    return slug;
+  };
+  /** THE NAME OF THIS DOCUMENT'S RUNNING NOTE, the one name its figures sit under (`_code/<name>/`, `assets/plots/<name>/`, `assets/imgs/<name>/`) so the files lie
+   *  beside the note that shows them. The note's own slug once it exists; before, the slug it WILL have, kept on the record now so the note, made later, takes it.
+   *  `also(name)` says a name that something else holds (a figure folder of another essay); such a name is never chosen. → the name | '' (no such document, or no site) */
+  function slugFor(key, { also = () => false } = {}) {
+    const page = pageOf(key);
+    if (!page) return '';
+    const S = home();
+    if (!S) return '';
+    const all = read();
+    const r = rec(all, key, page);
+    if (r.slug) return r.slug;
+    if (r.file) return path.basename(r.file, '.md');
+    const slug = freshSlug(S, r, dayOf(now(), S.timezone), also);
+    all[key] = { ...r, slug };
+    write(all);
+    return slug;
+  }
+
   /** Add the comment in thread `threadId` to the document's note. → { ok, added, file? } | { ok: false, code, say } — idempotent per thread.
    *  While a publish of the note is going out, nothing is written (the run is reading the note): the comment waits, as a draft entry to come. */
   function appendNow(key, threadId) {
@@ -395,10 +421,11 @@ export function createLibraryNotes({ store, home = () => { const v = validateHom
       const hadFile = exists(S, r);
       if (!r.file) {
         const day = dayOf(now(), S.timezone);
-        const taken = new Set((fs.existsSync(S.folder) ? fs.readdirSync(S.folder) : []).map(n => n.replace(/\.md$/, '')));
-        const slug = uniqueSlug(slugOf(r.title, { date: day }), taken);
+        // (the slug a /tk figure may already have been made under, slugFor: the note takes the name its figures sit under)
+        const slug = r.slug || freshSlug(S, r, day);
         r.file = rel(S, filenameFor(S.filename, { slug, date: day }));
         r.id = r.id || newBlygId();
+        r.slug = slug;
       }
       abs = path.join(S.top, r.file);
       const problem = guard(S, r.file);
@@ -539,5 +566,5 @@ export function createLibraryNotes({ store, home = () => { const v = validateHom
     for (const k of Object.keys(read())) { try { settle(k); const S = home(); if (S) cleanStale(k, S); } catch (e) { console.warn(`[library-notes] settle: ${String((e && e.message) || e).slice(0, 120)}`); } }
     return Promise.all(Object.keys(read()).filter(k => (read()[k].pending || []).length).map(k => flush(k)));
   }
-  return { status, setWhere, setAdd, setTitle, append, release, plan, published, flush, flushAll, find, identifierOf };
+  return { status, setWhere, setAdd, setTitle, append, release, plan, published, flush, flushAll, find, identifierOf, slugFor };
 }

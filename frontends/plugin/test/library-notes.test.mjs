@@ -273,3 +273,17 @@ test('an entry already in a note is not rewritten when the citation rule changes
   assert.match(text, /Old entry quote here\.\n>\n> — A\. Writer, \*An Invented Book\*, ch\. 13, 4\. The kinetics/);
   assert.match(text, /New entry quote here\.\n>\n> — A\. Writer, \*An Invented Book\*, ch\. 4, The kinetics/);
 });
+
+test('slugFor: the name of the running note, reserved before the note exists, taken by the note when it is made, never a name a figure folder holds', async () => {
+  const n = mk();
+  const doc = store.upsertPage({ url: 'bfp-book://isbn/9780000000077', title: 'Slug Book', kind: 'book', article_meta: { title: 'Slug Book', author: 'S. Writer' } });
+  const k = keyOf(doc);
+  assert.equal(n.slugFor('0'.repeat(40)), '');
+  const held = new Set(['notes-on-slug-book']);
+  assert.equal(n.slugFor(k, { also: x => held.has(x) }), 'notes-on-slug-book-2', 'a name something else holds is not chosen');
+  assert.equal(n.slugFor(k), 'notes-on-slug-book-2', 'kept: the same name every time');
+  const id = comment(doc, { quote: 'Some words here.', text: 'Words.', chapter_no: 1, section: 'One' });
+  const r = await n.append(k, id);
+  assert.equal(r.file, 'notes-on-slug-book-2.md', 'the note takes the reserved name');
+  assert.equal(n.slugFor(k), 'notes-on-slug-book-2');
+});
