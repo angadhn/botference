@@ -149,7 +149,7 @@ export function createLibraryNotes({ store, home = () => { const v = validateHom
     return next;
   }
   const docTitle = page => oneLine((page.article_meta && page.article_meta.title) || page.title || '');
-  const rec = (all, key, page) => all[key] || { file: '', id: '', title: defaultTitle(docTitle(page)), add: 'unasked', entries: [], pending: [] };
+  const rec = (all, key, page) => ({ refused: [], ...(all[key] || { file: '', id: '', title: defaultTitle(docTitle(page)), add: 'unasked', entries: [], pending: [] }) });
   const rel = (S, name) => path.relative(S.top, path.join(S.folder, name));
   const exists = (S, r) => !!r.file && fs.existsSync(path.join(S.top, r.file));
 
@@ -164,7 +164,9 @@ export function createLibraryNotes({ store, home = () => { const v = validateHom
     const url = has && S.drafts_url && r.id ? draftsUrlFor(S.drafts_url, { permalink: `/b/${r.id}`, slug: path.basename(r.file, '.md'), id: r.id }) : '';
     // (once the note exists, the option is on unless the owner said off; before, it is asked)
     const add = r.add === 'unasked' && has ? 'on' : r.add;
-    return { available: true, kind: store.kindOf(page), title: r.title, add, exists: has, file: has ? path.basename(r.file) : '', ...(url ? { url } : {}), entries: r.entries.length, pending: r.pending.length };
+    // a comment waiting (the site was busy, a passage not written yet) is tried again whenever the reader asks, if the site is free now: no timer
+    if (r.pending.length && !queues.has(key) && !siteBusy(S.top)) flush(key).then(x => { if (x && x.ok === false && x.say) console.warn(`[library-notes] retry: ${x.say}`); }).catch(() => {});
+    return { available: true, kind: store.kindOf(page), title: r.title, add, exists: has, file: has ? path.basename(r.file) : '', ...(url ? { url } : {}), entries: r.entries.length, pending: r.pending.length, refused: r.refused.length, ...(r.refused.length ? { refused_why: r.refused[r.refused.length - 1].why } : {}) };
   }
   function setAdd(key, to) {
     if (!ADD_CHOICES.includes(to) || to === 'unasked') return { code: 'bad-add' };
@@ -233,7 +235,13 @@ export function createLibraryNotes({ store, home = () => { const v = validateHom
         const thread = (page.threads || []).find(x => x.id === t);
         if (!thread) continue;
         const e = entryOf({ page, thread, home: S, kind: store.kindOf(page) });
-        if (!e.ok) { why = e.why; wait = wait || !!e.wait; if (!e.wait) r.pending = r.pending.filter(x => x !== t); continue; }
+        // a refusal is never silent: logged, and kept in `refused` (the reader says so in words). Only a comment that is not the owner's own words is refused for good; the rest wait.
+        if (!e.ok) {
+          why = e.why; wait = wait || !!e.wait;
+          console.warn(`[library-notes] ${key.slice(0, 8)} thread ${t}: ${e.wait ? 'waiting' : 'not added'}: ${e.why}`);
+          if (!e.wait) { r.pending = r.pending.filter(x => x !== t); r.refused = [...r.refused.filter(x => x.thread !== t), { thread: t, why: String(e.why).slice(0, 160) }].slice(-20); }
+          continue;
+        }
         if (r.entries.length + made.length >= NOTE_LIMITS.entries) { why = 'the note has as many entries as it holds'; break; }
         made.push({ thread: t, block: e.block, generated: e.generated, silent: e.silent });
       }
@@ -307,5 +315,7 @@ export function createLibraryNotes({ store, home = () => { const v = validateHom
     for (const [k, v] of Object.entries(all)) if (v.file && path.basename(v.file) === fileName) return k;
     return '';
   }
-  return { status, setAdd, setTitle, append, flush, find, identifierOf };
+  /** A publish run finished (or the site is free): try every note's waiting comments. */
+  function flushAll() { return Promise.all(Object.keys(read()).filter(k => (read()[k].pending || []).length).map(k => flush(k))); }
+  return { status, setAdd, setTitle, append, flush, flushAll, find, identifierOf };
 }

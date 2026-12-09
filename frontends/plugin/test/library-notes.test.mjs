@@ -190,3 +190,52 @@ test('a note\'s preview link only with a configured address', () => {
   assert.match(st.url, /^https:\/\/drafts\.example\.test\//);
   assert.doesNotMatch(JSON.stringify(st), /bfp-/);
 });
+
+// ---- a failed or refused append is never silent: logged, kept waiting, retried when the reader asks and the site is free, said in words ----
+const PAPER3 = 'bfp-pdf://text/' + '12'.repeat(32);
+store.upsertPage({ url: PAPER3, title: 'A Third Paper', kind: 'pdf', article_meta: { title: 'A Third Paper', author: 'D. Author' } });
+const key3 = store.pageKey(PAPER3);
+const waitFor = async (fn, ms = 5000) => { const end = Date.now() + ms; for (;;) { const v = fn(); if (v) return v; if (Date.now() > end) throw new Error('timed out'); await new Promise(r => setTimeout(r, 25)); } };
+
+test('a busy site: the comment stays in pending (not lost), is said as waiting, and is added when the reader next asks and the site is free (no timer)', async () => {
+  let busy = true;
+  const n = mk({ siteBusy: () => busy });
+  const id = comment({ url: PAPER3 }, { page_number: 3, text: 'A thought while the site was busy.' });
+  const r = await n.append(key3, id);
+  assert.deepEqual([r.ok, r.code], [false, 'not-staged']);
+  assert.deepEqual([n.status(key3).pending, n.status(key3).entries], [1, 0], 'one comment is waiting');
+  busy = false;
+  n.status(key3);   // asking is what retries
+  await waitFor(() => n.status(key3).entries === 1);
+  assert.equal(n.status(key3).pending, 0);
+  assert.match(readNote(n.status(key3)), /A thought while the site was busy\./);
+});
+
+test('a comment that is not the owner\'s own words is refused for good, but logged and counted, never dropped without a trace', async () => {
+  const n = mk(), warned = [];
+  const orig = console.warn; console.warn = (...a) => { warned.push(a.join(' ')); };
+  try {
+    const p = store.readPage(PAPER3);
+    const t = store.addThread(p, { quote: 'The lamp was lit at dusk.', text: '@claude what is this?', author: 'owner', page_number: 1 });
+    t.msgs[0].provenance = 'owner-typed'; t.msgs[0].channel = 'hub-link'; t.msgs[0].route = 'claude';
+    store.savePage(p);
+    const r = await n.append(key3, t.id);
+    assert.equal(r.ok, false);
+  } finally { console.warn = orig; }
+  const s = n.status(key3);
+  assert.equal(s.refused, 1); assert.match(s.refused_why, /not to an agent|did not address|not typed/);
+  assert.equal(s.pending, 0);
+  assert.ok(warned.some(w => /library-notes/.test(w) && /not added/.test(w)), 'logged');
+});
+
+test('flushAll tries every note\'s waiting comments (a publish run finishing calls it)', async () => {
+  let busy = true;
+  const n = mk({ siteBusy: () => busy });
+  const id = comment({ url: PAPER3 }, { page_number: 4, text: 'Another while busy.' });
+  await n.append(key3, id);
+  assert.equal(n.status(key3).pending, 1);
+  busy = false;
+  await n.flushAll();
+  assert.equal(n.status(key3).pending, 0);
+  assert.match(readNote(n.status(key3)), /Another while busy\./);
+});

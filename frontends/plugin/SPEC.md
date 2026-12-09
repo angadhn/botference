@@ -15337,3 +15337,10 @@ Routes (read only; each answer is bounded by `LIBRARY_LIMITS`; they have a reque
 - An essay's shelf is kept in the same `library-shelves.json`; an entry for an essay no longer listed is dropped at the next write.
 - `clip-remove` takes an essay off its list only when it is on `not-reading` (409 with a plain sentence otherwise). Free up space stays for books and papers.
 - The Hub moves its old per-essay Read mark onto the shelves once (an essay marked read goes to `not-reading`); the Hub's read record is kept (the Archive and `reading-mark` still read it).
+
+### A notes append is never silent (`library-notes.mjs`, 2026-12)
+- A refused or failed `append` is logged. Only a comment that is not the owner's own words is refused for good; it is kept in the record's `refused` list (at most 20) and counted in `status`
+  (`refused`, `refused_why`). Everything else (the site busy, a /tk passage not written yet, git refusing) stays in `pending`.
+- `pending` is retried without a timer: whenever `status` is asked and the site is free, on the next `append`, and when a publish run ends (`flushAll`, from the publisher's `onMove`).
+- The Hub's notes line says it in words ("1 comment is waiting to be added to your notes", "1 comment was not added: ...").
+- Not found: the cause of the silent failure seen on 2026-12-09 was not reproduced (see the report); the paths above close every way a comment could vanish without a trace.

@@ -274,7 +274,11 @@ let blygQueue = null;
 const blygPublish = createPublisher({
   file: path.join(store.DIR, 'blyg-publish-run.json'),
   // every move of the run is heard by the publish queue (it starts the next entry when a run ends)
-  onMove: (run, from) => { if (blygQueue) blygQueue.onMove(run, from); },
+  // …and when a run ends the site is free again: the notes comments that were waiting for it (library-notes.mjs flushAll) are tried now, not on a timer
+  onMove: (run, from) => {
+    if (blygQueue) blygQueue.onMove(run, from);
+    if (RUN_FINISHED.has ? RUN_FINISHED.has(run && run.state) : [].concat(RUN_FINISHED).includes(run && run.state)) Promise.resolve(hubLibraryNotes.flushAll()).catch(e => console.warn(`[library-notes] flush: ${String((e && e.message) || e).slice(0, 120)}`));
+  },
   readConfig: () => store.readConfig(),
   readPage: url => store.readPage(url),
   savePage: page => store.savePage(page),
@@ -3411,7 +3415,7 @@ function hubLinkFileLibrary({ url, anchor, comment, text = '', library = '', not
   broadcast({ type: 'page', url: page.url });
   const filled = startGaps(page, thread.id, msg, fresh);
   // ALSO the owner's running note on this document (library-notes.mjs), once any /tk passage is written; never the agents' replies
-  if (notes && library) Promise.resolve(filled).then(() => hubLibraryNotes.append(library, thread.id)).catch(e => console.warn(`[hub-library] notes: ${String((e && e.message) || e).slice(0, 120)}`));
+  if (notes && library) Promise.resolve(filled).then(() => hubLibraryNotes.append(library, thread.id)).then(r => { if (r && r.ok === false) console.warn(`[hub-library] notes not added (${r.code}): ${String(r.say || '').slice(0, 160)}`); }).catch(e => console.warn(`[hub-library] notes: ${String((e && e.message) || e).slice(0, 120)}`));
   noteDecisions(page);
   summon(page, thread.id, comment, { articleText: String(text).slice(0, 20000), routeHint: route }, { owner: true, handle: store.readConfig().author || 'owner' })
     .catch(e => console.warn(`[hub-library] summon: ${String((e && e.message) || e).slice(0, 120)}`));
