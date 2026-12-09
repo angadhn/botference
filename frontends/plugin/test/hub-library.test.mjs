@@ -109,13 +109,23 @@ test('one section: lines with offsets, figures named, neighbours; never more tha
   assert.deepEqual(s.lines.find(l => l.fig), { fig: 'fig-0123456789ab.png', alt: 'A small lamp' });
   assert.equal(s.prev, null); assert.equal(s.next, 2);
   assert.equal(lib().section(bookKey, 99).code, 'no-such-section');
-  // a long section is cut at a line
+  // a long section is cut into PARTS (the phone's reader shows one section up to a limit and drops the rest), never truncated
   const url = 'bfp-book://isbn/9780000000019';
   const big = store.upsertPage({ url, title: 'Long', kind: 'book' });
   store.saveSnapshot(big.url, Adapters.bookSnapshotHtml([{ index: 0, title: 'Big', lines: Array.from({ length: 4000 }, (_, i) => `Line number ${i} ${'x'.repeat(60)}`) }]));
-  const b = lib().section(store.pageKey(url), 1);
-  assert.equal(b.cut, true);
-  assert.ok(Buffer.byteLength(JSON.stringify(b.lines)) < L.LIBRARY_LIMITS.sectionTextBytes * 1.5);
+  const bk = store.pageKey(url);
+  const d = lib().doc(bk);
+  assert.ok(d.sections.length > 3, 'cut into parts: ' + d.sections.length);
+  assert.deepEqual(d.sections.map(x => x.title).slice(0, 2), ['Big', 'Big (cont. 2)']);
+  assert.equal(new Set(d.sections.map(x => x.n)).size, d.sections.length, 'each part has its own number');
+  let total = 0;
+  for (const x of d.sections) {
+    const b = lib().section(bk, x.n);
+    assert.equal(b.cut, false);
+    assert.ok(Buffer.byteLength(JSON.stringify(b.lines.map(l => l.t))) < L.LIBRARY_LIMITS.sectionTextBytes);
+    total += b.lines.length;
+  }
+  assert.equal(total, 4000, 'every line is in some part');
 });
 
 test('a thread is placed in its section by its text; one that cannot be found is listed as unanchored', () => {

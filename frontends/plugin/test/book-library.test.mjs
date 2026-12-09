@@ -100,9 +100,9 @@ test('A/B: the snapshot has one section per chapter headed with its number and t
   const { document, book } = mount();
   const figs = { 'OPS/pic.png': 'fig-0123456789ab.png' };
   const snap = A.bookSnapshotHtml(A.bookChaptersFromDom(document, { ...book, figures: figs }));
-  const heads = [...snap.matchAll(/<section><h2>([^<]*)<\/h2>/g)].map(m => m[1]);
-  assert.deepEqual(heads, ['Section 1: Roots', 'Section 2: Branches']);
-  assert.match(snap, /\[figure fig-0123456789ab\.png: a plum curve\]<br>Figure 4\.1 Plums by week/, 'the figure line sits where the picture is, beside its caption');
+  const heads = [...snap.matchAll(/<section data-bfp-n="(\d+)"><h2>([^<]*)<\/h2>/g)].map(m => m[1] + ':' + m[2]);
+  assert.deepEqual(heads, ['1:Roots', '2:Branches']);
+  assert.match(snap, /\[figure fig-0123456789ab\.png: a plum curve\]<\/p><p>Figure 4\.1 Plums by week/, 'the figure line sits where the picture is, beside its caption');
   assert.ok(!/tiny|logo|dot|mark/.test(snap), 'a picture that was not saved is not named');
   const none = A.bookSnapshotHtml(A.bookChaptersFromDom(document, book));
   assert.ok(!/\[figure/.test(none), 'no figures map, no figure lines');

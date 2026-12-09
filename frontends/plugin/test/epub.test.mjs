@@ -283,7 +283,7 @@ test('adapter: the snapshot is per chapter, and a long book is capped under what
   const { document, book } = mount();
   const chs = A.bookChaptersFromDom(document, book);
   const snap = A.bookSnapshotHtml(chs);
-  assert.match(snap, /<section><h2>Section 1: Chapter One: Roots<\/h2><p>/, 'a heading carries the chapter number and title');
+  assert.match(snap, /<section data-bfp-n="1"><h2>Chapter One: Roots<\/h2><p>/, 'a heading carries the contents title (no "Section N:" where there is one), its chapter number beside');
   assert.match(snap, /The orchard was quiet in the early morning\./);
   assert.ok(!/Truncated/.test(snap));
   const { sanitizeArticle, SNAPSHOT_MAX } = await import('../sanitize.mjs');
@@ -291,9 +291,11 @@ test('adapter: the snapshot is per chapter, and a long book is capped under what
   // a book far past the limit
   const line = 'x'.repeat(200) + ' é & <b>';
   const huge = Array.from({ length: 60 }, (_, i) => ({ index: i, title: 'Chapter ' + i, lines: Array(300).fill(line) }));
-  const capped = A.bookSnapshotHtml(huge);
-  assert.ok(capped.length <= A.BOOK_SNAPSHOT_MAX + 200, 'under the cap: ' + capped.length);
+  assert.ok(!/Truncated/.test(A.bookSnapshotHtml(huge)), 'a book of 4 MB is saved whole (the cap used to be 1.2 MB)');
+  const capped = A.bookSnapshotHtml(huge, 1200000);
+  assert.ok(capped.length <= 1200000 + 200, 'under the cap: ' + capped.length);
   assert.match(capped, /<h2>Truncated<\/h2>/);
+  assert.match(capped, /stops here[^<]*NOT in this copy/, 'and says plainly that the copy stops there');
   const r = sanitizeArticle(capped);
   assert.equal(r.tooBig, false, 'and the companion\'s own sanitiser keeps all of it');
   assert.ok(Buffer.byteLength(r.html) < SNAPSHOT_MAX);
@@ -389,7 +391,7 @@ test('a book on this disk opens by webNavigation, with no new warning and no opt
   const man = JSON.parse(fs.readFileSync(path.join(ext, 'manifest.json'), 'utf8'));
   assert.ok(man.permissions.includes('webNavigation'));
   assert.ok(!man.permissions.includes('downloads'));
-  assert.equal(man.version, '1.3.7');
+  assert.equal(man.version, '1.3.8');
   const bg = fs.readFileSync(path.join(ext, 'background.js'), 'utf8');
   assert.match(bg, /webNavigation\.onBeforeNavigate\.addListener/);
   assert.match(bg, /looksLocalEpubUrl\(url\)\) \{\s*chrome\.tabs\.update\(tab\.id, \{ url: bookViewerUrlFor/);   // the toolbar button
