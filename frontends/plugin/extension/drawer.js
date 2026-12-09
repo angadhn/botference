@@ -1132,6 +1132,11 @@
     return out + esc(s.slice(at));
   }
 
+  // a link's words may carry emphasis, bold and code (`[*A title*](url)`): drawn as such, and never a link inside a link
+  function linkText(a, words) {
+    mdInline(words, a);
+    for (const inner of [...a.querySelectorAll('a')]) inner.replaceWith(...inner.childNodes);
+  }
   function mdInline(text, out) {
     let s = String(text == null ? '' : text);
     for (let guard = 0; guard < 500; guard++) {
@@ -1171,14 +1176,14 @@
           a.setAttribute('href', filesUrl(rel));
           a.setAttribute('target', '_blank');
           a.setAttribute('rel', 'noopener noreferrer');
-          a.textContent = m[3] || rel;
+          linkText(a, m[3] || rel);
           out.appendChild(a);
         } else if (SAFE_URL.test(m[4])) {
           const a = mk('a');
           a.setAttribute('href', m[4]);
           a.setAttribute('target', '_blank');
           a.setAttribute('rel', 'noopener noreferrer');
-          a.textContent = m[3] || m[4];
+          linkText(a, m[3] || m[4]);
           out.appendChild(a);
         } else {
           // anything that is not plain http(s) — javascript:, data:, mailto: —
@@ -2603,6 +2608,8 @@
       // which agent block (a /tk gap) is being edited by hand: its key, or
       // null; changed only by setGapEdit
       gapEdit: null,
+      // the agent blocks whose instruction the reader has opened (gapKeyOf keys); changed only by the `toggle` event of their <details>
+      gapWhy: new Set(),
       // The council projects this page is filed under, and the roster the
       // picker lists. `filed` is the authority (it comes back from every
       // POST); `list` is fetched once per open and kept. `declined` holds the
@@ -3955,12 +3962,17 @@ ${bubbleShellHtml()}`;
           : `<div class="ctext md gaptext" data-md="${esc(mdSlot(x.md))}"></div>`).join('');
       const acts = editing ? '' : (GAP_ACTS[g.mode] || []).map(a =>
         `<button class="rebtn gapbtn" data-act="gap" data-op="${a}" data-gap-key="${esc(key)}" data-target="${esc(target)}" data-ts="${esc(r.ts)}" data-gap="${esc(g.id)}" type="button" title="${esc(GAP_ACT_TIPS[a])}">${GAP_ACT_WORDS[a]}</button>`).join('');
+      const marks = boxMarksHtml(g.mode === 'edited-by-reader' || g.mode === 'adopted-by-reader' ? 'ai-and-author' : 'ai', who);
+      const stateHtml = state ? `<span class="gapstate">${esc(state)}</span>` : '';
+      // THE INSTRUCTION, behind a real disclosure (a <details>: a button by click and by keyboard, closed unless the reader opened it; the open ones are D.gapWhy, one set,
+      // changed by the `toggle` event alone): the robot and the agent's name show; opened, the words the reader asked with show above the passage
+      const head = g.mode === 'pasted-by-reader' ? `<div class="gaphead">${marks}${stateHtml}</div>`
+        : `<details class="gapwhy" data-gap-key="${esc(key)}"${D.gapWhy.has(key) ? ' open' : ''}><summary class="gaphead" title="Show the instruction" aria-label="Show the instruction">${marks}`
+          + `<span class="gapwho">${esc(g.agent || 'agent')}</span>${stateHtml}</summary><div class="gapask">${esc(g.instruction || '')}</div></details>`;
       return `<div class="gapblock ${esc(g.mode)}" data-gap="${esc(g.id)}">`
-        + `<div class="gaphead">${boxMarksHtml(g.mode === 'edited-by-reader' || g.mode === 'adopted-by-reader' ? 'ai-and-author' : 'ai', who)}`
-        + `${state ? `<span class="gapstate">${esc(state)}</span>` : ''}</div>`
+        + head
         + body
         + (needsEdit ? '<div class="gapneeds">This passage holds letters your site keeps for marking agents\' passages, so it cannot be published as it is: edit it.</div>' : '')
-        + (g.mode === 'pasted-by-reader' ? '' : `<div class="gapask" title="${esc('what you asked for')}">asked: ${esc(g.instruction || '')}</div>`)
         + gapUsedHtml(g)
         + (acts ? `<div class="gapacts">${acts}</div>` : '')
         + '</div>';
@@ -4013,6 +4025,11 @@ ${bubbleShellHtml()}`;
       setGapEdit(null);
     }
 
+    // THE ONE PLACE a message with agent blocks in it is turned into HTML, for the panel's card (replyHtml) and the bubble's (bubbleCardHtml): the reader's words and each
+    // /tk gap drawn as the agent's block. '' when the message has none (the caller draws it as an ordinary message).
+    function gapAware(target, r, bot) {
+      return (!bot && Array.isArray(r.gaps) && r.gaps.length && TKG) ? gapBodyHtml(target, r) : '';
+    }
     function replyHtml(target, r, mine) {
       if (isAgentCard(r)) return agentCardHtml(target, r);
       const bot = isBot(r.author);
@@ -4047,7 +4064,7 @@ ${bubbleShellHtml()}`;
       const body = isEditOf(D.edit, target, r) ? editBoxHtml(D.edit)
         // a message of the reader's with /tk gaps in it: its words, with each
         // gap drawn as an agent block inside the bubble (gapBodyHtml)
-        : (!bot && Array.isArray(r.gaps) && r.gaps.length && TKG) ? gapBodyHtml(target, r)
+        : gapAware(target, r, bot) ? gapAware(target, r, bot)
         : cut.more
         ? `<div class="ctext md" data-md="${esc(mdSlot(cut.head))}"></div>` +
           `<div class="more${mopen ? ' open' : ''}" data-more="${esc(mkey)}">` +
@@ -9230,6 +9247,13 @@ ${bubbleShellHtml()}`;
       // a checkbox in a bot's checklist. `change` and not `click`, so keyboard
       // toggles count too — and the box has already moved by the time we get
       // here, which is exactly the optimistic state we want to keep or undo.
+      D.shadow.addEventListener('toggle', e => {
+        const d = e.target;
+        if (!d || !d.classList || !d.classList.contains('gapwho') && !d.classList.contains('gapwhy')) return;
+        const k = d.getAttribute('data-gap-key');
+        if (!k) return;
+        if (d.open) D.gapWhy.add(k); else D.gapWhy.delete(k);
+      }, true);
       D.shadow.addEventListener('change', e => {
         if (!isTrustedEvent(e)) return;
         const box = e.target;
@@ -14256,6 +14280,7 @@ ${bubbleShellHtml()}`;
       const who = agentOf(r.author);
       const text = String(r.text == null ? '' : r.text);
       const body = isEditOf(D.edit, target, r) ? editBoxHtml(D.edit)
+        : gapAware(target, r, bot) ? gapAware(target, r, bot)
         : text.trim()
         ? `<div class="ctext md" data-md="${esc(mdSlot(stripMore(text)))}"></div>`
         : `<div class="ctext wordless">the passage was struck through, with no note</div>`;
@@ -14365,7 +14390,10 @@ ${bubbleShellHtml()}`;
           TC.on && TC.approx.indexOf(String(c.id || '')) !== -1 ? 'a' : ''].join(':')).join(',')
           + '|' + D.suggest.busy + '|' + (D.suggest.note && D.suggest.note.ts === String(m.ts || '')
             ? D.suggest.note.text : '');
-      const sigOf = m => String(m.text == null ? '' : m.text) + ' :: ' + (m.edited ? 'edited' : '') + sgSig(m)
+      // …and what its agent blocks say (mode, words, instruction, whether opened or being edited), so a rewrite done elsewhere repaints the card
+      const gapSig = m => !(Array.isArray(m.gaps) && m.gaps.length) ? ''
+        : ' :: gaps ' + m.gaps.map(g => g && [g.id, g.mode, g.text || '', g.instruction || '', D.gapWhy.has(gapKeyOf(target, m, g || {})) ? 'o' : '', D.gapEdit === gapKeyOf(target, m, g || {}) ? 'e' : ''].join('\u0001')).join('\u0002');
+      const sigOf = m => String(m.text == null ? '' : m.text) + ' :: ' + (m.edited ? 'edited' : '') + sgSig(m) + gapSig(m)
         + (isEditOf(D.edit, target, m) ? ' :: editing' : '')
         + (isAgentCard(m) ? ' :: ' + m.agent.status + '|' + m.agent.elapsed_s
           + (m.agent.status === 'working' ? '|' + agentStreamKey(target, m.agent.id) : '') : '');

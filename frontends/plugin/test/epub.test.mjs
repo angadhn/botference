@@ -391,7 +391,7 @@ test('a book on this disk opens by webNavigation, with no new warning and no opt
   const man = JSON.parse(fs.readFileSync(path.join(ext, 'manifest.json'), 'utf8'));
   assert.ok(man.permissions.includes('webNavigation'));
   assert.ok(!man.permissions.includes('downloads'));
-  assert.equal(man.version, '1.3.9');
+  assert.equal(man.version, '1.3.10');
   const bg = fs.readFileSync(path.join(ext, 'background.js'), 'utf8');
   assert.match(bg, /webNavigation\.onBeforeNavigate\.addListener/);
   assert.match(bg, /looksLocalEpubUrl\(url\)\) \{\s*chrome\.tabs\.update\(tab\.id, \{ url: bookViewerUrlFor/);   // the toolbar button
