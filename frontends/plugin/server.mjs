@@ -277,12 +277,14 @@ const blygPublish = createPublisher({
   // …and when a run ends the site is free again: the notes comments that were waiting for it (library-notes.mjs flushAll) are tried now, not on a timer
   onMove: (run, from) => {
     if (blygQueue) blygQueue.onMove(run, from);
-    if (RUN_FINISHED.has ? RUN_FINISHED.has(run && run.state) : [].concat(RUN_FINISHED).includes(run && run.state)) Promise.resolve(hubLibraryNotes.flushAll()).catch(e => console.warn(`[library-notes] flush: ${String((e && e.message) || e).slice(0, 120)}`));
+    if (RUN_FINISHED.includes(run && run.mode)) Promise.resolve(hubLibraryNotes.flushAll()).catch(e => console.warn(`[library-notes] flush: ${String((e && e.message) || e).slice(0, 120)}`));
   },
   readConfig: () => store.readConfig(),
   readPage: url => store.readPage(url),
   savePage: page => store.savePage(page),
   broadcast: ev => broadcast(ev),
+  // a Library note's publish (blyg-run startLibrary) reads its text from the notes module, and tells it when the post is live
+  libraryNotes: () => hubLibraryNotes,
   // a new version's one changelog line, from the cheap Claude one-shot (no tools; only the two texts of the post in the prompt)
   // is a link in a new post's words a Blygger post? The page checker (guarded fetches; nothing when checks are off), as for any page
   detectLink: url => (blygChecksOn() ? blygChecker.check(url, null) : Promise.resolve(null)),
@@ -3402,7 +3404,7 @@ function hubLinkFileReply({ url, quote, comment, answer = null, text: given = ''
 // `chapter_href`, `ordinal`, `occurrences` for a book: store.addThread), its first message the owner's, typed on channel 'hub-link'
 // (so its /tk gaps are asked exactly as for a reply), and, when its words address an agent (@claude, @codex), summoned as the
 // extension's thread is (summon: the same queue, the same envelope with the library block).
-function hubLinkFileLibrary({ url, anchor, comment, text = '', library = '', notes = false }) {
+function hubLinkFileLibrary({ url, anchor, comment, text = '', library = '', into = 'comment' }) {
   const page = store.readPage(url);
   if (!page || !mayRead(page, true)) return { code: 'not-writable' };
   const route = addressOf('new', comment, undefined, []);
@@ -3414,8 +3416,9 @@ function hubLinkFileLibrary({ url, anchor, comment, text = '', library = '', not
   store.savePage(page);
   broadcast({ type: 'page', url: page.url });
   const filled = startGaps(page, thread.id, msg, fresh);
-  // ALSO the owner's running note on this document (library-notes.mjs), once any /tk passage is written; never the agents' replies
-  if (notes && library) Promise.resolve(filled).then(() => hubLibraryNotes.append(library, thread.id)).then(r => { if (r && r.ok === false) console.warn(`[hub-library] notes not added (${r.code}): ${String(r.say || '').slice(0, 160)}`); }).catch(e => console.warn(`[hub-library] notes: ${String((e && e.message) || e).slice(0, 120)}`));
+  // ALSO the owner's running note on this document (library-notes.mjs), once any /tk passage is written; never the agents' replies. Only for
+  // `notes` (a draft entry now): a `publish` comment is added when Publish is pressed (hub-link pressRecord → libraryNotes.release), after its preview
+  if (into === 'notes' && library) Promise.resolve(filled).then(() => hubLibraryNotes.append(library, thread.id)).then(r => { if (r && r.ok === false) console.warn(`[hub-library] notes not added (${r.code}): ${String(r.say || '').slice(0, 160)}`); }).catch(e => console.warn(`[hub-library] notes: ${String((e && e.message) || e).slice(0, 120)}`));
   noteDecisions(page);
   summon(page, thread.id, comment, { articleText: String(text).slice(0, 20000), routeHint: route }, { owner: true, handle: store.readConfig().author || 'owner' })
     .catch(e => console.warn(`[hub-library] summon: ${String((e && e.message) || e).slice(0, 120)}`));
@@ -3457,7 +3460,10 @@ const hubLibrary = createLibrary({ store, blocksOf: hubBlocksOf, sizes: keys => 
     };
   })() });
 const hubSpace = createLibrarySpace({ store, shelfOf: key => hubLibrary.shelfOf(key), kindOk: key => hubLibrary.has(key) });
-const hubLibraryNotes = createLibraryNotes({ store });
+const hubLibraryNotes = createLibraryNotes({ store,
+  // the note's publish rides the publish queue (blyg-queue pressLibrary), and its outcome is read from its queue entry
+  press: ({ key, label }) => blygQueue.pressLibrary({ library: { key, label } }),
+  entry: id => blygQueue.view().entries.find(e => e.id === id) || null });
 const hubLink = createHubLink({
   posts: hubPosts,
   library: hubLibrary,
@@ -3471,6 +3477,8 @@ const hubLink = createHubLink({
       : { verdict: 'unverified', code: b.code === 'not-found' || b.code === 'no-such-section' ? 'not-in-section' : 'unknown-library' };
   },
   pressNote: ({ note }) => blygQueue.pressNote({ note }),
+  // the Hub's Publish for a comment on a book or paper chosen to be published: its words into the note, then the note's publish queued
+  pressLibrary: ({ library, thread_id }) => hubLibraryNotes.release(library, thread_id),
   // speech for the Hub's reply box (hub-speech.mjs): contained ffmpeg and whisper-cli, jobs in memory only; off when a tool is missing
   speech: createSpeech({ log: line => console.log(`hub-link: ${line}`) }),
   // pictures for the Hub's reply box (hub-image.mjs): saved into the site's `image_folder` (blyg-home); off when the setting names none
@@ -3482,8 +3490,8 @@ const hubLink = createHubLink({
   liveGate: () => (cohereStatus().installed ? 'on' : 'off'),
   repliesFile: path.join(store.DIR, HUB_LINK_REPLIES_FILE),
   bind: ({ post, quote }) => bindVerified({ page_url: post.page, id: post.id, origin: post.origin, quote, source: 'hub' }),
-  fileReply: ({ bound, quote, comment, notes }) => (bound.library
-    ? hubLinkFileLibrary({ url: bound.url, anchor: bound.anchor, comment, text: bound.text, library: bound.library, notes: !!notes })
+  fileReply: ({ bound, quote, comment, into }) => (bound.library
+    ? hubLinkFileLibrary({ url: bound.url, anchor: bound.anchor, comment, text: bound.text, library: bound.library, into })
     : bound.compose
     ? hubLinkFileReply({ url: bound.url, quote: '', comment, compose: true })
     : bound.clipping

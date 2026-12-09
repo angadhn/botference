@@ -74,8 +74,13 @@ export const PRESENCES = Object.freeze(['away', 'promised_look', 'asked_to_look'
  *    thread  one thread of a page record (every press above), rebuilt from the page when its turn comes
  *    note    an edit of one published note's body from the Hub's "Published" view (pressNote): `entry.note` = { id, rel, expect_sha,
  *            body, title, changelog }; it has no page and no thread, its `page_url` is `note:<blyg id>` so it only ever waits behind
- *            an earlier entry of that same post, and the runner is given blyg-run startNote (the note's hash checked again then) */
-export const ENTRY_SOURCES = Object.freeze(['thread', 'note']);
+ *            an earlier entry of that same post, and the runner is given blyg-run startNote (the note's hash checked again then)
+ *    library the running note of a saved book or paper, published from the Hub's Library (library-notes.mjs release → pressLibrary):
+ *            `entry.library` = { key } and nothing of the note itself: the text is asked for when the entry's turn comes (libraryNotes.plan),
+ *            so it is the note as it is THEN; its `page_url` is `library-note:<key>`, so it only ever waits behind an earlier entry of the same
+ *            note, and the runner is given blyg-run startLibrary. One open entry per note (a second press finds it: the note it will publish
+ *            is read when its turn comes, so it carries the second comment too). */
+export const ENTRY_SOURCES = Object.freeze(['thread', 'note', 'library']);
 export const QUEUE_STATES = Object.freeze(['running', 'paused_for_run', 'paused_for_site', 'paused_for_error', 'waiting_for_site']);
 export const QUEUE_MOVES = Object.freeze({
   running: Object.freeze(['paused_for_run', 'paused_for_site', 'paused_for_error', 'waiting_for_site']),
@@ -147,6 +152,11 @@ function entryProblem(e) {
   if (e.source === 'note') {
     const n = e.note;
     if (!n || typeof n !== 'object' || !isBlygId(n.id) || !isStr(n.rel) || !n.rel || !/^[0-9a-f]{64}$/.test(n.expect_sha) || !isStr(n.body) || !(n.title === null || isStr(n.title)) || !isStr(n.changelog)) return 'note';
+    if ((e.state === 'running' || e.state === 'reverifying' || e.state === 'giving_up') && !isStr(e.run_id)) return 'run';
+    return '';
+  }
+  if (e.source === 'library') {
+    if (!e.library || typeof e.library !== 'object' || !/^[0-9a-f]{40}$/.test(String(e.library.key))) return 'library';
     if ((e.state === 'running' || e.state === 'reverifying' || e.state === 'giving_up') && !isStr(e.run_id)) return 'run';
     return '';
   }
@@ -334,7 +344,16 @@ export function createQueue(deps) {
     const r = await pub.startNote({ id, rel: n.rel, expectSha: n.expect_sha, body: n.body, title: n.title, changelog: n.changelog, shown: deps.confirmNow(), presence: presenceFor(e) });
     return settleStart(e, r, id);
   }
-  // how a start that the runner answered is taken, for an entry of either source
+  // an entry pressed for a Library note (pressLibrary): the runner is given the note as it is now (libraryNotes.plan); a plan that is refused is
+  // handed back as 'cannot-add' (nothing was written: the hub link gives the comment back as saved, said why)
+  async function startLibraryEntry(e) {
+    const id = crypto.randomBytes(8).toString('hex');
+    moveEntry(e, 'running', { run_id: id, started_by: 'queue' });
+    const r = await pub.startLibrary({ id, key: e.library.key, shown: deps.confirmNow(), presence: presenceFor(e) });
+    if (!r.ok && r.refused) { if (e.state === 'running') moveEntry(e, 'cancelled', { cancelled_for: 'cannot-add' }); return r; }
+    return settleStart(e, r, id);
+  }
+  // how a start that the runner answered is taken, for an entry of any source
   function settleStart(e, r, id) {
     if (r.ok && e.pressed_by === 'hub-link' && pub.log) pub.log.write(id, { ev: 'note', text: 'pressed from the owner\'s Hub (hub link)' });
     if (r.ok) { if (e.state === 'running' && pub.book.run.id === id) reconcile(e); return r; }
@@ -351,6 +370,7 @@ export function createQueue(deps) {
   // and a note changed outside the plugin is replaced (said; Cancel there puts it back exactly)
   async function turn(e) {
     if (e.source === 'note') { await startNoteEntry(e); return; }
+    if (e.source === 'library') { await startLibraryEntry(e); return; }
     const got = pageFor(e);
     if (!got) { moveEntry(e, 'failed', { failure: { say: GONE_SAY } }); return; }
     const asked = e.presence === 'asked_to_look';
@@ -589,6 +609,26 @@ export function createQueue(deps) {
     soon();
     return { ok: true, queued: viewOf(e) };
   }
+  /**
+   * THE PUBLISH OF A LIBRARY NOTE (library-notes.mjs release): always queued (the owner is away), behind whatever runs or waits. One open entry
+   * per note: a press that finds it still waiting is the same entry (it will read the note when its turn comes, so it carries this comment too);
+   * one that finds it running goes behind it. `library`: { key (the record key of the book or paper), label }.
+   */
+  function pressLibrary({ library }) {
+    const inForce = deps.confirmNow();
+    if (!inForce) return { ok: false, status: 409, error: 'Publishing is not set up on your computer.' };
+    const key = String(library && library.key);
+    const waiting = open().find(e => e.source === 'library' && e.library.key === key && CANCELLABLE.includes(e.state));
+    if (waiting) return { ok: true, queued: viewOf(waiting), replaced: true };
+    if (open().length >= max) return { ok: false, status: 409, error: FULL_SAY };
+    const e = { id: crypto.randomBytes(6).toString('hex'), seq: ++rec.seq, state: 'queued', presence: inForce === 'always' ? 'promised_look' : 'away', pressed_by: 'hub-link',
+      at: clock().toISOString(), pressed_at: clock().toISOString(), page_url: `library-note:${key}`, page_title: '', thread_id: 'library-note', label: words(library.label, 12), kind: 'new',
+      post: '', source: 'library', args: null, snapshot: null, replaced: 0, library: { key } };
+    rec.entries.push(e);
+    persist(); announce();
+    soon();
+    return { ok: true, queued: viewOf(e), replaced: false };
+  }
   function birth({ page, here, args, presence, state, by = 'owner' }) {
     const e = { id: crypto.randomBytes(6).toString('hex'), seq: ++rec.seq, state, presence, pressed_by: by, at: clock().toISOString(), pressed_at: clock().toISOString(),
       page_url: page.url, page_title: words(page.title, 12), thread_id: here.id, label: labelOf(here), kind: isPublishedThread(here) || args.join === 'add' ? 'edit' : 'new',
@@ -676,5 +716,5 @@ export function createQueue(deps) {
   soon();
 
   siteWatch();   // a queue that was waiting for the site when the companion stopped looks again
-  return { press, pressNote, cancel, resume, runAction, view, onMove, pump, moveEntry, moveQueue, get record() { return rec; }, stop() { if (fillTimer) clearInterval(fillTimer); fillTimer = null; if (verifyTimer) clearInterval(verifyTimer); verifyTimer = null; if (siteTimer) clearInterval(siteTimer); siteTimer = null; } };
+  return { press, pressNote, pressLibrary, cancel, resume, runAction, view, onMove, pump, moveEntry, moveQueue, get record() { return rec; }, stop() { if (fillTimer) clearInterval(fillTimer); fillTimer = null; if (verifyTimer) clearInterval(verifyTimer); verifyTimer = null; if (siteTimer) clearInterval(siteTimer); siteTimer = null; } };
 }

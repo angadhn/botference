@@ -44,6 +44,7 @@ import { FIGURE_SERVE_PATH_RE } from './tk-figure-serve.mjs';
 import { pagesOf, bodyText, partAt, placeWhole, contentsOf } from './clippings.mjs';
 import { SHELVES as LIBRARY_SHELVES, LIST_KINDS as LIBRARY_LIST_KINDS } from './hub-library.mjs';
 import { CLIP_FAILURES } from './clip.mjs';
+import { WHERE as LIBRARY_WHERE, RELEASE_SAY } from './library-notes.mjs';
 const CLIPPING_ID_RE = /^[0-9a-f]{16}$/;
 const TK_USED_WORDS = Object.freeze(['none', 'web', 'notes', 'both']);
 // (what `earlier` answers: public facts of zero or one post)
@@ -131,6 +132,7 @@ export function targetOf(data) {
     if (data.start !== undefined && !(Number.isInteger(data.start) && data.start >= 0 && data.start <= 10_000_000)) return { error: 'start must be a whole number' };
     if (data.add_to !== undefined) return { error: 'a comment on a book or paper is never added to a post' };
     if (data.notes !== undefined && typeof data.notes !== 'boolean') return { error: 'notes must be true or false' };
+    if (data.into !== undefined && !LIBRARY_WHERE.includes(data.into)) return { error: `into must be one of ${LIBRARY_WHERE.join(', ')}` };
     if (data.intent !== 'draft') return { error: 'a comment on a book or paper is saved, never published: intent must be draft' };
   }
   return { kind };
@@ -557,6 +559,11 @@ export const HUB_LINK_SAY = Object.freeze({
   'cannot-add': 'Your earlier reply can no longer be added to from here (it changed, or another reply went out since). Publish this one as a new post instead.',
   'cannot-add-outside': 'Your earlier reply was edited by hand on your computer, so this is not added to it from here. Publish it as a new post, or discard it.',
   'cannot-add-changed': 'Your earlier reply changed, so this was not added. Publish it as a new post, or discard it.',
+  // (a Library note's publish: the same codes as a reply added to an earlier post, said in the words of notes: library-notes RELEASE_SAY)
+  'release-open': RELEASE_SAY['release-open'],
+  'not-added': RELEASE_SAY['not-added'],
+  'not-staged': RELEASE_SAY['not-staged'],
+  waiting: RELEASE_SAY.waiting,
   'audio-too-large': `The recording is too long to send: at most ${SPEECH_LIMITS.audioBytes} bytes (about 3 minutes).`,
   'not-audio': 'That is not a recording your computer can read (WebM, Ogg or MP4 audio).',
   'image-too-large': `The picture is too large to send: at most ${IMAGE_LIMITS.bytes} bytes.`,
@@ -674,7 +681,9 @@ export function createHubLink(deps) {
       v.adds_to = { id: rec.add_to, title: e && ready ? String(e.title || '').slice(0, 120) : String(rec.add_title || ''), address: e && ready ? String(e.address || '') : String(rec.add_address || ''),
         state: ready ? 'ready' : 'cannot-add' };
     }
-    if (state === 'saved' && rec.press_refused) v.press = { refused: rec.press_refused, say: HUB_LINK_SAY[rec.press_refused] || '' };
+    if (state === 'saved' && rec.press_refused) v.press = { refused: rec.press_refused, say: (rec.target === 'library' && RELEASE_SAY[rec.press_refused]) || HUB_LINK_SAY[rec.press_refused] || '' };
+    // (a comment on a book or paper: where it goes, as the Hub asked: the Hub's page words follow it)
+    if (rec.target === 'library') v.into = LIBRARY_WHERE.includes(rec.into) ? rec.into : 'comment';
     // (the prompts choice the reply was PRESSED with, said back only once it is pressed: a press that was refused, or given back, says
     // none. A Hub that asked and does not read it here knows it was not taken; one that reads another knows an earlier press won)
     if (rec.step === 'pressed' && PROMPT_MODES.includes(rec.prompts)) v.prompts = rec.prompts;
@@ -706,7 +715,7 @@ export function createHubLink(deps) {
    *  publish it as a new post. */
   function giveBack(rid, q) {
     const rec = store.get(rid);
-    if (!rec || rec.step !== 'pressed' || !rec.add_to) return;
+    if (!rec || rec.step !== 'pressed' || !(rec.add_to || rec.target === 'library')) return;
     const e = entryOf(rec, q.entries);
     if (!e || e.state !== 'cancelled' || e.cancelled_for !== 'cannot-add') return;
     store.move(rid, 'saved', { entry_id: '', pressed_at: '', press_refused: 'cannot-add-changed' });
@@ -716,6 +725,20 @@ export function createHubLink(deps) {
   async function pressRecord(rec, key, as = 'as-asked') {
     const refuse = code => { store.note(rec.rid, { press_refused: code }); logState(rec.rid, 'press-refused', code); return code; };
     if (key.publish !== 'one-click') return refuse('drafts-only');
+    // A COMMENT ON A BOOK OR PAPER the owner chose to publish (`into` publish): its words go into the document's running note (a draft entry, always
+    // first), and the note's publish is queued as an entry of its own source (blyg-queue pressLibrary): the first time a new post, afterwards a
+    // new version of it. A refusal leaves the comment in the note as a draft (`kept`) and says why in the notes' own words.
+    if (rec.target === 'library') {
+      if (rec.into !== 'publish' || typeof deps.pressLibrary !== 'function') return refuse('not-set-up');
+      if (store.pressesSince(86400 * 1000) + holding.presses >= HUB_LINK_LIMITS.publishesPerDay) return refuse('publishes-per-day');
+      holding.presses++;
+      let lr;
+      try { lr = await deps.pressLibrary({ library: rec.library, thread_id: rec.thread_id }); } finally { holding.presses--; }
+      if (!lr || !lr.ok || !lr.queued) return refuse(lr && lr.code ? lr.code : 'queue-refused');
+      store.move(rec.rid, 'pressed', { entry_id: String(lr.queued.id), pressed_at: clock().toISOString(), press_refused: '' });
+      logState(rec.rid, 'pressed');
+      return '';
+    }
     // (a reply to a clipping whose address lost a secret-named parameter: it may name another page now; not until the owner confirms it)
     if (rec.clipping && typeof deps.clippingPublishable === 'function' && !deps.clippingPublishable(rec.clipping)) return refuse('address-unconfirmed');
     // an entry for this thread already open (the owner pressed it in the drawer): never pressed over (it would replace the owner's choices)
@@ -755,7 +778,9 @@ export function createHubLink(deps) {
       logState(rid, 'refused', code);
       return { status: 422, body: { ok: false, error: 'refused', rid, state: 'refused', reason: code, say: HUB_LINK_SAY[code] } };
     }
-    const filed = deps.fileReply({ bound: b, quote, comment, notes: kind === 'library' && data.notes === true });
+    // where a comment on a book or paper goes (library-notes WHERE): `into`; an older Hub sends the tick as `notes: true`
+    const into = kind === 'library' ? (LIBRARY_WHERE.includes(data.into) ? data.into : data.notes === true ? 'notes' : 'comment') : '';
+    const filed = deps.fileReply({ bound: b, quote, comment, notes: into === 'notes', into });
     if (!filed || !filed.thread_id) {
       const code = (filed && HUB_LINK_SAY[filed.code]) ? filed.code : 'not-writable';
       logState(rid, 'refused', code);
@@ -763,7 +788,7 @@ export function createHubLink(deps) {
     }
     store.add({ rid, at: clock().toISOString(), intent: data.intent, page_url: filed.url, thread_id: filed.thread_id, entry_id: '', pressed_at: '', press_refused: '',
       msg_ts: String(filed.ts || ''), text_hash: textHashOf(comment), add_to: typeof data.add_to === 'string' ? data.add_to : '',
-      target: kind, prompts: promptsAsked(data, { pressing: data.intent === 'publish' }).prompts || '',
+      target: kind, prompts: promptsAsked(data, { pressing: data.intent === 'publish' }).prompts || '', ...(kind === 'library' ? { into } : {}),
       ...(kind === 'compose' ? {} : kind === 'library' ? { library: String(data.library) } : kind === 'clipping' ? { clipping: String(b.clipping) } : { post: { origin: String(b.origin || ''), id: String(b.id || ''), version: Number(b.version) || 0 } }) });
     slot.give();   // (the record counts itself from here)
     logState(rid, 'saved');
@@ -925,9 +950,11 @@ export function createHubLink(deps) {
     async 'library-notes'(data) {
       if (!deps.library || !deps.libraryNotes) return { status: 404, body: { ok: false, error: 'not found' } };
       if (!(typeof data.key === 'string' && /^[0-9a-f]{40}$/.test(data.key))) return { status: 400, body: { ok: false, error: 'key required' } };
-      if (data.add === undefined && data.title === undefined) return { status: 200, body: { ok: true, notes: deps.libraryNotes.status(data.key) } };
+      if (data.add === undefined && data.where === undefined && data.title === undefined) return { status: 200, body: { ok: true, notes: deps.libraryNotes.status(data.key) } };
+      if (data.where !== undefined && !LIBRARY_WHERE.includes(data.where)) return { status: 400, body: { ok: false, error: `where must be one of ${LIBRARY_WHERE.join(', ')}` } };
       if (data.title !== undefined && typeof data.title !== 'string') return { status: 400, body: { ok: false, error: 'title must be text' } };
       if (data.add !== undefined && !['on', 'off'].includes(data.add)) return { status: 400, body: { ok: false, error: 'add must be on or off' } };
+      if (data.where !== undefined) { const r = deps.libraryNotes.setWhere(data.key, data.where); if (r.code) return { status: r.code === 'unknown' ? 404 : 400, body: { ok: false, error: r.code } }; }
       if (data.add !== undefined) { const r = deps.libraryNotes.setAdd(data.key, data.add); if (r.code) return { status: r.code === 'unknown' ? 404 : 400, body: { ok: false, error: r.code } }; }
       if (data.title !== undefined) { const r = await deps.libraryNotes.setTitle(data.key, data.title); if (!r.ok) return { status: r.code === 'unknown' ? 404 : r.code === 'not-staged' ? 409 : 400, body: { ok: false, error: r.code, ...(r.say ? { say: r.say } : {}) } }; }
       return { status: 200, body: { ok: true, notes: deps.libraryNotes.status(data.key) } };
