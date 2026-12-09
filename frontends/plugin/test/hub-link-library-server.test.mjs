@@ -101,7 +101,7 @@ await test('library-doc and library-section: one section at a time; the figure l
 
 await test('library-place: kept, read back with the document, bad ones refused', async () => {
   assert.equal((await send('library-place', { key: bookKey, section: 2, offset: 12 })).status, 200);
-  { const pl = (await send('library-doc', { key: bookKey })).json.place; assert.deepEqual([pl.section, pl.offset, pl.label], [2, 12, 'ch. 2, The Wall']); }
+  { const pl = (await send('library-doc', { key: bookKey })).json.place; assert.deepEqual([pl.section, pl.offset, pl.label], [2, 12, 'The Wall']); }
   assert.equal((await send('library-place', { key: bookKey, section: 2, offset: -1 })).status, 400);
   assert.equal((await send('library-place', { key: '0'.repeat(40), section: 1, offset: 0 })).status, 404);
 });
@@ -122,7 +122,7 @@ await test('the extension\'s shared place: owner routes GET/POST /library-place;
   const g = (await GET(S, `/library-place?url=${encodeURIComponent(BOOK_URL)}`)).json;
   assert.deepEqual(g.place, w.place);
   assert.equal((await send('library-doc', { key: bookKey })).json.place.at, w.place.at);
-  assert.match((await send('library', {})).json.books.find(b => b.key === bookKey).place, /^ch\. 1/);
+  assert.match((await send('library', {})).json.books.find(b => b.key === bookKey).place, /^The Lamp/);
   assert.equal((await GET(S, `/library-place?url=${encodeURIComponent('bfp-book://isbn/9999999999')}`)).status, 404);
   assert.equal((await POST(S, '/library-place', { url: BOOK_URL, section: 1, frac: 7 })).status, 400);
 });

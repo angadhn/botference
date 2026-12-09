@@ -239,7 +239,7 @@ export function indexOfSections(sections) {
  * deps: { store (the companion's store.mjs namespace), blocksOf(msg) → { blocks, cut } (hub-link.mjs), dir (the data folder, for the
  * places file), now() }.
  */
-export function createLibrary({ store, blocksOf = () => ({ blocks: [], cut: false }), dir = store.DIR, now = () => new Date(), sizes = null, clips = null }) {
+export function createLibrary({ store, blocksOf = () => ({ blocks: [], cut: false }), dir = store.DIR, now = () => new Date(), sizes = null, clips = null, noteSay = () => '' }) {
   const placesFile = path.join(dir, 'library-places.json');
   const shelvesFile = path.join(dir, 'library-shelves.json');
   const bookmarksFile = path.join(dir, 'library-bookmarks.json');
@@ -325,15 +325,17 @@ export function createLibrary({ store, blocksOf = () => ({ blocks: [], cut: fals
     return { sec: hints[0] || null, unanchored: true };
   }
   const agentAuthor = a => /^(claude|codex)\b/i.test(String(a || '').trim());
-  function threadView(t, where) {
+  function threadView(t, where, key = '') {
     const msgs = (t.msgs || []).filter(m => m && m.kind !== 'tools').slice(-LIBRARY_LIMITS.msgsMax).map(m => {
       const text = String(m.text || '').slice(0, LIBRARY_LIMITS.msgChars);
       const hasGaps = Array.isArray(m.gaps) && m.gaps.some(g => g && g.mode !== 'removed');
       const blocks = hasGaps ? blocksOf(m).blocks : null;
-      return { by: agentAuthor(m.author) ? 'agent' : 'owner', author: line(m.author, 40), ts: String(m.ts || ''), text, ...(blocks && blocks.length ? { blocks } : {}) };
+      // `mine`: the owner's own words, typed through the link (the only message whose agent passages may be asked again from the Hub)
+      const mine = t.via === 'hub-link' && m.provenance === 'owner-typed' && !m.origin && !agentAuthor(m.author);
+      return { by: agentAuthor(m.author) ? 'agent' : 'owner', author: line(m.author, 40), ts: String(m.ts || ''), text, ...(mine ? { mine: true } : {}), ...(blocks && blocks.length ? { blocks } : {}) };
     });
     return { id: String(t.id), status: store.isResolved(t) ? 'resolved' : 'open', quote: String(t.quote || '').slice(0, LIBRARY_LIMITS.quoteChars),
-      anchored: !where.unanchored, ...(where.unanchored ? {} : { start: where.start, end: where.end }), msgs };
+      anchored: !where.unanchored, ...(where.unanchored ? {} : { start: where.start, end: where.end }), msgs, ...(key && noteSay(key, String(t.id)) ? { note_say: noteSay(key, String(t.id)) } : {}) };
   }
   // a TRIMMED document has no text to place its comments in: they are listed by where the record says they were made (a paper's page, a book's chapter),
   // each with its quoted passage, in reading order. Nothing is read from the saved text, because there is none.
@@ -402,7 +404,7 @@ export function createLibrary({ store, blocksOf = () => ({ blocks: [], cut: fals
     const threads = [];
     let tbytes = 0, threadsCut = placed.length > LIBRARY_LIMITS.threadsMax;
     for (const { t, where } of placed.slice(0, LIBRARY_LIMITS.threadsMax)) {
-      const v = threadView(t, where);
+      const v = threadView(t, where, key);
       const size = Buffer.byteLength(JSON.stringify(v));
       if (tbytes + size > LIBRARY_LIMITS.threadsBytes) { threadsCut = true; break; }
       tbytes += size; threads.push(v);

@@ -45,7 +45,7 @@ import { createPool } from './pool.mjs';
 import { exportPage, exportMode, logExportedPaper } from './export.mjs';
 import { renderTarget, studioLeftOut } from './studio-paste.mjs';
 import { quoteStyleOf, commentOrderOf, agentStyleOf, calloutTypeOf, RESPONSE_MODES, canRespond } from './note-quotes.mjs';
-import { gapAgentOf, gapStyleOf, gapExportOf, OWNER_TYPED, ownerTyped, buildGaps, MSG_CHANNELS, askForGap, gapMove, canGapMove,
+import { gapAgentOf, gapStyleOf, gapExportOf, OWNER_TYPED, ownerTyped, buildGaps, withInstruction, MSG_CHANNELS, askForGap, gapMove, canGapMove,
   GAP_LIMITS, forGuest } from './tkgaps.mjs';
 import { runOneShot, codexJail, claudeJail, CLAUDE_FETCH_RULES_VERSION } from './oneshot.mjs';
 import { validateTkRead, tkCapsFor, ownerHosts, capsParts, FIGURE_CHANNELS } from './tk-read.mjs';
@@ -3449,7 +3449,7 @@ const hubPosts = {
     } });
   },
 };
-const hubLibrary = createLibrary({ store, blocksOf: hubBlocksOf, sizes: keys => hubSpace.freeableFor(keys),
+const hubLibrary = createLibrary({ store, blocksOf: hubBlocksOf, noteSay: (key, id) => hubLibraryNotes.noteSay(key, id), sizes: keys => hubSpace.freeableFor(keys),
   // a clipping's pages (clippings.mjs), for bookmarks in the Hub's Reading view: live = still listed; page(id, n) = that page's plain text (as the `clipping` route's `text`)
   clips: (() => {
     const get = id => { const s = clippingSettings(); return s ? findClipping(s, id) : null; };
@@ -3581,6 +3581,41 @@ const hubLink = createHubLink({
     broadcast({ type: 'page', url: page.url });
     startGaps(page, thread_id, msg, [gap.id]);
     return { ok: true };
+  },
+  // A COMMENT'S AGENT PASSAGE on a saved book or paper, asked again (`redo`) or with its instruction changed and asked (`edit`): the thread the link made, its
+  // message the owner's own (a reply by an agent or anyone else is refused), the same gap moves as the drawer's (`POST /gap` refill; the message edit that rewords
+  // a /tk line). When the passage has been written again the comment's entry in the document's running note is made again in place (library-notes refresh).
+  libraryGap: ({ key, thread_id, ts, gap_id, action, instruction }) => {
+    const page = hubLibrary.has(key) ? store.readPageByKey(key) : null;
+    if (!page) return { code: 'unknown' };
+    const thread = store.findThread(page, thread_id);
+    const msg = thread && thread.via === 'hub-link' ? (thread.msgs || []).find(m => m && m.ts === ts) : null;
+    if (!msg) return { code: 'unknown-thread' };
+    if (!ownerTyped(msg)) return { code: 'not-yours' };
+    const at = (msg.gaps || []).findIndex(g => g && g.id === gap_id);
+    const gap = at >= 0 ? msg.gaps[at] : null;
+    if (!gap || gap.kind === 'impyrt' || gap.mode === 'removed') return { code: 'no-passage' };
+    if (gap.mode === 'edited-by-reader' || gap.mode === 'adopted-by-reader') return { code: 'edited-on-computer' };
+    if (!['filled-by-agent', 'failed'].includes(gap.mode)) return { code: 'not-now' };
+    if (!(gapBudget(page.url).left > 0)) return { code: 'limit' };
+    let ids;
+    if (action === 'redo') {
+      if (!canGapMove(gap, 'pending')) return { code: 'not-now' };
+      gapMove(gap, 'pending');
+      ids = [gap.id];
+    } else {
+      const w = withInstruction(msg.text, at, instruction);
+      if (w.error) return { code: 'bad-instruction', say: w.error };
+      msg.text = w.text;
+      ids = attachGaps(null, msg);
+      if (!ids.length) return { code: 'bad-instruction', say: 'nothing to ask' };
+    }
+    store.savePage(page);
+    broadcast({ type: 'page', url: page.url });
+    const filled = startGaps(page, thread_id, msg, ids);
+    Promise.resolve(filled).then(() => hubLibraryNotes.refresh(key, thread_id)).then(r => { if (r && r.ok === false) console.warn(`[hub-library] note entry not changed (${r.code}): ${String(r.say || '').slice(0, 160)}`); })
+      .catch(e => console.warn(`[hub-library] note entry: ${String((e && e.message) || e).slice(0, 120)}`));
+    return { ok: true, thread_id, ts };
   },
   // (hub-link.mjs has checked the thread is untouched since filing; here again: the filed message alone)
   discard: ({ url, thread_id, ts }) => {

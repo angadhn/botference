@@ -62,9 +62,9 @@ test('blocksOf: the reply\'s own words and its agent passages, in order; a remov
     gap('g3', 'removed', { instruction: 'third' })] };
   assert.deepEqual(L.blocksOf(msg).blocks, [
     { kind: 'own', text: 'Before.\n' },
-    { kind: 'agent', id: 'g1', instruction: 'first thing', state: 'filled-by-agent', text: 'ONE', model: 'm1', at: '2026-11-26T10:00:00Z' },
+    { kind: 'agent', id: 'g1', agent: 'claude', instruction: 'first thing', state: 'filled-by-agent', text: 'ONE', model: 'm1', at: '2026-11-26T10:00:00Z' },
     { kind: 'own', text: '\nMiddle ' },
-    { kind: 'agent', id: 'g2', instruction: 'second', state: 'failed', text: '', model: '', at: '', reason: 'the hourly limit is reached' },
+    { kind: 'agent', id: 'g2', agent: 'claude', instruction: 'second', state: 'failed', text: '', model: '', at: '', reason: 'the hourly limit is reached' },
     { kind: 'own', text: ' end.\n' }]);
   const big = { text: '/tk a\n/tk b', gaps: [gap('a', 'filled-by-agent', { instruction: 'a', text: '"'.repeat(30000) }), gap('b', 'filled-by-agent', { instruction: 'b', text: 'y'.repeat(100) })] };
   const got = L.blocksOf(big, { jsonBytes: 40000 });

@@ -188,13 +188,14 @@ export const HUB_LINK_ROUTES = Object.freeze({
   'library-holding': Object.freeze({ path: '/hub-link/library-holding', does: 'frees up space for a document on the Not reading shelf by moving its saved text and pictures to a trash folder (plan, trim, restore), or lists and empties the old trash' }),
   'library-bookmark': Object.freeze({ path: '/hub-link/library-bookmark', does: 'adds, renames or removes a bookmark in a book or paper (kept beside the records); answers the document\'s bookmarks' }),
   'library-notes': Object.freeze({ path: '/hub-link/library-notes', does: 'a book or paper\'s running note (a draft in the owner\'s site): its status, whether comments are added to it, its title' }),
+  'library-gap': Object.freeze({ path: '/hub-link/library-gap', does: 'asks the agent again for one passage of the owner\'s own comment on a book or paper (redo), or changes that passage\'s instruction and asks (edit); the document\'s note entry follows' }),
   'library-shelf': Object.freeze({ path: '/hub-link/library-shelf', does: 'puts a book or paper on the shelf reading or not-reading (kept beside the records)' }),
   // a plot an agent made, shown live in the Hub's preview (tk-figure-serve.mjs): one page of the site's plots tree, read only
   figure: Object.freeze({ path: '/hub-link/figure', does: 'one interactive plot page of the site (assets/plots/<essay>/<file>.html), after the tk-figures content rules, gzipped, in base64; or refused' }),
   image: Object.freeze({ path: '/hub-link/image', does: 'saves a picture into the site\'s image folder (metadata taken out) and answers its address for the markdown', body: 'image' }),
 });
 /** The routes of the Library's reader: read only (a place is the one write, to its own file). */
-export const LIBRARY_ROUTE_NAMES = Object.freeze(['library', 'library-doc', 'library-section', 'library-figure', 'library-place', 'library-shelf', 'library-notes', 'library-bookmark', 'library-holding']);
+export const LIBRARY_ROUTE_NAMES = Object.freeze(['library', 'library-doc', 'library-section', 'library-figure', 'library-place', 'library-shelf', 'library-notes', 'library-bookmark', 'library-holding', 'library-gap']);
 /** The routes that only read, and are asked once per drawn picture or plot: they share the Library's per-minute allowance and need no readable reply records. */
 export const READ_ROUTE_NAMES = Object.freeze([...LIBRARY_ROUTE_NAMES, 'figure']);
 const ROUTE_BY_PATH = new Map(Object.entries(HUB_LINK_ROUTES).map(([name, r]) => [r.path, name]));
@@ -250,7 +251,7 @@ export function blocksOf(msg, { jsonBytes = HUB_LINK_LIMITS.blocksJsonBytes } = 
     const g = gaps[i];
     if (!g || g.mode === 'removed') return;
     // (`used`: the plain word of what the passage used, oneshot TK_USED; where from (addresses, note paths) stays on the computer)
-    all.push({ kind: 'agent', id: String(g.id), instruction: String(g.instruction || '').slice(0, 1000), state: String(g.mode), ...(TK_USED_WORDS.includes(g.used) ? { used: g.used } : {}), text: String(g.text || ''),
+    all.push({ kind: 'agent', id: String(g.id), agent: g.agent === 'codex' ? 'codex' : 'claude', instruction: String(g.instruction || '').slice(0, 1000), state: String(g.mode), ...(TK_USED_WORDS.includes(g.used) ? { used: g.used } : {}), text: String(g.text || ''),
       model: String(g.model || '').slice(0, 100), at: String(g.at || '').slice(0, 40), ...(g.mode === 'failed' ? { reason: scrubPaths(g.reason).slice(0, 300) } : {}) });
   });
   own(text.slice(at));
@@ -570,6 +571,10 @@ export const HUB_LINK_SAY = Object.freeze({
   'not-image': 'That is not a JPEG picture your computer can read.',
   'passages-per-hour': 'Your computer has written as many agent passages for this post as it will in an hour. Try again later.',
 });
+/** What the computer says when a comment's passage cannot be asked again (library-gap). */
+export const LIBRARY_GAP_SAY = Object.freeze({ 'not-yours': 'Only your own comment\u2019s passage can be asked again.', 'edited-on-computer': 'That passage was edited on your computer, so asking again would throw your edit away.',
+  'not-now': 'That passage cannot be asked again right now.', 'no-passage': 'There is no such passage.', 'unknown-thread': 'That comment is no longer there.', unknown: 'That book or paper is no longer in your library.', limit: 'Your computer has written as many agent passages for this book or paper as it will in an hour. Try again later.' });
+
 
 /** THE EDITS' FILE (`hub-link-edits.json`, 0600, atomic): rid → { rid, at, post_id, entry_id, label }, kept 30 days. No state is stored: see editView. */
 export function createEditStore({ file, now = () => new Date(), keepDays = 30 }) {
@@ -947,14 +952,26 @@ export function createHubLink(deps) {
       const r = deps.library.bookmark(data.key, { op: data.op, id: data.id, section: data.section, offset: data.offset, label: data.label });
       return r.code ? { status: r.code === 'unknown' || r.code === 'no-such-bookmark' || r.code === 'no-such-section' ? 404 : r.code === 'too-many' ? 409 : 400, body: { ok: false, error: r.code } } : { status: 200, body: { ok: true, bookmarks: r.bookmarks } };
     },
+    // the agent passage of the owner's own comment on a book or paper, asked again or with its instruction changed (server.mjs libraryGap)
+    async 'library-gap'(data) {
+      if (!deps.libraryGap) return { status: 404, body: { ok: false, error: 'not found' } };
+      if (!(typeof data.key === 'string' && /^[0-9a-f]{40}$/.test(data.key)) || !/^[A-Za-z0-9_-]{1,64}$/.test(String(data.thread_id ?? '')) || typeof data.ts !== 'string' || !data.ts || data.ts.length > 40
+        || !/^[A-Za-z0-9_-]{1,64}$/.test(String(data.gap ?? '')) || !['redo', 'edit'].includes(data.action) || (data.action === 'edit' && (typeof data.instruction !== 'string' || data.instruction.length > 2000))) return { status: 400, body: { ok: false, error: 'key, thread_id, ts, gap and action (redo or edit, with an instruction) required' } };
+      const r = deps.libraryGap({ key: data.key, thread_id: data.thread_id, ts: data.ts, gap_id: data.gap, action: data.action, instruction: data.instruction });
+      if (r.ok) return { status: 200, body: { ok: true } };
+      return { status: { unknown: 404, 'unknown-thread': 404, 'no-passage': 404, 'not-yours': 403, 'edited-on-computer': 409, 'not-now': 409, limit: 429, 'bad-instruction': 400 }[r.code] || 400,
+        body: { ok: false, error: r.code, say: r.say || LIBRARY_GAP_SAY[r.code] || '', ...(r.code === 'limit' ? { limit: 'passages-per-hour' } : {}) } };
+    },
     async 'library-notes'(data) {
       if (!deps.library || !deps.libraryNotes) return { status: 404, body: { ok: false, error: 'not found' } };
       if (!(typeof data.key === 'string' && /^[0-9a-f]{40}$/.test(data.key))) return { status: 400, body: { ok: false, error: 'key required' } };
-      if (data.add === undefined && data.where === undefined && data.title === undefined) return { status: 200, body: { ok: true, notes: deps.libraryNotes.status(data.key) } };
+      if (data.add === undefined && data.where === undefined && data.title === undefined && data.prompts === undefined) return { status: 200, body: { ok: true, notes: deps.libraryNotes.status(data.key) } };
       if (data.where !== undefined && !LIBRARY_WHERE.includes(data.where)) return { status: 400, body: { ok: false, error: `where must be one of ${LIBRARY_WHERE.join(', ')}` } };
       if (data.title !== undefined && typeof data.title !== 'string') return { status: 400, body: { ok: false, error: 'title must be text' } };
+      if (data.prompts !== undefined && !PROMPT_MODES.includes(data.prompts)) return { status: 400, body: { ok: false, error: `prompts must be one of ${PROMPT_MODES.join(', ')}` } };
       if (data.add !== undefined && !['on', 'off'].includes(data.add)) return { status: 400, body: { ok: false, error: 'add must be on or off' } };
       if (data.where !== undefined) { const r = deps.libraryNotes.setWhere(data.key, data.where); if (r.code) return { status: r.code === 'unknown' ? 404 : 400, body: { ok: false, error: r.code } }; }
+      if (data.prompts !== undefined) { const r = await deps.libraryNotes.setPrompts(data.key, data.prompts); if (!r.ok) return { status: r.code === 'unknown' ? 404 : r.code === 'not-staged' || r.code === 'release-open' || r.code === 'cannot-add-outside' ? 409 : 400, body: { ok: false, error: r.code, ...(r.say ? { say: r.say } : {}) } }; }
       if (data.add !== undefined) { const r = deps.libraryNotes.setAdd(data.key, data.add); if (r.code) return { status: r.code === 'unknown' ? 404 : 400, body: { ok: false, error: r.code } }; }
       if (data.title !== undefined) { const r = await deps.libraryNotes.setTitle(data.key, data.title); if (!r.ok) return { status: r.code === 'unknown' ? 404 : r.code === 'not-staged' ? 409 : 400, body: { ok: false, error: r.code, ...(r.say ? { say: r.say } : {}) } }; }
       return { status: 200, body: { ok: true, notes: deps.libraryNotes.status(data.key) } };

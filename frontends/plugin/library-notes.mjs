@@ -46,7 +46,7 @@ import { writeJson, readJson } from './fsjson.mjs';
 import { chapterOf } from './chapter-label.mjs';
 import { sha } from './hub-posts.mjs';
 import { validateHome, filenameFor, draftsUrlFor, minimalEnv } from './blyg-home.mjs';
-import { DEFAULT_TEMPLATE, DEFAULT_PROMPTS, ESCAPES, DEFAULT_ESCAPE, blygKeyLines, renderFront, ownText, quoteBlock, isPublishableMsg, slugOf, uniqueSlug, newBlygId, dayOf, yamlString, clean } from './blyg-note.mjs';
+import { DEFAULT_TEMPLATE, DEFAULT_PROMPTS, PROMPT_MODES, promptsFactsOf, ESCAPES, DEFAULT_ESCAPE, blygKeyLines, renderFront, ownText, quoteBlock, isPublishableMsg, slugOf, uniqueSlug, newBlygId, dayOf, yamlString, clean } from './blyg-note.mjs';
 
 /** Where a comment goes, one named list; the choice is ONE field per document (`where`), changed only by setWhere. '' (never chosen): `notes` once
  *  the note exists, else `comment`. MIGRATION, once, when the sidecar is read: the old `add` field (on | off | unasked) becomes `where`:
@@ -72,6 +72,11 @@ export const RELEASE_SAY = Object.freeze({
   waiting: 'An agent passage in this comment is not written yet. It waits, and is added to your notes when it is.',
   'queue-refused': 'Your computer did not queue the publish. Your comment is saved in your notes as a draft.',
   'no-site': 'No site is set up for your notes.'
+});
+/** What the thread says when the passage a rerun wrote could not be put in the note's entry (kept per thread in the sidecar: `says`). */
+export const NOTE_SAY = Object.freeze({
+  hand: 'Your notes were edited by hand, so the passage there was not changed.',
+  published: 'The published notes still show the earlier passage; it changes when you next publish.'
 });
 export const NOTE_LIMITS = Object.freeze({ titleChars: 120, entries: 1000, noteChars: 400_000, pending: 50 });
 const KEY_RE = /^[0-9a-f]{40}$/;
@@ -163,10 +168,10 @@ function setLine(front, re, line) {
   if (at >= 0) front[at] = line; else front.push(line);
   return front;
 }
-function keyLinesOf(entries) {
+function keyLinesOf(entries, prompts = DEFAULT_PROMPTS) {
   const generated = entries.flatMap(e => e.generated || []);
   const silent = [...new Set(entries.flatMap(e => e.silent || []))];
-  return blygKeyLines({ generated, silentLinks: silent, prompts: DEFAULT_PROMPTS });
+  return blygKeyLines({ generated, silentLinks: silent, prompts: PROMPT_MODES.includes(prompts) ? prompts : DEFAULT_PROMPTS });
 }
 
 /** createLibraryNotes({ store, home, now, git, siteBusy, press, entry }) → { status, setWhere, setAdd, setTitle, append, release, plan, published, flush, flushAll, find }.
@@ -293,7 +298,7 @@ export function createLibraryNotes({ store, home = () => { const v = validateHom
       // `add` is not stored: it is `where` as the Discuss extension's tick reads it (docnotes.js), worked out here on every ask
       add: !WHERE.includes(r.where) ? 'unasked' : r.where === 'comment' ? 'off' : 'on', exists: has, file: has ? path.basename(r.file) : '',
       ...(url ? { url } : {}), entries: r.entries.length, unpublished: Math.max(0, r.entries.length - (r.published ? r.published.entries || 0 : 0)), pending: r.pending.length,
-      refused: r.refused.length, ...(r.refused.length ? { refused_why: r.refused[r.refused.length - 1].why } : {}),
+      prompts: promptsOf(r, has ? textOf(S, r) : null), refused: r.refused.length, ...(r.refused.length ? { refused_why: r.refused[r.refused.length - 1].why } : {}),
       ...(r.published && r.published.address ? { address: r.published.address } : {}), ...(r.published ? { version: r.published.version } : {}),
       ...(e ? { release: e.state === 'failed' && e.paused_by ? 'paused' : e.state } : {}), publish: { can: !why, ...(why ? { why } : {}) } };
   }
@@ -308,6 +313,9 @@ export function createLibraryNotes({ store, home = () => { const v = validateHom
   }
   /** The old on/off tick (an older Hub): on → notes, off → comment. */
   const setAdd = (key, to) => (LEGACY_ADD[to] ? setWhere(key, LEGACY_ADD[to]) : { code: 'bad-add' });
+
+  // the note's prompts choice: the one the owner made for this document, else the one its file already holds (a note that has one keeps it), else locked
+  const promptsOf = (r, text) => (PROMPT_MODES.includes(r.prompts) ? r.prompts : text ? promptsFactsOf(text).prompts : DEFAULT_PROMPTS);
 
   // ---- writing + staging ----
   function guard(S, relNote) {
@@ -336,9 +344,9 @@ export function createLibraryNotes({ store, home = () => { const v = validateHom
       return `git did not take the draft (${String((e && e.stderr) || (e && e.message) || e).split('\n')[0].slice(0, 120)})`;
     }
   }
-  function newNoteText(S, r, page, key, entries, blocks) {
+  function newNoteText(S, r, page, key, entries, blocks, prompts = r.prompts) {
     const day = dayOf(now(), S.timezone);
-    const front = renderFront(S.template || DEFAULT_TEMPLATE, { title: r.title, created: day, released: day, slug: path.basename(r.file, '.md'), id: r.id, keyLines: keyLinesOf(entries) })
+    const front = renderFront(S.template || DEFAULT_TEMPLATE, { title: r.title, created: day, released: day, slug: path.basename(r.file, '.md'), id: r.id, keyLines: keyLinesOf(entries, prompts) })
       .filter(l => !/^released:/.test(l));
     setLine(front, /^title:/, titleLine(r.title));
     front.push(`library_key: "${key}"`);
@@ -424,7 +432,7 @@ export function createLibraryNotes({ store, home = () => { const v = validateHom
       abs = path.join(S.top, r.file);
       const problem = guard(S, r.file);
       if (problem) { r.pending = [...new Set([...r.pending, ...made.map(m => m.thread)])].slice(-NOTE_LIMITS.pending); if (!hadFile) { r.file = ''; r.id = ''; } all[key] = r; write(all); return { ok: false, code: 'not-staged', say: problem }; }
-      const entries = [...r.entries, ...made.map(m => ({ thread: m.thread, generated: m.generated, silent: m.silent }))];
+      const entries = [...r.entries, ...made.map(m => ({ thread: m.thread, generated: m.generated, silent: m.silent, block: m.block }))];
       const edited = handEdited(S, r);
       let text;
       if (!hadFile) text = newNoteText(S, r, page, key, entries, made.map(m => m.block));
@@ -432,7 +440,7 @@ export function createLibraryNotes({ store, home = () => { const v = validateHom
         const cur = splitNote(fs.readFileSync(abs, 'utf8'));
         if (!cur) return { ok: false, code: 'not-a-note', say: 'your note no longer has front matter: it was not changed' };
         const front = withoutKeyBlocks(cur.front);
-        front.push(...keyLinesOf(entries));
+        front.push(...keyLinesOf(entries, promptsOf(r, fs.readFileSync(abs, 'utf8'))));
         text = `---\n${front.join('\n')}\n---\n${[cur.body, ...made.map(m => m.block)].filter(Boolean).join('\n\n')}\n`;
       }
       if (text.length > NOTE_LIMITS.noteChars) return { ok: false, code: 'too-long', say: 'the note would be longer than it may be' };
@@ -448,6 +456,89 @@ export function createLibraryNotes({ store, home = () => { const v = validateHom
     })();
   }
   const append = (key, threadId) => serial(key, () => appendNow(key, threadId));
+
+  /** A comment's agent passage was written AGAIN (a rerun, or its instruction reworded and run): the comment's entry in the note is made again from the thread
+   *  as it now stands, IN PLACE (the same entry, the same place; never a second one), and `blyg_generated` / `blyg_figures` are written again from the entries.
+   *  The old block is found by its exact words (kept on the entry when it was added); where it cannot be found exactly (the owner edited the note), the note is
+   *  left alone and the thread says so. A published note is changed on the draft side only (its file here, until the next publish) and the thread says the
+   *  published one still shows the earlier passage. A comment that is not an entry of the note: nothing to do. */
+  function refreshNow(key, threadId) {
+    return (async () => {
+      const page = pageOf(key);
+      if (!page) return { ok: false, code: 'unknown', say: 'That book or paper is no longer in your library.' };
+      if (!THREAD_RE.test(String(threadId))) return { ok: false, code: 'bad-thread', say: 'no such comment' };
+      const S = home();
+      if (!S) return { ok: true, changed: 0 };
+      settle(key);
+      const all = read();
+      const r = rec(all, key, page);
+      const i = r.entries.findIndex(e => e.thread === String(threadId));
+      if (i < 0) return { ok: true, changed: 0 };
+      if (releaseOpen(r)) return { ok: false, code: 'release-open', say: RELEASE_SAY['release-open'] };
+      const says = { ...(r.says || {}) };
+      const keepSay = (to) => { if (to) says[threadId] = to; else delete says[threadId]; all[key] = { ...r, says }; write(all); };
+      const thread = (page.threads || []).find(x => x.id === String(threadId));
+      const e = thread ? entryOf({ page, thread, home: S, kind: store.kindOf(page) }) : { ok: false, why: 'no such comment' };
+      if (!e.ok) return { ok: false, code: e.wait ? 'waiting' : 'not-entry', say: String(e.why || '') };
+      const old = r.entries[i].block;
+      const cur = exists(S, r) ? textOf(S, r) : null;
+      const parts = cur === null ? null : splitNote(cur);
+      const found = old && parts ? parts.body.split(old).length - 1 : 0;
+      if (found !== 1 || handEdited(S, r)) { keepSay('hand'); return { ok: false, code: 'hand-edited', say: NOTE_SAY.hand }; }
+      const problem = guard(S, r.file);
+      if (problem) return { ok: false, code: 'not-staged', say: problem };
+      const entries = r.entries.map((x, k) => (k === i ? { ...x, generated: e.generated, silent: e.silent, block: e.block } : x));
+      const front = withoutKeyBlocks(parts.front);
+      front.push(...keyLinesOf(entries, promptsOf(r, cur)));
+      const body = parts.body.split(old).join(e.block);
+      const text = `---\n${front.join('\n')}\n---\n${body}\n`;
+      if (text.length > NOTE_LIMITS.noteChars) return { ok: false, code: 'too-long', say: 'the note would be longer than it may be' };
+      const bad = put(S, r, text, `Notes on a saved document: ${r.title} (a passage written again${r.phase === 'published' ? ', draft change to a published post' : ', draft'})`);
+      if (bad) return { ok: false, code: 'not-staged', say: bad };
+      r.entries = entries;
+      r.ours = sha(text);
+      all[key] = r;
+      delete says[threadId]; if (r.phase === 'published') says[threadId] = 'published';
+      all[key] = { ...r, says }; write(all);
+      return { ok: true, changed: 1, ...(r.phase === 'published' ? { say: NOTE_SAY.published } : {}) };
+    })();
+  }
+  const refresh = (key, threadId) => serial(key, () => refreshNow(key, threadId));
+  /** The sentence a thread says about its note's entry after a rerun ('' : nothing to say). */
+  function noteSay(key, threadId) {
+    const r = read()[key];
+    return r && r.says && NOTE_SAY[r.says[threadId]] ? NOTE_SAY[r.says[threadId]] : '';
+  }
+
+  /** The note's prompts choice (blyg_prompts: ONE value for the whole note, the site's own rule), remembered for this document. The note file, when there is one,
+   *  is rewritten (its key lines only) and committed as a draft; on a published note that is the draft side, and the choice reaches the site at the next publish. */
+  function setPrompts(key, to) {
+    return serial(key, async () => {
+      if (!PROMPT_MODES.includes(to)) return { ok: false, code: 'bad-prompts' };
+      const page = pageOf(key);
+      if (!page) return { ok: false, code: 'unknown' };
+      const all = read();
+      const r = rec(all, key, page);
+      const S = home();
+      const cur = S && exists(S, r) ? textOf(S, r) : null;
+      const parts = cur === null ? null : splitNote(cur);
+      if (S && parts && promptsOf(r, cur) !== to) {
+        if (releaseOpen(r)) return { ok: false, code: 'release-open', say: RELEASE_SAY['release-open'] };
+        if (handEdited(S, r)) return { ok: false, code: 'cannot-add-outside', say: RELEASE_SAY['cannot-add-outside'] || 'Your notes were edited by hand, so this was not changed.' };
+        const problem = guard(S, r.file);
+        if (problem) return { ok: false, code: 'not-staged', say: problem };
+        const front = withoutKeyBlocks(parts.front);
+        front.push(...keyLinesOf(r.entries, to));
+        const text = `---\n${front.join('\n')}\n---\n${parts.body}\n`;
+        const bad = put(S, r, text, `Notes on a saved document: ${r.title} (prompts ${to})`);
+        if (bad) return { ok: false, code: 'not-staged', say: bad };
+        r.ours = sha(text);
+      }
+      all[key] = { ...r, prompts: to };
+      write(all);
+      return { ok: true, prompts: to };
+    });
+  }
   /** Try the comments that were waiting (an agent passage not written yet, a site that was busy). */
   function flush(key) {
     const r = read()[key];
@@ -560,5 +651,5 @@ export function createLibraryNotes({ store, home = () => { const v = validateHom
     for (const k of Object.keys(read())) { try { settle(k); const S = home(); if (S) cleanStale(k, S); } catch (e) { console.warn(`[library-notes] settle: ${String((e && e.message) || e).slice(0, 120)}`); } }
     return Promise.all(Object.keys(read()).filter(k => (read()[k].pending || []).length).map(k => flush(k)));
   }
-  return { status, setWhere, setAdd, setTitle, append, release, plan, published, flush, flushAll, find, identifierOf, slugFor };
+  return { status, setWhere, setAdd, setTitle, setPrompts, append, refresh, noteSay, release, plan, published, flush, flushAll, find, identifierOf, slugFor };
 }

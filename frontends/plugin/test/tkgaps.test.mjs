@@ -446,6 +446,18 @@ ok('maths: the guidance names all four delimiters of the one convention and the 
 ok('maths: both prompts carry it', G.gapPrompt({ instruction: 'x', title: 't', passage: 'p' }).includes(G.MATH_GUIDANCE) && G.draftPrompt({ instruction: 'x', context: 'c' }).includes(G.MATH_GUIDANCE));
 
 for (const f of failures) console.log('  FAIL ' + f);
+
+// ---- withInstruction: one gap's instruction changed in the text, nothing else ----
+{
+  const t = 'Why?\n/tk-codex explain it\nthen /tk(a short one) and more';
+  eq('withInstruction: a line mark keeps its word and agent', G.withInstruction(t, 0, '  say it   twice ').text, 'Why?\n/tk-codex say it twice\nthen /tk(a short one) and more');
+  eq('withInstruction: an inline mark keeps its brackets', G.withInstruction(t, 1, 'the long one').text, 'Why?\n/tk-codex explain it\nthen /tk(the long one) and more');
+  eq('withInstruction: an empty instruction is refused', G.withInstruction(t, 0, '   ').error, 'the instruction is empty');
+  eq('withInstruction: no such passage', G.withInstruction(t, 5, 'x').error, 'no such passage');
+  eq('withInstruction: a stray bracket in an inline mark is refused', G.withInstruction(t, 1, 'a) b').error, 'the brackets in the instruction do not match');
+  const re = G.buildGaps(G.withInstruction(t, 0, 'say it twice').text, G.buildGaps(t).gaps.map(g => ({ ...g, mode: 'filled-by-agent', text: 'x' })));
+  ok('withInstruction: the reworded line is asked, the other kept', re.fresh.length === 1 && re.gaps.length === 2 && re.gaps[1].mode === 'filled-by-agent', JSON.stringify(re));
+}
 console.log(`tkgaps: ${pass} passed, ${fail} failed`);
 process.exit(fail);
 

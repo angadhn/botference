@@ -198,6 +198,27 @@ export const GAP_LIMITS = Object.freeze({
   perPageHour: 30,                            // fills asked for one page in an hour
 });
 
+/**
+ * THE TEXT WITH ONE GAP'S INSTRUCTION CHANGED: gap number `index` of the message's gaps is the `index`-th mark the grammar reads in `text` (buildGaps keeps them in that
+ * order); only its instruction is replaced, the words around it and the word that names the agent (`/tk-codex`) stay. A line mark keeps to its line (the
+ * instruction is one line); an inline mark `/tk(...)` cannot hold a stray bracket. → { text } | { error }
+ */
+export function withInstruction(text, index, instruction) {
+  const s = String(text == null ? '' : text);
+  const marks = Grammar.parseGaps(s);
+  const m = marks[index];
+  if (!m || m.kind === 'impyrt') return { error: 'no such passage' };
+  const ins = String(instruction == null ? '' : instruction).replace(/\s+/g, ' ').trim();
+  if (!ins) return { error: 'the instruction is empty' };
+  if (ins.length > GAP_LIMITS.instructionChars) return { error: `the instruction is longer than ${GAP_LIMITS.instructionChars} characters` };
+  if (m.form === 'inline' && /[()]/.test(ins) && (ins.match(/\(/g) || []).length !== (ins.match(/\)/g) || []).length) return { error: 'the brackets in the instruction do not match' };
+  if (m.form === 'studio') return { error: 'this passage is written in the old bracket form' };
+  const old = s.slice(m.start, m.end);
+  const at = old.lastIndexOf(m.instruction);
+  if (at < 0) return { error: 'the instruction could not be found' };
+  return { text: s.slice(0, m.start) + old.slice(0, at) + ins + old.slice(at + m.instruction.length) + s.slice(m.end) };
+}
+
 const gid = (i, key) => `g${i}-${crypto.createHash('sha1').update(String(key)).digest('hex').slice(0, 8)}`;
 /**
  * The gaps of `text`, as stored on its message: [{ id, kind, agent, instruction, mode, … }].
