@@ -1113,3 +1113,225 @@ class TestAllowHostRemove:
         assert "planetarymaps.usgs.gov" not in ca._plan_allowed_hosts()
         await c.handle_input("/allow-host", ui)
         assert "Defaults switched off here: planetarymaps.usgs.gov" in [t for sp, t in ui.room_entries if sp == "system"][-1]
+
+
+# ── both bots' summons in one round run together ──────────
+
+
+def _two_summoners(tmp_path, *, claude, codex, hold=None):
+    """A controller whose agents are fakes: each notes who summoned it and
+    when it started and ended, and (with *hold* an asyncio.Event) waits until
+    it is set. Returns (controller, ui, log)."""
+    c, cl, cx, _ = _make_botference(
+        claude_responses=[_ok(t) for t in claude],
+        codex_responses=[_ok(t) for t in codex],
+        tmp_path=tmp_path,
+    )
+    ui = MetaUI()
+    log = {"events": [], "live": 0, "peak": 0, "parents": {}, "siblings": {},
+           "speakers_at_first_start": None, "cancelled": 0, "claude": cl, "codex": cx}
+
+    async def fake_run_summon(brief, summoner, parent_stream_id, ui_, *, siblings=None):
+        if log["speakers_at_first_start"] is None:
+            log["speakers_at_first_start"] = [
+                e.speaker for e in c.transcript.entries if e.speaker in ("claude", "codex")]
+        log["events"].append(("start", brief))
+        log["parents"][brief] = (summoner, parent_stream_id)
+        log["siblings"][brief] = list(siblings or [])
+        log["live"] += 1
+        log["peak"] = max(log["peak"], log["live"])
+        try:
+            if hold is not None:
+                await hold(log)
+            else:
+                await asyncio.sleep(0.02)
+        except asyncio.CancelledError:
+            log["cancelled"] += 1
+            raise
+        finally:
+            log["live"] -= 1
+        log["events"].append(("end", brief))
+        return (f"label-{brief}", "done")
+
+    c._run_summon = fake_run_summon  # type: ignore[method-assign]
+    return c, ui, log
+
+
+def _all_started_before_any_end(log, n):
+    kinds = [k for k, _ in log["events"]]
+    return kinds[:n] == ["start"] * n and "end" not in kinds[:n]
+
+
+def _barrier(n):
+    """Every agent waits until n have started: only true overlap gets through."""
+    async def hold(log):
+        for _ in range(200):
+            if sum(1 for k, _ in log["events"] if k == "start") >= n:
+                return
+            await asyncio.sleep(0.01)
+        raise AssertionError(f"only {log['peak']} of {n} agents ever ran together")
+    return hold
+
+
+CLAUDE_TWO = "Plan: all four at once.\nsummon: [ui] page one\nsummon: [ui] page two\n"
+CODEX_TWO = "Agreed.\nsummon: [logic] parser one\nsummon: [logic] parser two\n"
+
+
+@pytest.mark.asyncio
+class TestBothBotsSummonTogether:
+    async def test_all_turn_both_replies_first_then_all_four_at_once(self, tmp_path):
+        c, ui, log = _two_summoners(
+            tmp_path, claude=[CLAUDE_TWO, "claude done"], codex=[CODEX_TWO, "codex done"],
+            hold=_barrier(4))
+        await c.handle_input("@all go", ui)
+        assert log["peak"] == 4
+        assert _all_started_before_any_end(log, 4), log["events"]
+        # both replies were already in the transcript when the first agent started
+        assert log["speakers_at_first_start"] == ["claude", "codex"]
+        notes = [t for sp, t in ui.room_entries if sp == "system"]
+        assert ("[Claude and Codex are running 4 build agents at the same time: "
+                "2 from Claude, 2 from Codex.]") in notes
+
+    async def test_each_agent_nests_under_its_own_summoners_reply(self, tmp_path):
+        c, ui, log = _two_summoners(
+            tmp_path, claude=[CLAUDE_TWO, "x"], codex=[CODEX_TWO, "y"], hold=_barrier(4))
+        await c.handle_input("@all go", ui)
+        who = {b: s for b, (s, _) in log["parents"].items()}
+        assert who == {"[ui] page one": "claude", "[ui] page two": "claude",
+                       "[logic] parser one": "codex", "[logic] parser two": "codex"}
+        # every agent is told about all three others, the other bot's included
+        assert len(log["siblings"]["[ui] page one"]) == 4
+
+    async def test_each_bot_is_woken_once_with_only_its_own_reports(self, tmp_path):
+        c, ui, log = _two_summoners(
+            tmp_path, claude=[CLAUDE_TWO, "claude done"], codex=[CODEX_TWO, "codex done"])
+        await c.handle_input("@all go", ui)
+        cl, cx = log["claude"], log["codex"]
+        assert len(cl.resume_calls) == 1 and len(cx.resume_calls) == 1
+        assert "label-[ui] page one" in cl.resume_calls[0]
+        assert "label-[logic]" not in cl.resume_calls[0]
+        assert "label-[logic] parser one" in cx.resume_calls[0]
+        # (the shared room history carries Claude's nudge too; Codex's own is
+        # the one that names Codex and lists only Codex's agents)
+        own = cx.resume_calls[0].split("[The 2 build agents Codex summoned")[1].split("Otherwise tell the user")[0]
+        assert "label-[ui]" not in own and "Codex, look at" in own
+        assert "2 build agents Claude summoned" in cl.resume_calls[0]
+        assert "2 build agents Codex summoned" in cx.resume_calls[0]
+
+    async def test_one_shared_width_not_a_full_budget_each(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(summon, "SUMMON_BUDGET", 3)
+        c, ui, log = _two_summoners(
+            tmp_path, claude=[CLAUDE_TWO, "x"], codex=[CODEX_TWO, "y"])
+        await c.handle_input("@all go", ui)
+        assert log["peak"] == 3, log["peak"]
+        assert sum(1 for k, _ in log["events"] if k == "start") == 4, "every brief ran"
+        notes = [t for sp, t in ui.room_entries if sp == "system"]
+        assert any("4 build agents 3 at a time: 2 from Claude, 2 from Codex" in t for t in notes)
+
+    async def test_three_each_fits_the_default_six_at_once(self, tmp_path):
+        three = lambda tag: "".join(f"summon: [{tag}] job {i}\n" for i in range(3))
+        c, ui, log = _two_summoners(
+            tmp_path, claude=[three("ui"), "x"], codex=[three("logic"), "y"],
+            hold=_barrier(6))
+        await c.handle_input("@all go", ui)
+        assert log["peak"] == 6
+
+    async def test_parallel_turn_runs_both_sets_together(self, tmp_path):
+        c, ui, log = _two_summoners(
+            tmp_path, claude=[CLAUDE_TWO, "x"], codex=[CODEX_TWO, "y"], hold=_barrier(4))
+        await c.handle_input("/parallel go", ui)
+        assert log["peak"] == 4
+        assert _all_started_before_any_end(log, 4)
+
+    async def test_only_one_bot_summons_in_all_it_still_waits_for_the_partner_reply(self, tmp_path):
+        c, ui, log = _two_summoners(
+            tmp_path, claude=[CLAUDE_TWO, "x"], codex=["No briefs from me."])
+        await c.handle_input("@all go", ui)
+        assert log["speakers_at_first_start"] == ["claude", "codex"]
+        assert len(log["claude"].resume_calls) == 1 and not log["codex"].resume_calls
+        notes = [t for sp, t in ui.room_entries if sp == "system"]
+        assert "[Claude is running 2 build agents at the same time, one per brief.]" in notes
+
+    async def test_a_single_addressed_bot_is_as_before(self, tmp_path):
+        c, ui, log = _two_summoners(tmp_path, claude=[CLAUDE_TWO, "x"], codex=[])
+        await c.handle_input("@claude go", ui)
+        assert log["speakers_at_first_start"] == ["claude"]
+        assert not log["codex"].send_calls
+        notes = [t for sp, t in ui.room_entries if sp == "system"]
+        assert "[Claude is running 2 build agents at the same time, one per brief.]" in notes
+
+    async def test_a_wake_round_where_both_summon_again_runs_those_together_too(self, tmp_path):
+        c, ui, log = _two_summoners(
+            tmp_path,
+            claude=[CLAUDE_TWO, "Fix.\nsummon: fix A\nsummon: fix B\n", "end"],
+            codex=[CODEX_TWO, "Fix.\nsummon: fix C\nsummon: fix D\n", "end"])
+        await c.handle_input("@all go", ui)
+        events = log["events"]
+        second = [b for k, b in events if k == "start" and b.startswith("fix")]
+        assert sorted(second) == ["fix A", "fix B", "fix C", "fix D"]
+        first_fix = next(i for i, (k, b) in enumerate(events) if b.startswith("fix"))
+        # all four fixes started before any fix ended
+        fix_kinds = [k for k, b in events[first_fix:] if b.startswith("fix")]
+        assert fix_kinds[:4] == ["start"] * 4
+        assert len(log["claude"].resume_calls) == 2 and len(log["codex"].resume_calls) == 2
+
+    async def test_caps_stay_per_bot(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(summon, "SUMMON_TURN_CAP", 3)
+        c, ui, log = _two_summoners(
+            tmp_path, claude=[CLAUDE_TWO, "x"],
+            codex=["summon: a\nsummon: b\nsummon: c\nsummon: d\n"])
+        await c.handle_input("@all go", ui)
+        started = [b for k, b in log["events"] if k == "start"]
+        assert sorted(started) == ["[ui] page one", "[ui] page two"], "Codex's four are over its cap"
+        assert c._summons == {"claude": 2}
+        notes = [t for sp, t in ui.room_entries if sp == "system"]
+        assert any("Codex asked for 4 more build agents" in t and "Stopping here" in t for t in notes)
+        # Claude alone: the note is the single-bot one
+        assert "[Claude is running 2 build agents at the same time, one per brief.]" in notes
+
+    async def test_rounds_limit_is_unchanged(self, tmp_path):
+        again = "summon: [ui] again\n"
+        c, ui, log = _two_summoners(
+            tmp_path, claude=[again] * 12, codex=[again] * 12)
+        await c.handle_input("@all go", ui)
+        starts = [b for k, b in log["events"] if k == "start"]
+        assert len(starts) == 2 * summon.SUMMON_ROUNDS
+        notes = [t for sp, t in ui.room_entries if sp == "system"]
+        assert sum("Stopping here so the user can look" in t for t in notes) == 2
+
+    async def test_cancel_reaches_every_running_agent(self, tmp_path):
+        async def hang(log):
+            await asyncio.Event().wait()
+        c, ui, log = _two_summoners(
+            tmp_path, claude=[CLAUDE_TWO, "x"], codex=[CODEX_TWO, "y"], hold=hang)
+        turn = asyncio.create_task(c.handle_input("@all go", ui))
+        for _ in range(300):
+            if log["live"] == 4:
+                break
+            await asyncio.sleep(0.01)
+        assert log["live"] == 4
+        turn.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await turn
+        assert log["cancelled"] == 4 and log["live"] == 0
+
+    async def test_build_thread_summoner_does_not_review_its_own_builders(self, tmp_path):
+        from botference import BuildThread, SummonBatch
+        c, ui, log = _two_summoners(tmp_path, claude=[], codex=[])
+        c._build = BuildThread(hours=1.0, stage="building")
+        await c._run_summon_batches([SummonBatch("claude", ("a", "b"), "s1")], ui)
+        assert c._build.review_due == "claude"
+        assert c._build.last_build_status == "done"
+        assert not log["claude"].resume_calls, "no wake: the other bot reviews"
+        assert log["peak"] == 2
+        assert any("Codex reviews next" in e.text for e in c.transcript.entries
+                   if e.speaker == "system")
+
+    async def test_two_batches_in_a_build_thread_run_in_turn_with_one_reviewer(self, tmp_path):
+        from botference import BuildThread, SummonBatch
+        c, ui, log = _two_summoners(tmp_path, claude=[], codex=[])
+        c._build = BuildThread(hours=1.0, stage="building")
+        await c._run_summon_batches(
+            [SummonBatch("claude", ("a",), "s1"), SummonBatch("codex", ("b",), "s2")], ui)
+        assert log["peak"] == 1
+        assert c._build.review_due == "codex"

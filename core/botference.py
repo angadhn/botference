@@ -1733,6 +1733,18 @@ class BuildThread:
     def elapsed(self) -> float:
         return time.monotonic() - self.started
 
+
+@dataclass(frozen=True)
+class SummonBatch:
+    """One bot's `summon:` briefs from one reply, already counted against its
+    caps and waiting to run. Pure data: a batch is claimed (and counted), then
+    run together with any other batch of the same round."""
+    model: str
+    briefs: tuple[str, ...]
+    stream_id: str
+    depth: int = 0
+
+
 _RELAY_USAGE = (
     "Usage: /relay @claude|@codex|@both  "
     "(aliases: /relay-claude, /relay-both, /tag @claude)"
@@ -4133,23 +4145,28 @@ class Botference:
     async def _maybe_summon_for_bot(
         self, resp: AdapterResponse, ui: UIPort, model: str, *, depth: int = 0,
     ) -> None:
-        """Honour the `summon:` briefs a bot ended its reply with.
+        """Honour the `summon:` briefs one bot ended its reply with, now.
 
-        One line per brief; they run AT THE SAME TIME (in waves of
-        summon.summon_budget), each its own agent with its own card nested
-        under the reply that summoned it (parent_stream_id). Every report
-        goes into the shared transcript as the agent's own words, and the
-        summoner is woken ONCE, after the last of them, with all of them.
-        The woken bot may summon again — a fix, the next stage — and that
-        round runs too (`depth` counts the rounds): the bots decide how the
-        work splits and when it is done, not the reader. The only stops are
-        the runaway ones, SUMMON_ROUNDS and SUMMON_TURN_CAP per user turn.
+        Callers that have a second bot's reply still to come in the same
+        round (an @all turn, /parallel) use `_claim_summons` and
+        `_run_summon_batches` themselves, so both bots' agents start together.
         """
+        batch = self._claim_summons(resp, ui, model, depth=depth)
+        if batch is not None:
+            await self._run_summon_batches([batch], ui)
+
+    def _claim_summons(
+        self, resp: AdapterResponse, ui: UIPort, model: str, *, depth: int = 0,
+    ) -> Optional[SummonBatch]:
+        """Read the `summon:` briefs of one reply and count them against the
+        caps (SUMMON_ROUNDS by `depth`, SUMMON_TURN_CAP per bot per user
+        turn). Returns the batch to run, or None when there is none or a cap
+        stopped it (the stop is said in the room). Runs nothing."""
         if model not in ("claude", "codex"):
-            return
+            return None
         briefs = summon.parse_summon_requests(resp.text)
         if not briefs:
-            return
+            return None
         used = self._summons.get(model, 0)
         if depth >= summon.SUMMON_ROUNDS or used + len(briefs) > summon.SUMMON_TURN_CAP:
             note = (f"[{model.capitalize()} asked for {len(briefs)} more build "
@@ -4158,46 +4175,100 @@ class Botference:
                     "user can look; say \"carry on\" to continue.]")
             self._add_room_entry(ui, "system", note)
             self.transcript.add("system", note)
-            return
-        run = briefs
-        self._summons[model] = used + len(run)
-        width = summon.summon_budget(self.paths.botference_home)
-        if len(run) > 1:
-            note = (f"[{model.capitalize()} is running {len(run)} build agents "
-                    + ("at the same time, one per brief.]" if len(run) <= width
-                       else f"one per brief, {width} at a time.]"))
+            return None
+        self._summons[model] = used + len(briefs)
+        return SummonBatch(model, tuple(briefs), resp.stream_id, depth)
+
+    async def _run_summon_batches(
+        self, batches: list[SummonBatch], ui: UIPort,
+    ) -> None:
+        """Run the pending summons of a round: every agent of every batch AT
+        THE SAME TIME, sharing ONE width limit (summon.summon_budget) across
+        both bots, each card nested under the reply that summoned it
+        (parent_stream_id). Every report goes into the shared transcript as
+        the agent's own words, and each summoner is woken ONCE, after all the
+        agents of the round, with its own agents' reports only. A woken bot
+        may summon again — a fix, the next stage — and when both do, those
+        run together too (`depth` counts the rounds): the bots decide how the
+        work splits and when it is done, not the reader. The only stops are
+        the runaway ones, SUMMON_ROUNDS and SUMMON_TURN_CAP per user turn.
+
+        In a build thread the summoner does not judge its own builders: the
+        thread hands the floor to the other bot to review them, and a thread
+        has one reviewer at a time, so batches there run one after another.
+        """
+        while batches:
+            if self._build is not None and len(batches) > 1:
+                for b in batches:
+                    await self._run_summon_batches([b], ui)
+                return
+            reports = await self._run_summons_together(batches, ui)
+            if self._build is not None:
+                batch, rep = batches[0], reports[0]
+                self._build.last_build_status = (
+                    "done" if all(st == "done" for _, st in rep)
+                    else next(st for _, st in rep if st != "done"))
+                self._build.review_due = batch.model
+                reviewer = "Codex" if batch.model == "claude" else "Claude"
+                what = "; ".join(f"{lb} {st}" for lb, st in rep)
+                self.transcript.add(
+                    "system",
+                    f"[The build agent{'s' if len(rep) > 1 else ''} "
+                    f"{batch.model.capitalize()} summoned ({what}) "
+                    f"{'have' if len(rep) > 1 else 'has'} finished. "
+                    f"{reviewer} reviews next: read the change with "
+                    "`git diff`, run the tests, count the new tests against the "
+                    "test rule, and report in at most ten lines what is wrong, "
+                    "what is missing and what is good. Then summon a fix with the "
+                    'same tag, or mark the task done. Footer "build": "reviewing".]',
+                )
+                return
+            # wake each summoner in turn (it sees only its own reports); what
+            # they summon again is collected and runs together next round
+            following: list[SummonBatch] = []
+            for batch, rep in zip(batches, reports):
+                nxt = await self._wake_after_summon(
+                    batch.model, rep, ui, depth=batch.depth + 1)
+                if nxt is not None:
+                    following.append(nxt)
+            batches = following
+
+    async def _run_summons_together(
+        self, batches: list[SummonBatch], ui: UIPort,
+    ) -> list[list[tuple[str, str]]]:
+        """Start every agent of every batch at once behind one semaphore;
+        return each batch's reports, in its own brief order. A cancel (Esc)
+        reaches every agent through gather."""
+        width = max(1, summon.summon_budget(self.paths.botference_home))
+        everyone = [b for batch in batches for b in batch.briefs]
+        total = len(everyone)
+        if total > 1:
+            if len(batches) == 1:
+                note = (f"[{batches[0].model.capitalize()} is running {total} build agents "
+                        + ("at the same time, one per brief.]" if total <= width
+                           else f"one per brief, {width} at a time.]"))
+            else:
+                names = " and ".join(b.model.capitalize() for b in batches)
+                split = ", ".join(
+                    f"{len(b.briefs)} from {b.model.capitalize()}" for b in batches)
+                fits = "at the same time" if total <= width else f"{width} at a time"
+                note = f"[{names} are running {total} build agents {fits}: {split}.]"
             self._add_room_entry(ui, "system", note)
             self.transcript.add("system", note)
-        # all at once, `width` at a time; a cancel (Esc) reaches every one of
-        # them through gather
-        gate = asyncio.Semaphore(max(1, width))
+        gate = asyncio.Semaphore(width)
 
-        async def one(b: str) -> tuple[str, str]:
+        async def one(batch: SummonBatch, brief: str) -> tuple[str, str]:
             async with gate:
-                return await self._run_summon(b, model, resp.stream_id, ui, siblings=run)
-        reports = await asyncio.gather(*[one(b) for b in run])
-        if self._build is not None:
-            # In a build thread the summoner does not judge its own builders:
-            # the thread hands the floor to the other bot to review them.
-            self._build.last_build_status = (
-                "done" if all(st == "done" for _, st in reports)
-                else next(st for _, st in reports if st != "done"))
-            self._build.review_due = model
-            reviewer = "Codex" if model == "claude" else "Claude"
-            what = "; ".join(f"{lb} {st}" for lb, st in reports)
-            self.transcript.add(
-                "system",
-                f"[The build agent{'s' if len(reports) > 1 else ''} "
-                f"{model.capitalize()} summoned ({what}) "
-                f"{'have' if len(reports) > 1 else 'has'} finished. "
-                f"{reviewer} reviews next: read the change with "
-                "`git diff`, run the tests, count the new tests against the "
-                "test rule, and report in at most ten lines what is wrong, "
-                "what is missing and what is good. Then summon a fix with the "
-                'same tag, or mark the task done. Footer "build": "reviewing".]',
-            )
-            return
-        await self._wake_after_summon(model, reports, ui, depth=depth + 1)
+                return await self._run_summon(
+                    brief, batch.model, batch.stream_id, ui, siblings=everyone)
+        results = await asyncio.gather(
+            *[one(batch, b) for batch in batches for b in batch.briefs])
+        out: list[list[tuple[str, str]]] = []
+        i = 0
+        for batch in batches:
+            out.append(list(results[i:i + len(batch.briefs)]))
+            i += len(batch.briefs)
+        return out
 
     async def _run_summon(
         self, brief: str, summoner: str, parent_stream_id: str, ui: UIPort,
@@ -4327,9 +4398,10 @@ class Botference:
     async def _wake_after_summon(
         self, model: str, reports: list[tuple[str, str]], ui: UIPort,
         *, depth: int = 1,
-    ) -> None:
+    ) -> Optional[SummonBatch]:
         """Give the floor back to the bot whose agents just reported — once,
-        however many there were. It may summon again from here."""
+        however many there were. It may summon again from here: that is
+        returned (claimed, not run) so the round can run both bots' together."""
         more = ("If the reports show more is needed — a fix, the next piece, "
                 "the next stage — summon it now, in this reply; you do not "
                 "need to ask. Otherwise tell the user what to open and what "
@@ -4348,14 +4420,14 @@ class Botference:
         self.transcript.add("system", nudge)
         resp = await self._send_to_model(model, "", ui)
         if resp is None:
-            return
+            return None
         self.transcript.add(model, resp.text, resp.tool_summaries)
         self.transcript.mark_seen(model)
         self._update_pct(model, resp, ui)
         ui.set_status(self.status_snapshot())
         self._persist_session()
         await self._maybe_watch_for_bot(resp.text, ui, model, depth=1)
-        await self._maybe_summon_for_bot(resp, ui, model, depth=depth)
+        return self._claim_summons(resp, ui, model, depth=depth)
 
     # ── /parallel ─────────────────────────────────────────
 
@@ -4393,11 +4465,16 @@ class Botference:
                 self.transcript.mark_seen_through(model, prompt_index)
         ui.set_status(self.status_snapshot())
         self._persist_session()
+        # both replies are in: whatever either summoned runs together
+        pending: list[SummonBatch] = []
         for model, resp in zip(("claude", "codex"), results):
             if isinstance(resp, AdapterResponse):
                 await self._maybe_watch_for_bot(resp.text, ui, model)
                 self._maybe_lasso_for_bot(resp.text, ui)
-                await self._maybe_summon_for_bot(resp, ui, model)
+                batch = self._claim_summons(resp, ui, model)
+                if batch is not None:
+                    pending.append(batch)
+        await self._run_summon_batches(pending, ui)
 
     async def _wake_after_gemini(self, model: str, ui: UIPort) -> None:
         """Give the floor back to the bot whose question Gemini just answered.
@@ -6539,7 +6616,10 @@ class Botference:
             await self._drain_pending_auto_relays(ui)
             self._kick_auto_title(ui)
             return
-        for model in targets:
+        # A summon from a bot whose partner is still due to speak this round
+        # waits for that reply; then both bots' agents start together.
+        held: list[SummonBatch] = []
+        for index, model in enumerate(targets):
             resp = await self._send_to_model(model, body, ui)
             if resp is None and route == "@all" and model == "claude" and model == targets[0] and getattr(
                 self.claude, "abort_all_on_startup_failure", False
@@ -6565,8 +6645,17 @@ class Botference:
                 await self._maybe_watch_for_bot(resp.text, ui, model)
                 self._maybe_lasso_for_bot(resp.text, ui)
                 self._maybe_enter_build(model, resp, ui)
-                await self._maybe_summon_for_bot(resp, ui, model)
+                batch = self._claim_summons(resp, ui, model)
+                if batch is not None:
+                    held.append(batch)
+                partner_due = index < len(targets) - 1 and self._build is None
+                if held and not partner_due:
+                    pending, held = held, []
+                    await self._run_summon_batches(pending, ui)
                 last_speaker, last_resp = model, resp
+        if held:  # the partner never spoke (startup failure): run what waits
+            pending, held = held, []
+            await self._run_summon_batches(pending, ui)
 
         if (
             self.mode is RoomMode.PUBLIC
