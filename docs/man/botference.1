@@ -3,7 +3,7 @@
 botference \- run Claude and Codex together: a council, a web annotator, document review and Blygger publishing
 .SH SYNOPSIS
 .B botference
-[\fIoptions\fR] [\fBinit\fR|\fBresearch-plan\fR|\fBarchive\fR]
+[\fIoptions\fR] [\fBinit\fR|\fBplan\fR]
 .br
 .B botference
 [\fB\-\-web\fR|\fB\-\-share\fR [\fB\-\-no-auth\fR]] [\fB\-\-port\fR \fIN\fR]
@@ -133,12 +133,6 @@ browser at once.
 A mic button in the message box records speech (tap to start, tap to
 stop) and whisper turns it into text on this machine, placed in the box
 for editing; it needs HTTPS or localhost, so it works over \fB\-\-share\fR.
-.TP
-.B research-plan
-Structured planning with prompts/plan.md.
-.TP
-.B archive
-Archive the current thread and restore blank templates.
 .TP
 .B review \fR[\fIdir\fR]
 Set up and serve the document-review interface (Google-Docs-style
@@ -359,9 +353,6 @@ lines).
 .BI \-\-anthropic-model= name
 Override the Anthropic model (Claude participant).
 .TP
-.B \-\-claude
-Solo Claude mode (skip Codex).
-.TP
 .B \-\-claude-interactive
 Experimental: mirror a real interactive Claude Code session through tmux;
 botference becomes the steering layer over an attachable session.
@@ -403,9 +394,6 @@ Port for the council's \fB\-\-web\fR/\fB\-\-share\fR (default: 4187).
 .TP
 .BI \-\-project-dir= slug
 Project-local state directory slug (default: botference).
-.TP
-.BI \-\-run-tag= tag
-Tag for this run (used in logs).
 .TP
 .BI \-\-profile= name
 Init profile (default: vault-drafter).
