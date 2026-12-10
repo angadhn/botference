@@ -180,6 +180,14 @@ EXPLICIT_STATE_RULE = (
 )
 
 
+# The short form for the room, where code is one kind of work among many;
+# summoned builders get the two full rules above.
+CODE_IN_CHAT_RULE = (
+    "When you write code: a thing with modes names them in one list, keeps "
+    "the current one in one field and changes it in one function that refuses "
+    "an illegal move; test only stated contracts and what you saw fail."
+)
+
 def done_rule(visual_spec: str = "specs/visual-verification.md",
               see_cmd: str = "botference see") -> str:
     """What "done" means in the room, said once: checked against the user's
@@ -192,6 +200,7 @@ def done_rule(visual_spec: str = "specs/visual-verification.md",
         "open. Render anything a person looks at and look before you call it "
         f"done: `{see_cmd} <file or url>` (checks: `{visual_spec}`). If you "
         'could not check, say "not checked".\n'
+        f"{CODE_IN_CHAT_RULE}\n"
     )
 
 

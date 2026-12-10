@@ -58,6 +58,8 @@ class TestBuildRules:
         assert PROPORTIONATE_TESTS_RULE not in text
         assert EXPLICIT_STATE_RULE not in text
         assert "Render anything a person looks at and look" in text
+        # ...but the short form of both stays, for code a bot writes in chat.
+        assert "refuses an illegal move" in text
         assert "/h/botference see" in text
         assert '"not checked"' in text
 
