@@ -275,3 +275,15 @@ class TestSharedTaskList:
         # no list in the room: no block
         assert "[Current shared task list" not in Transcript().context_since("claude", "hi")
         assert "- [ ] Pull the dataset" in t.context_after(-1)
+
+
+class TestSkillBlurb:
+    def test_block_scalar_description_is_read_and_cut_to_one_sentence(self, tmp_path):
+        d = tmp_path / ".claude" / "skills" / "viz"
+        d.mkdir(parents=True)
+        (d / "SKILL.md").write_text(
+            "---\nname: viz\ndescription: |\n  Critique charts. Use when:\n"
+            "  (1) designing charts\n---\n", encoding="utf-8")
+        result = project_skill_context("claude", [tmp_path])
+        assert "- viz: Critique charts. `" in result
+        assert "|" not in result

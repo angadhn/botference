@@ -33,16 +33,40 @@ def _frontmatter_fields(path: Path) -> dict[str, str]:
         return {}
 
     fields: dict[str, str] = {}
+    block_key = ""  # the key whose YAML block scalar (| or >) is being read
     for line in lines[1:]:
         if line.strip() == "---":
             break
+        if block_key and line[:1] in (" ", "\t"):
+            fields[block_key] = (fields[block_key] + " " + line.strip()).strip()
+            continue
+        block_key = ""
         key, sep, value = line.partition(":")
         if not sep:
             continue
         key = key.strip()
         if key in {"name", "description"}:
-            fields[key] = value.strip().strip("'\"")
+            value = value.strip()
+            if value in {"|", ">", "|-", ">-"}:
+                block_key, value = key, ""
+            fields[key] = value.strip("'\"")
     return fields
+
+
+#: The most words of a skill's description the room lists; the bot reads the
+#: SKILL.md itself when the request matches.
+SKILL_BLURB_WORDS = 24
+
+
+def _skill_blurb(description: str) -> str:
+    """A skill's description cut to its first sentence, at most
+    SKILL_BLURB_WORDS words."""
+    first = re.split(r"(?<=[.!?])\s|(?<=[.!?][\"”])\s", description.strip(),
+                     maxsplit=1)[0]
+    words = first.split()
+    if len(words) > SKILL_BLURB_WORDS:
+        return " ".join(words[:SKILL_BLURB_WORDS]) + "…"
+    return first
 
 
 def project_skill_context(model: str, roots: list[str | Path]) -> str:
@@ -74,14 +98,12 @@ def project_skill_context(model: str, roots: list[str | Path]) -> str:
 
     lines = [
         "--- Project Skills ---",
-        "When the user names a skill, or the request matches a skill's "
-        "description, read its SKILL.md first and follow it for that turn. Do "
-        "not name the skill or narrate its rules: the user wants the answer, "
-        "not the process.",
+        "When a request matches a skill, read its SKILL.md first and follow "
+        "it without narrating it.",
     ]
     for name, description, path in entries:
-        detail = f": {description}" if description else ""
-        lines.append(f"- {name}{detail} Read `{path}`.")
+        detail = f": {_skill_blurb(description)}" if description else ""
+        lines.append(f"- {name}{detail} `{path}`")
     return "\n".join(lines)
 
 
