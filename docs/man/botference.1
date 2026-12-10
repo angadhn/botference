@@ -61,9 +61,8 @@ browser annotator called Discuss (\fBdiscuss\fR), document review
 (\fBsee\fR, \fBservice\fR).
 .PP
 The council puts you, Claude Code, and Codex in one terminal room. The bots debate
-each other in free-form exchanges \- handing the floor back and forth on a
-budget \- while you steer, until the council converges on an
-implementation plan written by an agreed lead.
+each other in free-form exchanges \- handing the floor back and forth \- while
+you steer, until the council converges or the work is done.
 .PP
 Planning sessions are persistent: chats are saved, resumable, and can be
 filed under projects. Pre-existing native Claude Code chats can be adopted
@@ -104,16 +103,13 @@ out of the registry and sets \fBenabled: false\fR in its marker.
 .TP
 .B plan
 Free-form planning council: you + Claude + Codex in one room; the bots can
-hand each other the floor (budgeted) until the conversation returns to you.
+hand each other the floor until the conversation returns to you, or a
+backstop stops a runaway: 40 bot turns or 8 hours after one message, four
+rounds of summon-and-wake in a row, 24 build agents per bot per message.
 This is the default: \fBbotference\fR with no mode word opens the same room.
-Ask for something to be built and the bots spec it (asking you first if the
-brief is thin), then mark their footer \fB"build": "building"\fR: the thread
-then has no turn cap and runs until a footer says \fBconverged\fR with
-\fB"build": "done"\fR (accepted only when the last build agent succeeded and
-the \fB"test"\fR command in botference/project.json, if any, exits zero), a
-bot says \fBblocked\fR, you type, or the time budget (8 hours) runs out.
+Ask for something to be built and the bots summon build agents:
 \fBsummon: [ui]\fR runs Claude Code on Opus 5.5, \fBsummon: [logic]\fR runs
-Codex; the bot that summoned does not review its own builder. Several
+Codex. Several
 \fBsummon:\fR lines in one reply run as several agents at the same time, six at
 a time (\fBbuilder.parallel\fR in context-budgets.json), and a bot may summon
 again after their reports without asking.
@@ -528,8 +524,7 @@ argument; /archive list shows what is already archived.
 creates a project and files this chat under it. Every /project verb is also
 a hyphenated command: /open-project, /assign-project, /unfile-project,
 /clear-project, /current-project, /project-contents, /project-github,
-/archive-project, /unarchive-project, /delete-project, /project-from-chat,
-/activate-build.
+/archive-project, /unarchive-project, /delete-project, /project-from-chat.
 .TP
 .B /project unfile [<session-id-prefix>]
 Take a chat out of its project without deleting anything: the transcript,
@@ -575,10 +570,9 @@ rolls into a fresh Inbox chat. With no picker to confirm, only the exact
 id is accepted. Alias: \fB/delete-project\fR. The web council sidebar
 offers it as "delete project..." in each project block.
 .TP
-.B /lead /draft /finalize
-Planning: set (or let the bots vote on) the plan writer, draft
-implementation-plan.md with AI review rounds, and finalize with a
-checkpoint.
+.B /lead /draft /finalize /activate-build
+Removed in 2026-12. Typing one says so; ask the bots in the chat for a plan
+or a build instead.
 .PP
 Bots can delegate generative artwork with \fBsummon: [imagegen] <brief>\fR.
 This selects a Codex builder with native image generation, using the room's
@@ -867,10 +861,7 @@ a sandbox CSP with an opaque origin.
 (where the two tools' model lists are),
 .BR BOTFERENCE_MODELS_SEEN_FILE ,
 .BR BOTFERENCE_MODEL_NOTICE
-(0: do not announce new models from this process),
-.BR BOTFERENCE_BUILD_HOURS
-(the time budget of a build thread; default 8, or "build_hours" in
-botference/project.json).
+(0: do not announce new models from this process).
 See \fBbotference --help\fR for details.
 .SH EXAMPLES
 .TP

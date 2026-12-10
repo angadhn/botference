@@ -112,7 +112,6 @@ def build_payload(
         "custom_title": title,
         "auto_title": "",
         "title": title,
-        "mode": "public",
         "project_id": project_id,
         "route": "@all",
         "room_history": [

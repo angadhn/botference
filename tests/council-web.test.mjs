@@ -1843,7 +1843,7 @@ test('agents panel: per-agent model select, rounded gauge, relay provenance, rel
     '/model @claude ': ['claude-fable-5', 'claude-opus-4-8', 'claude-haiku-4-5'],
     '/model @codex ': ['gpt-5.6-sol', 'gpt-5.5'],
   } });
-  C.handle({ type: 'status', mode: 'public', lead: 'auto', route: '@all', project: 'p',
+  C.handle({ type: 'status', route: '@all', project: 'p',
     claude_pct: 43.21739130434783, codex_pct: 5.4,
     claude_tokens: 86435, claude_window: 200000, codex_tokens: 10800, codex_window: 200000,
     claude_model: 'claude-fable-5', codex_model: 'gpt-5.6-sol',
@@ -1869,7 +1869,6 @@ test('agents panel: per-agent model select, rounded gauge, relay provenance, rel
   // ambient top-strip summary is rounded too
   assert.equal(doc.getElementById('st-ctx').textContent, 'C 43% · X 5%');
   // session facts render in the panel
-  assert.match(doc.getElementById('ap-facts').textContent, /public/);
   assert.match(doc.getElementById('ap-facts').textContent, /@all/);
 
   // selecting a model sends the exact bridge command through the input path
@@ -1896,7 +1895,7 @@ test('agents panel: per-agent effort picker, seeded from the scoped levels and t
     '/effort @claude ': ['low', 'medium', 'high', 'xhigh'],
     '/effort @codex ': ['minimal', 'low', 'medium', 'high', 'max'],
   } });
-  C.handle({ type: 'status', mode: 'public', lead: 'auto', route: '@all', project: 'p',
+  C.handle({ type: 'status', route: '@all', project: 'p',
     claude_model: 'claude-fable-5', codex_model: 'gpt-5.6-sol',
     claude_effort: 'high', codex_effort: 'medium' });
   const cards = doc.getElementById('agent-cards');
@@ -1916,7 +1915,7 @@ test('agents panel: per-agent effort picker, seeded from the scoped levels and t
   assert.deepEqual(posts.pop(), { url: '/input', body: { bridge: 'b1', text: '/effort @claude xhigh', attachments: [] } });
   // a bridge too old to report effort still offers the levels (fallback list)
   const { doc: d2, C: C2 } = await mkHarness(t);
-  C2.handle({ type: 'status', mode: 'public', lead: 'auto', route: '@all', project: 'p' });
+  C2.handle({ type: 'status', route: '@all', project: 'p' });
   assert.ok(d2.querySelector('select[data-effort="codex"] option[value="max"]'),
     'fallback effort levels without a completion_context');
 });

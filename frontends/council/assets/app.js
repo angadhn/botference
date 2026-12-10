@@ -212,13 +212,10 @@
     {"cmd": "/parallel", "args": "<prompt>", "hint": "Both answer at once, neither seeing the other's reply", "group": "Talking to the bots", "scope": ["tui", "council", "plugin"]},
     {"cmd": "/watch", "args": "<url> [question]", "hint": "Gemini watches a YouTube video and reports back", "group": "Talking to the bots", "scope": ["tui", "council"]},
     {"cmd": "/lasso", "args": "<words|path|link>", "hint": "Find your pages, chats and files — or paste a link", "group": "Talking to the bots", "scope": ["tui", "council", "plugin"]},
-    {"cmd": "/lead", "args": "@claude|@codex", "hint": "Choose who writes the plan", "group": "Planning", "scope": ["tui", "council"]},
-    {"cmd": "/draft", "args": "[rounds]", "hint": "Write implementation-plan.md, with review rounds (default 2)", "group": "Planning", "scope": ["tui", "council"]},
-    {"cmd": "/finalize", "args": "", "hint": "Answer review comments, write the final plan", "group": "Planning", "scope": ["tui", "council"]},
     {"cmd": "/model", "args": "[@claude|@codex <id>]", "hint": "Show or change a bot's model", "group": "Models", "scope": ["tui", "council"]},
     {"cmd": "/effort", "args": "[@claude|@codex <level>]", "hint": "Show or change how hard a bot thinks", "group": "Models", "scope": ["tui", "council"]},
     {"cmd": "/current-model", "args": "", "hint": "Show both models and effort levels", "group": "Models", "aliases": ["/current"], "scope": ["tui", "council"]},
-    {"cmd": "/status", "args": "", "hint": "How full each bot's memory is, who leads, sessions", "group": "Models", "scope": ["tui", "council"]},
+    {"cmd": "/status", "args": "", "hint": "How full each bot's memory is, sessions", "group": "Models", "scope": ["tui", "council"]},
     {"cmd": "/relay", "args": "@claude|@codex|@both", "hint": "Restart a bot fresh, with a summary of the chat so far", "group": "Models", "aliases": ["/tag", "/relay-claude", "/relay-codex", "/relay-both"], "scope": ["tui", "council"]},
     {"cmd": "/fresh", "args": "@claude|@codex|@both", "hint": "Restart a bot with no memory of this chat", "group": "Models", "scope": ["tui", "council"]},
     {"cmd": "/autorelay", "args": "[on|off]", "hint": "Restart a bot by itself at 50% memory (on by default)", "group": "Models", "scope": ["tui", "council"]},
@@ -236,7 +233,7 @@
     {"cmd": "/projects", "args": "", "hint": "List your projects", "group": "Projects", "scope": ["tui", "council"]},
     {"cmd": "/new-project", "args": "<title>", "hint": "Create a project and file this chat under it", "group": "Projects", "scope": ["tui", "council"]},
     {"cmd": "/open-project", "args": "<id or title>", "hint": "Make an existing project current", "group": "Projects", "scope": ["tui", "council"]},
-    {"cmd": "/project", "args": "[open <id>|clear|create <title>|…]", "hint": "Open, show, create or tidy projects", "group": "Projects", "aliases": ["/assign-project", "/unfile-project", "/clear-project", "/current-project", "/project-contents", "/project-github", "/archive-project", "/unarchive-project", "/project-from-chat", "/activate-build"], "scope": ["tui", "council"]},
+    {"cmd": "/project", "args": "[open <id>|clear|create <title>|…]", "hint": "Open, show, create or tidy projects", "group": "Projects", "aliases": ["/assign-project", "/unfile-project", "/clear-project", "/current-project", "/project-contents", "/project-github", "/archive-project", "/unarchive-project", "/project-from-chat"], "scope": ["tui", "council"]},
     {"cmd": "/delete-project", "args": "<id>", "hint": "Delete a project and every chat in it (asks first)", "group": "Projects", "scope": ["tui", "council"]},
     {"cmd": "/verify", "args": "[on|off]", "hint": "When they agree, the other bot checks the sources", "group": "Settings", "scope": ["tui", "council"]},
     {"cmd": "/agents", "args": "[on|off]", "hint": "Let Claude use helper agents (off by default)", "group": "Settings", "scope": ["tui", "council"]},
@@ -254,7 +251,7 @@
   // wholesale whenever it does arrive.
   const FALLBACK_CTX = {
     global: [
-      '/lead @claude', '/lead @codex', '/relay @claude', '/relay @codex',
+      '/relay @claude', '/relay @codex',
       '/relay @both', '/tag @claude', '/tag @codex', '/tag @both',
       '/fresh @claude', '/fresh @codex', '/fresh @both',
       '/model @claude', '/model @codex',
@@ -264,16 +261,16 @@
       '/unfile-project', '/clear-project', '/current-project', '/project-contents',
       '/project-github', '/archive-project', '/unarchive-project', '/delete-project',
       '/project-from-chat',
-      '/activate-build', '/adopt', '/new', '/file', '/add-to-project',
+      '/adopt', '/new', '/file', '/add-to-project',
       '/delete', '/archive', '/unarchive',
-      '/draft', '/finalize', '/resume', '/rename', '/permissions',
+      '/resume', '/rename', '/permissions',
       '/status', '/notify', '/autorelay', '/agents', '/auth', '/current-model', '/current',
       '/allow-host', '/watch', '/parallel',
       '/help', '/quit', '/exit', '@claude ', '@codex ', '@all ',
     ],
     scoped: {
       '/project ': ['open', 'clear', 'current', 'create', 'create-from-chat',
-        'assign', 'archive', 'unarchive', 'delete', 'activate-build'],
+        'assign', 'archive', 'unarchive', 'delete'],
       '/model @claude ': FALLBACK_MODELS.claude,
       '/model @codex ': FALLBACK_MODELS.codex,
       '/effort @claude ': ['low', 'medium', 'high', 'xhigh', 'max'],
@@ -332,7 +329,7 @@
     // while a watch is in flight, plus a moment afterwards so the outcome is
     // seen. `phase` is 'watching' | 'done' | 'error' | null (no mark at all).
     gemini: { phase: null, url: '', timer: null },
-    facts: { mode: '', lead: '', route: '', project: '' },  // session facts (from status)
+    facts: { route: '', project: '' },  // session facts (from status)
     lastUserText: '',                          // last human turn, for "retry with @other"
     // ── who this chat is talking to ──
     // `routePick` is the pill the reader clicked, per chat (a choice about THIS
@@ -612,8 +609,6 @@
       const f = state.facts;
       const bits = [];
       if (f.project) bits.push(['project', f.project]);
-      if (f.mode) bits.push(['mode', f.mode]);
-      if (f.lead) bits.push(['lead', f.lead]);
       if (f.route) bits.push(['route', f.route]);
       els.apFacts.innerHTML = bits.map(([k, v]) =>
         `<span class="fact"><b>${k}</b>${esc(v)}</span>`).join('');
@@ -974,18 +969,20 @@
   // ── transcript ──
   // ── room-protocol envelopes ──────────────────────────────────────────────
   // Free-form mode tells each bot to end its turn with a JSON footer
-  // {"status","next","writer","summary"} (core/room_prompts.py). The
+  // {"status","next","summary"} (core/room_prompts.py). The
   // controller strips a well-formed TRAILING one before it emits 'room', but
   // live stream deltas still carry it, and a bot that pretty-prints it, fences
   // it, or drops it mid-message slips straight through into the prose. So lift
   // every envelope out of the text wherever it sits — start, middle or end —
   // and render it as a subdued status line instead of leaking raw JSON.
-  const ENV_KEYS = new Set(['status', 'next', 'writer', 'summary']);
+  // Only status, next and summary are drawn. A footer from a chat begun
+  // before 2026-12 may also carry "writer" or "build" (both retired), so any
+  // other key with a string value rides along unshown rather than leaking.
   const isEnvelope = v =>
     v && typeof v === 'object' && !Array.isArray(v) &&
     typeof v.status === 'string' &&
     ('next' in v || 'summary' in v) &&
-    Object.keys(v).every(k => ENV_KEYS.has(k));
+    Object.values(v).every(x => typeof x === 'string');
   // brace-balanced read of the JSON object starting at s[at] ('{'), honouring
   // strings and escapes so a "}" inside a summary can't end it early
   function readObject(s, at) {
@@ -1012,7 +1009,7 @@
   }
   // a half-streamed envelope at the very end: "{"status": "cont…" with no
   // closing brace yet, optionally under a ```json fence that hasn't closed
-  const PARTIAL_ENV = /(?:```(?:json)?[ \t]*\r?\n)?[ \t]*\{[ \t\r\n]*"(?:status|next|writer|summary)"[ \t]*:[^{}]*$/;
+  const PARTIAL_ENV = /(?:```(?:json)?[ \t]*\r?\n)?[ \t]*\{[ \t\r\n]*"(?:status|next|summary)"[ \t]*:[^{}]*$/;
   // how far past a '{' the "status" key may sit before we stop believing this
   // is an envelope — also what keeps a message full of JSON from costing a
   // balanced-brace scan per opening brace on every streamed delta
@@ -2081,7 +2078,6 @@
         chip.appendChild(mk('span', 'env-next')).textContent =
           ENV_NEXT[next] || ('over to ' + next);
       }
-      if (env.writer) chip.appendChild(mk('span', 'env-writer')).textContent = 'writer ' + env.writer;
       chip.setAttribute('title', 'room protocol footer — ' + JSON.stringify(env));
     }
     return row;
@@ -4470,7 +4466,7 @@
     return hit.length > 1 ? 'all' : hit[0];
   }
   // the ROOM's own default, as the status snapshot reports it ("@all", "all",
-  // "@claude" — /lead can move it). Anything unrecognised is the room.
+  // "@claude" — a tagged message moves it). Anything unrecognised is the room.
   function defaultRoute() {
     const r = String((state.facts && state.facts.route) || '').trim().toLowerCase().replace(/^@/, '');
     return (r === 'all' || AGENTS.includes(r)) ? r : 'all';
@@ -5152,11 +5148,8 @@
         setRoomTurn('working');
         break;
       case 'status':
-        state.facts = {
-          mode: ev.mode || '', lead: ev.lead || '',
-          route: ev.route || '', project: ev.project || '',
-        };
-        renderRoutes();   // /lead can move the room's default under the row
+        state.facts = { route: ev.route || '', project: ev.project || '' };
+        renderRoutes();
         for (const a of AGENTS) {
           state.ctxStat[a] = {
             pct: ev[`${a}_pct`], tokens: ev[`${a}_tokens`], window: ev[`${a}_window`],

@@ -12,13 +12,8 @@ from room_prompts import (
     EXPLICIT_STATE_RULE,
     PROPORTIONATE_TESTS_RULE,
     ROOM_ROLE_SUFFIX,
-    WRITER_PREAMBLE,
-    checkpoint_preamble,
-    finalize_plan_preamble,
     free_form_protocol,
     project_skill_context,
-    reviewer_preamble,
-    revision_from_plan_preamble,
     room_preamble,
     web_access_note,
 )
@@ -36,9 +31,6 @@ class TestFreeFormFooterSchema:
         for target in ("@claude", "@codex", "@user"):
             assert target in FREE_FORM_FOOTER_SCHEMA
 
-    def test_contains_writer_field(self):
-        assert '"writer"' in FREE_FORM_FOOTER_SCHEMA
-
     def test_contains_summary_field(self):
         assert "summary" in FREE_FORM_FOOTER_SCHEMA
 
@@ -48,26 +40,21 @@ class TestFreeFormProtocol:
         result = free_form_protocol("Claude", "Codex")
         assert FREE_FORM_FOOTER_SCHEMA in result
 
-    def test_explains_writer_consensus(self):
-        result = free_form_protocol("Claude", "Codex")
-        assert "writer" in result
-        assert "/lead" in result
-
 
 class TestBuildRules:
-    def test_footer_carries_the_optional_build_stage(self):
-        assert '"build": "specifying|building|reviewing|done' in FREE_FORM_FOOTER_SCHEMA
+    def test_protocol_states_the_backstops_once_and_the_goal_check(self):
+        from room_prompts import thread_limits_rule
+        limits = thread_limits_rule(bot_turns=40, hours=8.0, rounds=4,
+                                    agents=24, at_once=6)
+        text = free_form_protocol("Claude", "Codex", limits)
+        assert text.count("40 bot turns or 8 hours") == 1
+        assert "budget" not in text.lower()
+        assert "check it against what the user asked for" in text
+        assert "no assigned reviewer" in text.lower()
 
-    def test_protocol_says_ask_first_then_announce_the_build(self):
-        text = free_form_protocol("Claude", "Codex")
-        assert "too thin to build from, ask the user" in text
-        assert 'say in one line that a long build is starting' in text
-        assert '"build": "building"' in text
-
-    def test_protocol_carries_tags_review_rule_and_test_rule(self):
+    def test_protocol_carries_tags_and_test_rule(self):
         text = free_form_protocol("Claude", "Codex")
         assert "summon: [ui]" in text and "summon: [logic]" in text
-        assert "does not judge its report" in text and "`git diff`" in text
         assert PROPORTIONATE_TESTS_RULE in text
         assert EXPLICIT_STATE_RULE in text
 
@@ -180,95 +167,6 @@ class TestRoomRoleSuffix:
 
     def test_starts_with_newline(self):
         assert ROOM_ROLE_SUFFIX.startswith("\n")
-
-
-# -- WRITER_PREAMBLE --------------------------------------------------------
-
-
-class TestWriterPreamble:
-    def test_draft_instructions(self):
-        assert "designated plan writer" in WRITER_PREAMBLE
-        assert "draft" in WRITER_PREAMBLE.lower()
-
-    def test_no_files_written(self):
-        assert "no files" in WRITER_PREAMBLE.lower()
-
-
-# -- reviewer_preamble ------------------------------------------------------
-
-
-class TestReviewerPreamble:
-    def test_includes_lead_name(self):
-        result = reviewer_preamble("Claude", "# Draft plan")
-        assert "Claude" in result
-
-    def test_includes_draft_text(self):
-        result = reviewer_preamble("Codex", "# My Plan\nStep 1...")
-        assert "# My Plan" in result
-        assert "Step 1..." in result
-
-    def test_review_instructions(self):
-        result = reviewer_preamble("Claude", "draft")
-        assert "gaps" in result.lower()
-        assert "risks" in result.lower()
-        assert "constructive" in result.lower()
-
-    def test_review_requests_room_footer(self):
-        result = reviewer_preamble("Claude", "draft")
-        assert FREE_FORM_FOOTER_SCHEMA in result
-        assert "converged" in result
-        assert '"next": "@claude"' in result
-
-    def test_writer_prompts_forbid_footer(self):
-        assert "do not append the room footer" in WRITER_PREAMBLE
-        assert "do not append the room footer" in revision_from_plan_preamble(
-            "plan", "Codex", "review", 1
-        )
-        assert "do not append the room footer" in finalize_plan_preamble(
-            "plan", "review"
-        )
-        assert "do not append the room footer" in checkpoint_preamble("plan")
-
-    def test_tells_reviewer_not_to_rewrite_plan(self):
-        result = reviewer_preamble("Claude", "draft")
-        assert "do not rewrite the plan" in result.lower()
-
-
-# -- revision_from_plan_preamble --------------------------------------------
-
-
-class TestRevisionFromPlanPreamble:
-    def test_includes_current_plan(self):
-        result = revision_from_plan_preamble("# Plan", "Codex", "Needs more detail", 2)
-        assert "# Plan" in result
-
-    def test_includes_round_number(self):
-        result = revision_from_plan_preamble("plan", "Codex", "review", 2)
-        assert "round 2" in result.lower()
-
-
-# -- finalize_plan_preamble -------------------------------------------------
-
-
-class TestFinalizePlanPreamble:
-    def test_includes_plan_and_review_bundle(self):
-        result = finalize_plan_preamble("# Plan", "[AI-reviewer_comments_round-1.md]\nreview")
-        assert "# Plan" in result
-        assert "AI-reviewer_comments_round-1.md" in result
-
-    def test_mentions_addressing_comments(self):
-        result = finalize_plan_preamble("plan", "review")
-        assert "addressed" in result.lower()
-
-
-# -- checkpoint_preamble ----------------------------------------------------
-
-
-class TestCheckpointPreamble:
-    def test_mentions_checkpoint_sections(self):
-        result = checkpoint_preamble("# Plan")
-        assert "Knowledge State" in result
-        assert "Next Task" in result
 
 
 # -- video_watch_note -------------------------------------------------------

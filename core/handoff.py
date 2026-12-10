@@ -12,8 +12,6 @@ import re
 from dataclasses import dataclass
 from typing import Optional
 
-from ui_types import RoomMode
-
 
 # ── Schema constants ──────────────────────────────────────
 
@@ -21,8 +19,6 @@ REQUIRED_FRONTMATTER_KEYS = frozenset({
     "model",
     "session_id",
     "created",
-    "room_mode",
-    "lead",
     "yield_pct",
     "context_tokens",
     "context_window",
@@ -30,12 +26,6 @@ REQUIRED_FRONTMATTER_KEYS = frozenset({
 })
 
 VALID_MODELS = frozenset({"claude", "codex"})
-# The room's own modes (ui_types.RoomMode, so the two cannot drift apart),
-# plus "caucus", kept ONLY so handoff docs written before the caucus was
-# retired still validate. Nothing writes "caucus" any more.
-LEGACY_ROOM_MODES = frozenset({"caucus"})
-VALID_ROOM_MODES = frozenset(m.value for m in RoomMode) | LEGACY_ROOM_MODES
-VALID_LEADS = frozenset({"auto", "@claude", "@codex"})
 VALID_TIERS = frozenset({"self", "cross", "mechanical"})
 
 # Ordered list — validation checks headings appear in this order and
@@ -132,14 +122,6 @@ def validate_handoff(text: str) -> ValidationResult:
         errors.append(
             f"Invalid model '{fm['model']}': must be one of {sorted(VALID_MODELS)}"
         )
-    if "room_mode" in fm and fm["room_mode"] not in VALID_ROOM_MODES:
-        errors.append(
-            f"Invalid room_mode '{fm['room_mode']}': must be one of {sorted(VALID_ROOM_MODES)}"
-        )
-    if "lead" in fm and fm["lead"] not in VALID_LEADS:
-        errors.append(
-            f"Invalid lead '{fm['lead']}': must be one of {sorted(VALID_LEADS)}"
-        )
     if "generation_tier" in fm and fm["generation_tier"] not in VALID_TIERS:
         errors.append(
             f"Invalid generation_tier '{fm['generation_tier']}': "
@@ -174,8 +156,6 @@ def build_frontmatter(
     model: str,
     session_id: str,
     created: str,
-    room_mode: str,
-    lead: str,
     yield_pct: float,
     context_tokens: int,
     context_window: int,
@@ -187,8 +167,6 @@ def build_frontmatter(
         f"model: {model}\n"
         f"session_id: {session_id}\n"
         f"created: {created}\n"
-        f"room_mode: {room_mode}\n"
-        f"lead: {lead}\n"
         f"yield_pct: {yield_pct}\n"
         f"context_tokens: {context_tokens}\n"
         f"context_window: {context_window}\n"

@@ -35,14 +35,13 @@ from botference import (
     RoomFooter,
     Transcript,
     VERIFICATION_BADGE,
-    _FREE_FORM_EXTENSION_TURNS,
-    _FREE_FORM_MAX_BOT_TURNS,
+    THREAD_MAX_BOT_TURNS,
     _visual_artifacts_from_tool_summaries,
     _visual_verification_warning,
     free_form_next_target,
     parse_input,
 )
-from ui_types import ProjectPanelState, RoomMode, StatusSnapshot
+from ui_types import ProjectPanelState, StatusSnapshot
 from paths import BotferencePaths
 from project_store import ProjectStore
 from render_blocks import parse_render_blocks
@@ -96,24 +95,12 @@ class TestParseInput:
         p = parse_input("/caucus Should we use microservices?")
         assert p.kind is InputKind.MESSAGE
 
-    def test_slash_lead(self):
-        p = parse_input("/lead @claude")
-        assert p.kind is InputKind.LEAD
-        assert p.body == "@claude"
-
-    def test_slash_draft(self):
-        p = parse_input("/draft")
-        assert p.kind is InputKind.DRAFT
-        assert p.body == ""
-
-    def test_slash_draft_with_rounds(self):
-        p = parse_input("/draft 2")
-        assert p.kind is InputKind.DRAFT
-        assert p.body == "2"
-
-    def test_slash_finalize(self):
-        p = parse_input("/finalize")
-        assert p.kind is InputKind.FINALIZE
+    @pytest.mark.parametrize("raw", [
+        "/lead @claude", "/draft 2", "/finalize", "/activate-build"])
+    def test_removed_commands_parse_as_removed(self, raw):
+        p = parse_input(raw)
+        assert p.kind is InputKind.REMOVED
+        assert p.body == raw.split()[0]
 
     def test_slash_resume(self):
         p = parse_input("/resume latest")
@@ -442,7 +429,6 @@ class MockUI:
     room_blocks: list[list[dict] | None] = field(default_factory=list)
     statuses: list[StatusSnapshot] = field(default_factory=list)
     project_states: list[ProjectPanelState] = field(default_factory=list)
-    modes: list[RoomMode] = field(default_factory=list)
     permission_responses: list[bool] = field(default_factory=list)
     permission_requests: list[object] = field(default_factory=list)
     choice_requests: list[tuple[str, list[str]]] = field(default_factory=list)
@@ -459,9 +445,6 @@ class MockUI:
 
     def set_projects(self, state: ProjectPanelState) -> None:
         self.project_states.append(state)
-
-    def set_mode(self, mode: RoomMode) -> None:
-        self.modes.append(mode)
 
     def clear_panes(self) -> None:
         self.room_entries.clear()
@@ -1557,8 +1540,8 @@ class TestBotferenceStatus:
         c, _, _, ui = _make_botference()
         await c.handle_input("/status", ui)
         system_msgs = [t for s, t in ui.room_entries if s == "system"]
-        assert any("Mode:" in m for m in system_msgs)
-        assert any("Lead:" in m for m in system_msgs)
+        assert any("Route:" in m for m in system_msgs)
+        assert not any("Lead:" in m or "Mode:" in m for m in system_msgs)
 
     async def test_status_shows_percent_and_tokens(self):
         c, _, _, ui = _make_botference()
@@ -1581,31 +1564,6 @@ class TestBotferenceStatus:
         status_text = "\n".join(t for s, t in ui.room_entries if s == "system")
         assert "Planner write roots:" in status_text
         assert "Active: work" in status_text
-
-
-@pytest.mark.asyncio
-class TestBotferenceLead:
-    async def test_set_lead_claude(self):
-        c, _, _, ui = _make_botference()
-        await c.handle_input("/lead @claude", ui)
-        assert c.lead == "@claude"
-
-    async def test_set_lead_codex(self):
-        c, _, _, ui = _make_botference()
-        await c.handle_input("/lead @codex", ui)
-        assert c.lead == "@codex"
-
-    async def test_set_lead_auto(self):
-        c, _, _, ui = _make_botference()
-        c.lead = "@claude"
-        await c.handle_input("/lead auto", ui)
-        assert c.lead == "auto"
-
-    async def test_invalid_lead(self):
-        c, _, _, ui = _make_botference()
-        await c.handle_input("/lead invalid", ui)
-        assert c.lead == "auto"
-        assert any("Usage" in t for _, t in ui.room_entries)
 
 
 @pytest.mark.asyncio
@@ -2014,355 +1972,6 @@ class TestBotferenceMessageRouting:
 
 
 @pytest.mark.asyncio
-class TestBotferenceDraft:
-    async def test_draft_requires_lead(self):
-        c, _, _, ui = _make_botference()
-        await c.handle_input("/draft", ui)
-        assert any("No lead" in t for _, t in ui.room_entries)
-
-    async def test_draft_default_two_rounds_writes_plan_and_comments(self, tmp_path):
-        c, claude, codex, ui = _make_botference(
-            claude_responses=[
-                _ok("claude init"),
-                _ok("**Thread:** demo\n\n# Draft Plan v1"),
-                _ok("**Thread:** demo\n\n# Draft Plan v2"),
-                _ok("**Thread:** demo\n\n# Draft Plan v3"),
-            ],
-            codex_responses=[
-                _ok("codex init"),
-                _ok("# Review 1\n\nNeeds more detail."),
-                _ok("# Review 2\n\nLooks good now."),
-            ],
-            tmp_path=tmp_path,
-        )
-        c.lead = "@claude"
-        await c.handle_input("/draft", ui)
-        plan_path = tmp_path / "work" / "implementation-plan.md"
-        assert plan_path.read_text() == "**Thread:** demo\n\n# Draft Plan v3\n"
-        assert (tmp_path / "work" / "AI-reviewer_comments_round-1.md").read_text() == (
-            "# Review 1\n\nNeeds more detail.\n"
-        )
-        assert (tmp_path / "work" / "AI-reviewer_comments_round-2.md").read_text() == (
-            "# Review 2\n\nLooks good now.\n"
-        )
-        assert len(claude.send_calls) == 1
-        assert len(codex.send_calls) == 1
-        assert any("Draft complete" in t for _, t in ui.room_entries)
-
-    async def test_draft_zero_rounds_writes_plan_only(self, tmp_path):
-        c, claude, codex, ui = _make_botference(
-            claude_responses=[
-                _ok("claude init"),
-                _ok("**Thread:** demo\n\n# Draft Plan v1"),
-            ],
-            tmp_path=tmp_path,
-        )
-        c.lead = "@claude"
-        await c.handle_input("/draft 0", ui)
-        assert (tmp_path / "work" / "implementation-plan.md").read_text() == (
-            "**Thread:** demo\n\n# Draft Plan v1\n"
-        )
-        assert list((tmp_path / "work").glob("AI-reviewer_comments_round-*.md")) == []
-        assert len(claude.send_calls) == 1
-        assert len(codex.send_calls) == 0
-
-    async def test_draft_active_project_writes_project_plan_only(self, tmp_path):
-        project = tmp_path / "projects" / "alpha-project"
-        project.mkdir(parents=True)
-        work_plan = tmp_path / "work" / "implementation-plan.md"
-        work_plan.parent.mkdir()
-        work_plan.write_text("global plan\n", encoding="utf-8")
-        c, _, codex, ui = _make_botference(
-            claude_responses=[
-                _ok("claude init"),
-                _ok("**Thread:** alpha\n\n# Project Draft"),
-            ],
-            tmp_path=tmp_path,
-        )
-        c.lead = "@claude"
-        await c.handle_input("/project open alpha-project", ui)
-
-        await c.handle_input("/draft 0", ui)
-
-        assert project.joinpath("implementation-plan.md").read_text(encoding="utf-8") == (
-            "**Thread:** alpha\n\n# Project Draft\n"
-        )
-        assert work_plan.read_text(encoding="utf-8") == "global plan\n"
-        assert list((tmp_path / "work").glob("AI-reviewer_comments_round-*.md")) == []
-        assert len(codex.resume_calls) == 0
-        assert any("projects/alpha-project/implementation-plan.md" in t for _, t in ui.room_entries)
-
-    async def test_draft_invalid_rounds_rejected(self):
-        c, _, _, ui = _make_botference()
-        c.lead = "@claude"
-        await c.handle_input("/draft nope", ui)
-        assert any("Usage: /draft [rounds]" in t for _, t in ui.room_entries)
-
-    async def test_reviewer_converged_footer_skips_revision(self, tmp_path):
-        converged = (
-            "# Review 1\n\nPlan is solid.\n"
-            '{"status": "converged", "next": "@user", "summary": "sign-off"}'
-        )
-        c, claude, codex, ui = _make_botference(
-            claude_responses=[
-                _ok("claude init"),
-                _ok("**Thread:** demo\n\n# Draft Plan v1"),
-                _ok("# Draft Plan v2 — should never be requested"),
-            ],
-            codex_responses=[
-                _ok("codex init"),
-                _ok(converged),
-            ],
-            tmp_path=tmp_path,
-        )
-        c.lead = "@claude"
-        await c.handle_input("/draft 2", ui)
-
-        # Sign-off ends the rounds: plan stays at v1, no revise turn ran.
-        assert (tmp_path / "work" / "implementation-plan.md").read_text() == (
-            "**Thread:** demo\n\n# Draft Plan v1\n"
-        )
-        # Only the draft turn resumed the lead; no revision.
-        assert len(claude.resume_calls) == 1
-        # Footer is stripped from the saved comments file.
-        comments = (tmp_path / "work" / "AI-reviewer_comments_round-1.md").read_text()
-        assert "Plan is solid." in comments
-        assert '"status"' not in comments
-        assert any("signed off" in t for _, t in ui.room_entries)
-
-    async def test_reviewer_blocked_footer_pauses_draft(self, tmp_path):
-        blocked = (
-            "# Review 1\n\nNeed the user to pick a database.\n"
-            '{"status": "blocked", "next": "@user", "summary": "DB choice needed"}'
-        )
-        c, claude, codex, ui = _make_botference(
-            claude_responses=[
-                _ok("claude init"),
-                _ok("**Thread:** demo\n\n# Draft Plan v1"),
-            ],
-            codex_responses=[
-                _ok("codex init"),
-                _ok(blocked),
-            ],
-            tmp_path=tmp_path,
-        )
-        c.lead = "@claude"
-        await c.handle_input("/draft 2", ui)
-
-        assert c.mode is RoomMode.PUBLIC
-        assert (tmp_path / "work" / "AI-reviewer_comments_round-1.md").is_file()
-        # No revision ran (only the draft turn resumed the lead).
-        assert len(claude.resume_calls) == 1
-        system_msgs = [t for s, t in ui.room_entries if s == "system"]
-        assert any("needs your input" in m for m in system_msgs)
-        assert any("DB choice needed" in m for m in system_msgs)
-
-    async def test_footer_stripped_from_written_plan(self, tmp_path):
-        # A lead that ignores the "no footer" instruction must not corrupt
-        # the plan file.
-        plan_with_footer = (
-            "**Thread:** demo\n\n# Draft Plan v1\n\n"
-            '{"status": "continuing", "next": "@codex", "summary": "drafted"}'
-        )
-        c, claude, codex, ui = _make_botference(
-            claude_responses=[_ok("claude init"), _ok(plan_with_footer)],
-            tmp_path=tmp_path,
-        )
-        c.lead = "@claude"
-        await c.handle_input("/draft 0", ui)
-        plan = (tmp_path / "work" / "implementation-plan.md").read_text()
-        assert "# Draft Plan v1" in plan
-        assert '"status"' not in plan
-
-    async def test_pending_input_pauses_draft_rounds(self, tmp_path):
-        c, claude, codex, ui = _make_botference(
-            claude_responses=[
-                _ok("claude init"),
-                _ok("**Thread:** demo\n\n# Draft Plan v1"),
-            ],
-            codex_responses=[
-                _ok("codex init"),
-                _ok("# Review — should never be requested"),
-            ],
-            tmp_path=tmp_path,
-        )
-        c.lead = "@claude"
-        c.pending_input_check = lambda: True
-        await c.handle_input("/draft 2", ui)
-
-        # Plan written, but review rounds paused before the reviewer ran.
-        assert (tmp_path / "work" / "implementation-plan.md").is_file()
-        assert list((tmp_path / "work").glob("AI-reviewer_comments_round-*.md")) == []
-        assert any("Draft paused" in t for _, t in ui.room_entries)
-
-
-@pytest.mark.asyncio
-class TestBotferenceFinalize:
-    async def test_finalize_requires_lead(self):
-        c, _, _, ui = _make_botference()
-        await c.handle_input("/finalize", ui)
-        assert any("No lead" in t for _, t in ui.room_entries)
-
-    async def test_finalize_revises_plan_writes_checkpoint_and_archives_comments(self, tmp_path):
-        c, claude, codex, ui = _make_botference(
-            claude_responses=[
-                _ok("claude init"),
-                _ok("**Thread:** demo\n\n# Final Plan"),
-                _ok(
-                    "Checkpoint - Demo\n\n"
-                    "**Thread:** demo\n"
-                    "**Last updated:** 2026-04-01\n"
-                    "**Last agent:** claude\n"
-                    "**Status:** ready\n\n"
-                    "## Knowledge State\n\n"
-                    "| Task | Status | Notes |\n"
-                    "|------|--------|-------|\n\n"
-                    "## Last Reflection\n\n"
-                    "none\n\n"
-                    "## Next Task\n\n"
-                    "1. Start implementation\n"
-                ),
-            ],
-            tmp_path=tmp_path,
-        )
-        c.lead = "@claude"
-        work = tmp_path / "work"
-        work.joinpath("implementation-plan.md").write_text(
-            "**Thread:** demo\n\n# Draft Plan v3\n", encoding="utf-8"
-        )
-        work.joinpath("AI-reviewer_comments_round-1.md").write_text(
-            "# Review 1\n\nNeeds more detail.\n", encoding="utf-8"
-        )
-        work.joinpath("AI-reviewer_comments_round-2.md").write_text(
-            "# Review 2\n\nLooks good now.\n", encoding="utf-8"
-        )
-
-        await c.handle_input("/finalize", ui)
-        assert c.mode is RoomMode.PUBLIC
-        assert work.joinpath("implementation-plan.md").read_text() == (
-            "**Thread:** demo\n\n# Final Plan\n"
-        )
-        assert "Checkpoint - Demo" in work.joinpath("checkpoint.md").read_text()
-        assert list(work.glob("AI-reviewer_comments_round-*.md")) == []
-        archived_dir = tmp_path / "archive" / "reviewer-comments" / "demo"
-        assert archived_dir.joinpath("AI-reviewer_comments_round-1.md").is_file()
-        assert archived_dir.joinpath("AI-reviewer_comments_round-2.md").is_file()
-        assert any("Finalize complete" in t for _, t in ui.room_entries)
-
-    async def test_finalize_without_reviewer_comments_only_creates_checkpoint(self, tmp_path):
-        c, claude, _, ui = _make_botference(
-            claude_responses=[
-                _ok("claude init"),
-                _ok(
-                    "Checkpoint - Demo\n\n"
-                    "**Thread:** demo\n"
-                    "**Last updated:** 2026-04-01\n"
-                    "**Last agent:** claude\n"
-                    "**Status:** ready\n\n"
-                    "## Knowledge State\n\n"
-                    "| Task | Status | Notes |\n"
-                    "|------|--------|-------|\n\n"
-                    "## Last Reflection\n\n"
-                    "none\n\n"
-                    "## Next Task\n\n"
-                    "1. Start implementation\n"
-                ),
-            ],
-            tmp_path=tmp_path,
-        )
-        c.lead = "@claude"
-        work = tmp_path / "work"
-        work.joinpath("implementation-plan.md").write_text(
-            "**Thread:** demo\n\n# Draft Plan v3\n", encoding="utf-8"
-        )
-        await c.handle_input("/finalize", ui)
-        assert c.mode is RoomMode.PUBLIC
-        assert work.joinpath("implementation-plan.md").read_text() == (
-            "**Thread:** demo\n\n# Draft Plan v3\n"
-        )
-        assert work.joinpath("checkpoint.md").is_file()
-        assert len(claude.resume_calls) == 1
-
-    async def test_finalize_active_project_writes_project_checkpoint_only(self, tmp_path):
-        project = tmp_path / "projects" / "alpha-project"
-        review_dir = project / "reviewer-comments"
-        review_dir.mkdir(parents=True)
-        project.joinpath("implementation-plan.md").write_text(
-            "**Thread:** alpha\n\n# Draft Plan\n", encoding="utf-8"
-        )
-        review_dir.joinpath("AI-reviewer_comments_round-1.md").write_text(
-            "# Review\n\nTighten scope.\n", encoding="utf-8"
-        )
-        work = tmp_path / "work"
-        work.mkdir()
-        work.joinpath("implementation-plan.md").write_text("global plan\n", encoding="utf-8")
-        work.joinpath("checkpoint.md").write_text("global checkpoint\n", encoding="utf-8")
-        work.joinpath("AI-reviewer_comments_round-1.md").write_text(
-            "global review\n", encoding="utf-8"
-        )
-        c, _, _, ui = _make_botference(
-            claude_responses=[
-                _ok("claude init"),
-                _ok("**Thread:** alpha\n\n# Final Project Plan"),
-                _ok("Checkpoint - Alpha\n\n**Thread:** alpha\n"),
-            ],
-            tmp_path=tmp_path,
-        )
-        c.lead = "@claude"
-        await c.handle_input("/project open alpha-project", ui)
-
-        await c.handle_input("/finalize", ui)
-
-        assert project.joinpath("implementation-plan.md").read_text(encoding="utf-8") == (
-            "**Thread:** alpha\n\n# Final Project Plan\n"
-        )
-        assert "Checkpoint - Alpha" in project.joinpath("checkpoint.md").read_text(encoding="utf-8")
-        assert work.joinpath("implementation-plan.md").read_text(encoding="utf-8") == "global plan\n"
-        assert work.joinpath("checkpoint.md").read_text(encoding="utf-8") == "global checkpoint\n"
-        assert work.joinpath("AI-reviewer_comments_round-1.md").read_text(encoding="utf-8") == "global review\n"
-        assert not review_dir.joinpath("AI-reviewer_comments_round-1.md").exists()
-        assert (
-            project
-            / "archive"
-            / "reviewer-comments"
-            / "alpha"
-            / "AI-reviewer_comments_round-1.md"
-        ).is_file()
-        assert any("projects/alpha-project/checkpoint.md" in t for _, t in ui.room_entries)
-
-    async def test_finalize_without_prior_sessions(self, tmp_path):
-        """Bootstraps the lead session before finalizing."""
-        c, claude, codex, ui = _make_botference(
-            claude_responses=[
-                _ok("claude bootstrapped"),
-                _ok(
-                    "Checkpoint - Demo\n\n"
-                    "**Thread:** demo\n"
-                    "**Last updated:** 2026-04-01\n"
-                    "**Last agent:** claude\n"
-                    "**Status:** ready\n\n"
-                    "## Knowledge State\n\n"
-                    "| Task | Status | Notes |\n"
-                    "|------|--------|-------|\n\n"
-                    "## Last Reflection\n\n"
-                    "none\n\n"
-                    "## Next Task\n\n"
-                    "1. Start implementation\n"
-                ),
-            ],
-            tmp_path=tmp_path,
-        )
-        c.lead = "@claude"
-        work = tmp_path / "work"
-        work.joinpath("implementation-plan.md").write_text(
-            "**Thread:** demo\n\n# Plan content\n", encoding="utf-8"
-        )
-        await c.handle_input("/finalize", ui)
-        assert c.mode is RoomMode.PUBLIC
-        assert len(claude.send_calls) == 1
-
-
-@pytest.mark.asyncio
 class TestBotferenceResume:
     async def test_rename_persists_custom_session_title(self, tmp_path):
         c, _, _, ui = _make_botference(tmp_path=tmp_path)
@@ -2678,8 +2287,7 @@ class TestBotferenceProjects:
     async def test_new_project_files_the_new_chat_and_moves_the_lens(
         self, tmp_path
     ):
-        # "+ new chat" inside a project row: filed there from birth, with
-        # that project's plan files already in context.
+        # "+ new chat" inside a project row: filed there from birth.
         project = tmp_path / "projects" / "CareerSwitch"
         project.mkdir(parents=True)
         c, _, _, ui = _make_botference(tmp_path=tmp_path)
@@ -2689,7 +2297,6 @@ class TestBotferenceProjects:
         assert c.session_project_id == "CareerSwitch"
         assert c.active_project_id == "CareerSwitch"
         assert c.custom_title == "career packet"
-        assert c._plan_path == project / "implementation-plan.md"
         saved = json.loads(
             (c.paths.session_dir / f"{c.session_id}.json").read_text("utf-8")
         )
@@ -2740,19 +2347,6 @@ class TestBotferenceProjects:
         assert c.active_project_id == ""
         assert c.session_project_id == "CareerSwitch"
 
-    async def test_planning_paths_follow_active_project(self, tmp_path):
-        project = tmp_path / "projects" / "alpha-project"
-        project.mkdir(parents=True)
-        c, _, _, ui = _make_botference(tmp_path=tmp_path)
-
-        assert c._plan_path == tmp_path / "work" / "implementation-plan.md"
-        assert c._checkpoint_path == tmp_path / "work" / "checkpoint.md"
-
-        await c.handle_input("/project open alpha-project", ui)
-
-        assert c._plan_path == project / "implementation-plan.md"
-        assert c._checkpoint_path == project / "checkpoint.md"
-
     async def test_project_context_persists_in_session_payload(self, tmp_path):
         project = tmp_path / "projects" / "CareerSwitch"
         project.mkdir(parents=True)
@@ -2800,49 +2394,6 @@ class TestBotferenceProjects:
 
         assert c.active_project_id == "space-data-centers"
         assert (tmp_path / "projects" / "space-data-centers" / "PROJECT.md").exists()
-
-    async def test_project_activate_build_copies_active_plan_to_work_files(self, tmp_path):
-        project = tmp_path / "projects" / "alpha-project"
-        project.mkdir(parents=True)
-        project.joinpath("implementation-plan.md").write_text("project plan\n", encoding="utf-8")
-        project.joinpath("checkpoint.md").write_text("project checkpoint\n", encoding="utf-8")
-        work = tmp_path / "work"
-        work.mkdir()
-        work.joinpath("implementation-plan.md").write_text("global plan\n", encoding="utf-8")
-        work.joinpath("checkpoint.md").write_text("global checkpoint\n", encoding="utf-8")
-        c, _, _, ui = _make_botference(tmp_path=tmp_path)
-        await c.handle_input("/project open alpha-project", ui)
-
-        await c.handle_input("/project activate-build", ui)
-
-        assert work.joinpath("implementation-plan.md").read_text(encoding="utf-8") == "project plan\n"
-        assert work.joinpath("checkpoint.md").read_text(encoding="utf-8") == "project checkpoint\n"
-        assert project.joinpath("implementation-plan.md").read_text(encoding="utf-8") == "project plan\n"
-        assert any("Activated project plan for build" in text for _, text in ui.room_entries)
-
-    async def test_project_activate_build_requires_active_project(self, tmp_path):
-        c, _, _, ui = _make_botference(tmp_path=tmp_path)
-
-        await c.handle_input("/project activate-build", ui)
-
-        assert any("No active project" in text for _, text in ui.room_entries)
-
-    async def test_project_activate_build_requires_project_plan_and_checkpoint(self, tmp_path):
-        project = tmp_path / "projects" / "alpha-project"
-        project.mkdir(parents=True)
-        project.joinpath("implementation-plan.md").write_text("project plan\n", encoding="utf-8")
-        work = tmp_path / "work"
-        work.mkdir()
-        work.joinpath("implementation-plan.md").write_text("global plan\n", encoding="utf-8")
-        work.joinpath("checkpoint.md").write_text("global checkpoint\n", encoding="utf-8")
-        c, _, _, ui = _make_botference(tmp_path=tmp_path)
-        await c.handle_input("/project open alpha-project", ui)
-
-        await c.handle_input("/project activate-build", ui)
-
-        assert work.joinpath("implementation-plan.md").read_text(encoding="utf-8") == "global plan\n"
-        assert work.joinpath("checkpoint.md").read_text(encoding="utf-8") == "global checkpoint\n"
-        assert any("Cannot activate build plan" in text for _, text in ui.room_entries)
 
     async def test_project_resume_lists_project_local_sessions(self, tmp_path):
         project = tmp_path / "projects" / "spaceship-engineering"
@@ -3381,30 +2932,6 @@ class TestBotferenceProjects:
         assert row.sessions[1].title == "alpha second chat"
         assert row.sessions[2].title == "alpha first chat"
 
-    async def test_draft_without_prior_session(self, tmp_path):
-        """Bootstraps lead and reviewer sessions before drafting."""
-        c, claude, codex, ui = _make_botference(
-            codex_responses=[
-                _ok("codex bootstrapped"),
-                _ok("**Thread:** demo\n\n# Draft here"),
-                _ok("**Thread:** demo\n\n# Draft revised"),
-            ],
-            claude_responses=[
-                _ok("claude bootstrapped"),
-                _ok("# Review\n\nNeeds one tweak."),
-            ],
-            tmp_path=tmp_path,
-        )
-        c.lead = "@codex"
-        await c.handle_input("/draft 1", ui)
-        assert len(codex.send_calls) == 1
-        assert len(claude.send_calls) == 1
-        assert len(codex.resume_calls) == 2
-        assert (tmp_path / "work" / "implementation-plan.md").read_text() == (
-            "**Thread:** demo\n\n# Draft revised\n"
-        )
-
-
 # ── concurrent writers: several processes share one workspace ──
 #
 # The Ink TUI and the web council (one bridge process per open chat) all run
@@ -3699,8 +3226,6 @@ class TestBotferenceStatusSnapshot:
     def test_initial_snapshot(self):
         c, _, _, _ = _make_botference()
         snap = c.status_snapshot()
-        assert snap.mode is RoomMode.PUBLIC
-        assert snap.lead == "auto"
         assert snap.route == "@all"
         assert snap.claude_percent is None
         assert snap.codex_percent is None
@@ -5573,8 +5098,7 @@ class TestRelayGeneration:
         content = next((work_dir / "handoffs" / "claude").iterdir()).read_text()
         assert "model: claude" in content
         assert "session_id: mock-session" in content
-        assert "room_mode: public" in content
-        assert "lead: auto" in content
+        assert "room_mode" not in content and "lead:" not in content
         assert "generation_tier: self" in content
 
     async def test_relay_strips_model_frontmatter(self, tmp_path):
@@ -5915,7 +5439,6 @@ class TestMechanicalHandoff:
         fm = build_frontmatter(
             model="claude", session_id="test-sess",
             created="2026-03-30T12:00:00Z",
-            room_mode="public", lead="auto",
             yield_pct=95.0, context_tokens=180000,
             context_window=200000, generation_tier="mechanical",
         )
@@ -6037,24 +5560,11 @@ class TestMechanicalHandoff:
         fm = build_frontmatter(
             model="claude", session_id="s",
             created="2026-03-30T12:00:00Z",
-            room_mode="public", lead="auto",
             yield_pct=95.0, context_tokens=0,
             context_window=200000, generation_tier="mechanical",
         )
         result = validate_handoff(fm + "\n" + body)
         assert result.valid is True, f"Validation errors: {result.errors}"
-
-    def test_mechanical_includes_mode_and_lead(self):
-        """Mechanical handoff reflects current room mode and lead."""
-        c, _, _, _ = _make_botference()
-        c.mode = RoomMode.DRAFT
-        c.lead = "@codex"
-        c.transcript.add("user", "hello")
-        c._models_initialized.add("claude")
-
-        body = c._relay_generate_mechanical("claude")
-        assert body is not None
-        assert "draft" in body.lower()
 
     async def test_mechanical_relay_end_to_end(self, tmp_path):
         """Full relay using mechanical tier writes valid files."""
@@ -6373,11 +5883,9 @@ class TestBootstrapFromHandoff:
 
 
 def _ff(text: str, status: str = "continuing", nxt: str = "",
-        summary: str = "state", writer: str = "") -> AdapterResponse:
+        summary: str = "state") -> AdapterResponse:
     """AdapterResponse ending in a free-form room footer."""
     payload = {"status": status, "next": nxt, "summary": summary}
-    if writer:
-        payload["writer"] = writer
     footer = json.dumps(payload)
     return _ok(f"{text}\n\n{footer}")
 
@@ -6405,20 +5913,14 @@ class TestRoomFooter:
         text = 'Position.\n\n{"status": "converged", "next": "@user", "summary": "s"}'
         assert RoomFooter.strip_footer(text) == "Position."
 
-    def test_parse_writer_vote(self):
+    def test_a_footer_with_the_removed_writer_and_build_keys_still_parses(self):
+        # bots in chats started before 2026-12 were told to add them
         f = RoomFooter.parse(
             'Position.\n\n{"status": "continuing", "next": "@codex", '
-            '"writer": "@claude", "summary": "s"}'
+            '"writer": "@claude", "build": "reviewing", "summary": "s"}'
         )
         assert f is not None
-        assert f.writer == "@claude"
-
-    def test_writer_defaults_empty(self):
-        f = RoomFooter.parse(
-            '{"status": "continuing", "next": "@codex", "summary": "s"}'
-        )
-        assert f is not None
-        assert f.writer == ""
+        assert (f.status, f.next, f.summary) == ("continuing", "@codex", "s")
 
 
 class TestFreeFormNextTarget:
@@ -6504,22 +6006,54 @@ class TestFreeFormThread:
         await c.handle_input("@claude kick off", ui)
         assert codex.send_calls == []
 
-    async def test_budget_exhaustion_forces_handoff(self):
-        # Both bots always hand off to each other; only the budget stops them.
-        ping = [_ff(f"claude turn {i}", nxt="@codex") for i in range(20)]
-        pong = [_ff(f"codex turn {i}", nxt="@claude") for i in range(20)]
+    async def test_the_turn_backstop_stops_a_runaway(self):
+        # Both bots always hand off to each other; only the backstop stops them.
+        n = THREAD_MAX_BOT_TURNS
+        ping = [_ff(f"claude turn {i}", nxt="@codex") for i in range(n)]
+        pong = [_ff(f"codex turn {i}", nxt="@claude") for i in range(n)]
         c, claude, codex, ui = _make_free_form_botference(ping, pong)
         await c.handle_input("@claude kick off", ui)
 
         system_msgs = [t for s, t in ui.room_entries if s == "system"]
-        assert any("granting one extension" in m for m in system_msgs)
-        assert any("budget exhausted" in m for m in system_msgs)
-        # Cascade turns (excluding the seeding claude reply) are capped at
-        # base + extension.
+        assert any(f"limit for one message ({n} bot turns" in m for m in system_msgs)
+        # cascade turns (excluding the seeding claude reply) stop at the cap
         bot_entries = [s for s, _ in ui.room_entries if s in ("claude", "codex")]
-        assert len(bot_entries) - 1 == (
-            _FREE_FORM_MAX_BOT_TURNS + _FREE_FORM_EXTENSION_TURNS
-        )
+        assert len(bot_entries) - 1 == n
+        # no countdown or length cap reaches the bots on the way
+        notes = "\n".join(e.text for e in c.transcript.entries if e.speaker == "system")
+        assert "bot turn 1 of" not in notes and "output tokens" not in notes
+
+    async def test_the_clock_backstop_stops_a_thread(self, monkeypatch):
+        import botference
+        monkeypatch.setattr(botference, "THREAD_MAX_HOURS", 0)
+        c, claude, codex, ui = _make_free_form_botference(
+            [_ff("over to you", nxt="@codex")], [_ok("never")])
+        await c.handle_input("@claude kick off", ui)
+        assert codex.send_calls == []
+        assert any("0 hours) — the floor returns to you" in t
+                   for s, t in ui.room_entries if s == "system")
+
+    async def test_a_relay_queued_mid_thread_runs_before_the_next_bots_turn(self):
+        c, claude, codex, ui = _make_free_form_botference(
+            [_ff("over to you", nxt="@codex")], [_ff("done", nxt="@user")])
+        update = c._update_pct
+
+        def update_and_queue(model, resp, ui_):
+            update(model, resp, ui_)
+            if model == "claude":  # codex crosses the threshold mid-thread
+                c._auto_relay_modes["codex"] = "queued"
+        c._update_pct = update_and_queue  # type: ignore[method-assign]
+        relayed = []
+
+        async def fake_relay(model, ui_):
+            relayed.append((model, len(codex.send_calls)))
+            c._move_auto_relay(model, "relaying")
+            c._move_auto_relay(model, "spent")
+        c._run_queued_auto_relay = fake_relay  # type: ignore[method-assign]
+
+        await c.handle_input("@claude kick off", ui)
+        assert relayed == [("codex", 0)]
+        assert len(codex.send_calls) == 1
 
     async def test_pending_input_pauses_thread(self):
         ping = [_ff(f"claude turn {i}", nxt="@codex") for i in range(5)]
@@ -6682,80 +6216,6 @@ class TestConvergenceVerification:
         assert any("Usage: /verify" in t for s, t in ui.room_entries if s == "system")
 
 
-def _bf(text: str, status: str = "continuing", nxt: str = "",
-        build: str = "") -> AdapterResponse:
-    """AdapterResponse ending in a build-thread footer."""
-    payload = {"status": status, "next": nxt, "summary": "s"}
-    if build:
-        payload["build"] = build
-    return _ok(f"{text}\n\n{json.dumps(payload)}")
-
-
-def _build_room(tmp_path, claude, codex, *, test_cmd: str):
-    (tmp_path / "botference").mkdir(exist_ok=True)
-    (tmp_path / "botference" / "project.json").write_text(
-        json.dumps({"test": test_cmd}), encoding="utf-8")
-    c, _, _, ui = _make_botference(
-        claude_responses=claude, codex_responses=codex, tmp_path=tmp_path)
-    builder = MockAdapter([_ok("built it")])
-    c._make_builder = lambda spec: builder  # type: ignore[method-assign]
-    return c, ui
-
-
-@pytest.mark.asyncio
-class TestBuildThread:
-    async def test_a_building_footer_lifts_the_caps_until_done_with_tests_passing(
-        self, tmp_path,
-    ):
-        # 13 bot-to-bot turns: past the 6 + 3 a conversation gets
-        claude = [_bf("Starting a long build.\nsummon: [logic] write it",
-                      nxt="@codex", build="building")]
-        codex = []
-        for i in range(6):
-            codex.append(_bf(f"codex {i}", nxt="@claude", build="reviewing"))
-            claude.append(_bf(f"claude {i}", nxt="@codex", build="building"))
-        codex.append(_bf("All good.", status="converged", nxt="@user", build="done"))
-        c, ui = _build_room(tmp_path, claude, codex, test_cmd="true")
-
-        await c.handle_input("@claude build the thing", ui)
-
-        system = [t for sp, t in ui.room_entries if sp == "system"]
-        assert any(t.startswith("Claude started a build") for t in system)
-        assert any(t.startswith("Build done after 13 turns") for t in system)
-        assert "Tests passed: true" in system
-        assert not any("budget" in t for t in system)
-        assert c._build is None
-
-    async def test_done_is_refused_when_the_tests_fail(self, tmp_path):
-        claude = [_bf("summon: [ui] draw it", nxt="@codex", build="building")]
-        codex = [
-            _bf("Looks done.", status="converged", nxt="@user", build="done"),
-            _bf("Stuck on the failure.", status="blocked", nxt="@user"),
-        ]
-        c, ui = _build_room(tmp_path, claude, codex,
-                            test_cmd="echo boom-marker; exit 3")
-
-        await c.handle_input("@claude build the thing", ui)
-
-        system = [t for sp, t in ui.room_entries if sp == "system"]
-        failed = [t for t in system if t.startswith("Tests failed")]
-        assert failed and "boom-marker" in failed[0] and "exited 3" in failed[0]
-        assert "Done refused; the thread continues." in system
-        assert not any(t.startswith("Build done") for t in system)
-        assert any("Build not done" in e.text for e in c.transcript.entries)
-        assert any(t.startswith("Build thread stopped: Codex is blocked") for t in system)
-
-    async def test_the_clock_comes_from_project_json(self, tmp_path, monkeypatch):
-        monkeypatch.delenv("BOTFERENCE_BUILD_HOURS", raising=False)
-        (tmp_path / "botference").mkdir()
-        (tmp_path / "botference" / "project.json").write_text(
-            json.dumps({"build_hours": 2}), encoding="utf-8")
-        from botference import _build_hours_default
-        assert _build_hours_default(tmp_path) == 2.0
-        monkeypatch.setenv("BOTFERENCE_BUILD_HOURS", "3")
-        assert _build_hours_default(tmp_path) == 3.0
-
-
 @pytest.mark.asyncio
 class TestAllowAlways:
     async def test_allow_always_saves_the_root_to_project_json(self, tmp_path):
@@ -6781,56 +6241,6 @@ class TestAllowAlways:
         assert "work" in data["write_roots"]["plan"]
         assert "." in data["write_roots"]["plan"]
         assert outside in c._plan_write_roots()
-
-
-@pytest.mark.asyncio
-class TestWriterConsensus:
-    async def test_matching_votes_set_lead(self):
-        c, claude, codex, ui = _make_free_form_botference(
-            [_ff("Claude should write.", nxt="@codex", writer="@claude")],
-            [_ff("Agreed.", nxt="@user", status="converged", writer="@claude")],
-        )
-        assert c.lead == "auto"
-        await c.handle_input("@claude who writes?", ui)
-        assert c.lead == "@claude"
-        assert any("Writer consensus" in t for _, t in ui.room_entries)
-
-    async def test_single_vote_does_not_set_lead(self):
-        c, claude, codex, ui = _make_free_form_botference(
-            [_ff("I'd take it.", nxt="@codex", writer="@claude")],
-            [_ff("Still thinking.", nxt="@user")],
-        )
-        await c.handle_input("@claude who writes?", ui)
-        assert c.lead == "auto"
-
-    async def test_split_votes_do_not_set_lead(self):
-        c, claude, codex, ui = _make_free_form_botference(
-            [_ff("I'd take it.", nxt="@codex", writer="@claude")],
-            [_ff("No, me.", nxt="@user", writer="@codex")],
-        )
-        await c.handle_input("@claude who writes?", ui)
-        assert c.lead == "auto"
-
-    async def test_manual_lead_not_overridden(self):
-        c, claude, codex, ui = _make_free_form_botference(
-            [_ff("Claude writes.", nxt="@codex", writer="@claude")],
-            [_ff("Agreed.", nxt="@user", status="converged", writer="@claude")],
-        )
-        c.lead = "@codex"
-        await c.handle_input("@claude who writes?", ui)
-        assert c.lead == "@codex"
-
-    async def test_latest_vote_wins_then_consensus(self):
-        c, claude, codex, ui = _make_free_form_botference(
-            [
-                _ff("Me first.", nxt="@codex", writer="@claude"),
-                _ff("Actually you take it.", nxt="@user",
-                    status="converged", writer="@codex"),
-            ],
-            [_ff("I'll write.", nxt="@claude", writer="@codex")],
-        )
-        await c.handle_input("@claude who writes?", ui)
-        assert c.lead == "@codex"
 
 
 @pytest.mark.asyncio
@@ -8068,50 +7478,6 @@ class TestSessionKeyedScratch:
         assert candidates[0] == c._live_handoff_path("claude")
         assert candidates[-1] == c.paths.handoff_live_file("claude")
 
-    def test_two_chats_in_one_scope_keep_their_own_plan(self, tmp_path):
-        # The clobber the SPEC describes: both chats write the SAME canonical
-        # implementation-plan.md. The shared deliverable is last-writer-wins
-        # (that is what a shared deliverable means), but neither chat's own
-        # copy — the one its /finalize reads back — is lost.
-        a, _, _, _ = _make_botference(tmp_path=tmp_path)
-        b, _, _, _ = _make_botference(tmp_path=tmp_path)
-        assert a._plan_path == b._plan_path
-
-        a._write_planning_file(a._plan_path, "**Thread:** alpha\n\nPlan A\n")
-        b._write_planning_file(b._plan_path, "**Thread:** beta\n\nPlan B\n")
-
-        assert "Plan B" in b._plan_path.read_text(encoding="utf-8")
-        assert "Plan A" in a._read_planning_file(a._plan_path)
-        assert "Plan B" in b._read_planning_file(b._plan_path)
-        assert a._current_plan_text().strip().endswith("Plan A")
-        assert a._thread_slug() == "alpha"
-        assert b._thread_slug() == "beta"
-
-    def test_a_hand_edited_canonical_plan_still_wins(self, tmp_path):
-        # The mirror only takes over when the owner sidecar names ANOTHER
-        # chat. A human editing the plan this chat wrote is still the plan.
-        c, _, _, _ = _make_botference(tmp_path=tmp_path)
-        c._write_planning_file(c._plan_path, "Plan from the bots\n")
-        assert c._planning_mirror(c._plan_path).is_file()
-        c._plan_path.write_text("Plan the human typed\n", encoding="utf-8")
-        assert "Plan the human typed" in c._read_planning_file(c._plan_path)
-
-    def test_a_plan_with_no_owner_sidecar_reads_as_it_always_did(self, tmp_path):
-        c, _, _, _ = _make_botference(tmp_path=tmp_path)
-        c._write_planning_file(c._plan_path, "Plan from the bots\n")
-        c._planning_owner_file(c._plan_path).unlink()  # written before upgrade
-        c._plan_path.write_text("Whatever is on disk\n", encoding="utf-8")
-        assert "Whatever is on disk" in c._read_planning_file(c._plan_path)
-
-    def test_mirror_is_scoped_per_project(self, tmp_path):
-        c, _, _, _ = _make_botference(tmp_path=tmp_path)
-        (tmp_path / "projects" / "alpha").mkdir(parents=True)
-        inbox_mirror = c._planning_mirror(c._plan_path)
-        c.active_project_id = "alpha"
-        project_mirror = c._planning_mirror(c._plan_path)
-        assert inbox_mirror != project_mirror
-        assert project_mirror.parent.name == "alpha"
-
 
 class TestStaleSessionWriteGuard:
     def _stores(self, tmp_path):
@@ -8676,95 +8042,6 @@ class CancelOnResumeAdapter(MockAdapter):
         return self._next()
 
 
-@pytest.mark.asyncio
-class TestRoomModeAlwaysReturnsToPublic:
-    async def test_interrupt_during_review_round_leaves_room_public(self, tmp_path):
-        c, claude, _, ui = _make_botference(
-            claude_responses=[_ok("claude init"), _ok("# Draft Plan v1")],
-            tmp_path=tmp_path,
-        )
-        c.codex = CancelOnResumeAdapter([_ok("codex init")])
-        c.lead = "@claude"
-        with pytest.raises(asyncio.CancelledError):
-            await c.handle_input("/draft 1", ui)
-        assert RoomMode.REVIEW in ui.modes, "the review round did start"
-        assert c.mode == RoomMode.PUBLIC
-        assert ui.modes[-1] == RoomMode.PUBLIC
-
-    async def test_interrupt_during_drafting_leaves_room_public(self, tmp_path):
-        c, _, _, ui = _make_botference(
-            claude_responses=[_ok("claude init")], tmp_path=tmp_path,
-        )
-        c.claude = CancelOnResumeAdapter([_ok("claude init")])
-        c.lead = "@claude"
-        with pytest.raises(asyncio.CancelledError):
-            await c.handle_input("/draft 0", ui)
-        assert c.mode == RoomMode.PUBLIC
-        assert ui.modes == [RoomMode.DRAFT, RoomMode.PUBLIC]
-
-    async def test_interrupt_during_finalize_leaves_room_public(self, tmp_path):
-        c, _, _, ui = _make_botference(tmp_path=tmp_path)
-        (tmp_path / "work" / "implementation-plan.md").write_text("# Plan\n")
-        c.claude = CancelOnResumeAdapter([_ok("claude init")])
-        c.lead = "@claude"
-        with pytest.raises(asyncio.CancelledError):
-            await c.handle_input("/finalize", ui)
-        assert c.mode == RoomMode.PUBLIC
-        assert ui.modes[-1] == RoomMode.PUBLIC
-
-    async def test_a_normal_draft_sets_public_once_not_twice(self, tmp_path):
-        c, _, _, ui = _make_botference(
-            claude_responses=[_ok("claude init"), _ok("# Draft Plan v1")],
-            tmp_path=tmp_path,
-        )
-        c.lead = "@claude"
-        await c.handle_input("/draft 0", ui)
-        assert ui.modes == [RoomMode.DRAFT, RoomMode.PUBLIC]
-
-
-class TestRoomModeLists:
-    def test_handoff_modes_are_the_room_modes_plus_legacy_caucus(self):
-        from handoff import VALID_ROOM_MODES
-        from ui_types import ROOM_MODES
-        assert VALID_ROOM_MODES == {m.value for m in ROOM_MODES} | {"caucus"}
-
-    def test_set_mode_refuses_an_unknown_mode(self):
-        c, _, _, ui = _make_botference()
-        with pytest.raises(ValueError):
-            c._set_mode(ui, "caucus")
-        assert c.mode == RoomMode.PUBLIC
-        assert ui.modes == []
-
-
-class TestWriterVotesAreSpent:
-    def _vote(self, c, ui, model, writer):
-        c._record_writer_vote(
-            model, RoomFooter(status="continuing", next="@user", summary="", writer=writer), ui,
-        )
-
-    def test_consensus_clears_votes_so_lead_auto_starts_fresh(self):
-        c, _, _, ui = _make_botference()
-        self._vote(c, ui, "claude", "@codex")
-        self._vote(c, ui, "codex", "@codex")
-        assert c.lead == "@codex"
-        assert c._ff_writer_votes == {}
-        c._set_lead("auto", ui)
-        # one bot repeating itself is not a consensus any more
-        self._vote(c, ui, "claude", "@codex")
-        assert c.lead == "auto"
-        self._vote(c, ui, "codex", "@codex")
-        assert c.lead == "@codex"
-
-    def test_lead_command_discards_votes(self):
-        c, _, _, ui = _make_botference()
-        self._vote(c, ui, "claude", "@claude")
-        c._set_lead("@codex", ui)
-        assert c._ff_writer_votes == {}
-        c._set_lead("auto", ui)
-        self._vote(c, ui, "codex", "@claude")
-        assert c.lead == "auto", "the vote from before /lead does not count"
-
-
 class TestNewChatForgetsRelayProvenance:
     def test_new_chat_clears_last_relay(self, tmp_path):
         c, _, _, ui = _make_botference(tmp_path=tmp_path)
@@ -8788,8 +8065,7 @@ class TestNewChatStartsClean:
             f"{sorted(unclassified)}")
         assert not per_chat & Botference._NOT_PER_CHAT_FIELDS
 
-    def test_attachment_grants_build_and_verify_do_not_carry_over(self, tmp_path):
-        from botference import BuildThread
+    def test_attachment_grants_and_verify_do_not_carry_over(self, tmp_path):
         c, _, _, ui = _make_botference(tmp_path=tmp_path)
         extra = tmp_path / "granted"
         extra.mkdir()
@@ -8800,7 +8076,6 @@ class TestNewChatStartsClean:
         c._granted_plan_write_roots = [extra.resolve()]
         c._apply_planner_write_config()
         c._pending_write_reminders = {"claude"}
-        c._build = BuildThread(hours=1.0, stage="building")
         c._auto_relay_modes = {"claude": "spent"}
 
         c._start_new_chat("", ui)
@@ -8811,34 +8086,45 @@ class TestNewChatStartsClean:
         assert c._granted_plan_write_roots == []
         assert str(extra.resolve()) not in [str(d) for d in c.claude.add_dirs]
         assert c._pending_write_reminders == set()
-        assert c._build is None
         assert c._auto_relay_modes == {}
         assert "attachments" not in c._session_payload()
 
-    def test_resume_does_not_inherit_the_open_chats_build(self, tmp_path):
-        from botference import BuildThread
+    def test_resume_does_not_inherit_the_open_chats_write_reminders(self, tmp_path):
         c, _, _, _ = _make_botference(tmp_path=tmp_path)
         payload = c._session_payload()
-        c._build = BuildThread(hours=1.0, stage="building")
         c._pending_write_reminders = {"codex"}
         c._restore_from_payload(payload)
-        assert c._build is None
         assert c._pending_write_reminders == set()
 
 
+# ── what the removed build thread and plan flow leave behind ──
+
+
 @pytest.mark.asyncio
-class TestBuildEndsOnEveryExit:
-    async def test_esc_during_a_build_clears_the_build(self, tmp_path):
-        claude = [_bf("Starting.", nxt="@codex", build="building")]
-        c, ui = _build_room(tmp_path, claude, [_ok("x")], test_cmd="true")
-        seen = {}
+class TestRemovedPlanFlow:
+    @pytest.mark.parametrize("raw", [
+        "/lead @claude", "/draft 2", "/finalize", "/activate-build",
+        "/project activate-build"])
+    async def test_a_removed_command_answers_in_one_plain_sentence(self, raw):
+        c, claude, codex, ui = _make_botference()
+        await c.handle_input(raw, ui)
+        said = [t for s, t in ui.room_entries if s == "system"]
+        assert len(said) == 1 and " is gone: " in said[0]
+        assert said[0].count(". ") == 0 and said[0].endswith(".")
+        assert claude.send_calls == [] and codex.send_calls == []
 
-        async def esc(*a, **k):
-            seen["build"] = c._build
-            raise asyncio.CancelledError
+    async def test_an_old_chat_with_plan_and_build_fields_loads(self, tmp_path):
+        old, _, _, _ = _make_botference(tmp_path=tmp_path)
+        old.transcript.add("user", "an old question")
+        payload = old._session_payload()
+        payload.update({"mode": "draft", "lead": "@codex",
+                        "writer_votes": {"claude": "codex", "codex": "codex"}})
+        old.session_store.save(old.session_id, payload)
 
-        c._run_build_thread = esc  # type: ignore[method-assign]
-        with pytest.raises(asyncio.CancelledError):
-            await c.handle_input("@claude build the thing", ui)
-        assert seen["build"] is not None  # it really was in a build
-        assert c._build is None  # a later /relay must not say "build thread"
+        c, _, _, ui = _make_botference(tmp_path=tmp_path)
+        await c.handle_input(f"/resume {old.session_id[:8]}", ui)
+
+        assert c.session_id == old.session_id
+        assert any(t.startswith("Resumed session") for s, t in ui.room_entries)
+        saved = c._session_payload()
+        assert not {"mode", "lead", "writer_votes"} & set(saved)

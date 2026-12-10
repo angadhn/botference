@@ -1,8 +1,8 @@
 """
 botference.py — Controller for botference mode.
 
-Command parsing, auto-routing, free-form handoffs, finalize flow,
-transcript management, and mode tracking.  The Ink TUI talks to this
+Command parsing, auto-routing, free-form handoffs, summoned agents and
+transcript management.  The Ink TUI talks to this
 controller through botference_ink_bridge.py; this module is the
 headless logic layer so it can be tested without a UI.
 """
@@ -43,8 +43,6 @@ from cli_adapters import (
     planner_write_config,
     planner_write_roots_for_env,
     add_project_write_root,
-    project_config_value,
-    project_test_command,
 )
 from paths import BotferencePaths
 from project_github import preflight, publish_project, slugify_repo_name
@@ -60,25 +58,16 @@ from ui_types import (
     ProjectPanelSession,
     ProjectPanelState,
     ProjectPanelTask,
-    ROOM_MODES,
-    RoomMode,
     StatusSnapshot,
 )
 from room_prompts import (
     ROOM_ROLE_SUFFIX,
-    WRITER_PREAMBLE,
-    BUILD_STAGES,
     adopt_room_note,
-    build_thread_note,
-    build_turn_status,
-    checkpoint_preamble,
     deliverables_note,
-    finalize_plan_preamble,
     free_form_protocol,
     free_form_resume_note,
     free_form_turn_status,
-    reviewer_preamble,
-    revision_from_plan_preamble,
+    thread_limits_rule,
     project_tasks_note,
     recommendations_note,
     shared_task_list_block,
@@ -194,9 +183,6 @@ class InputKind(Enum):
     DELETE = "delete"
     ARCHIVE = "archive"
     UNARCHIVE = "unarchive"
-    LEAD = "lead"
-    DRAFT = "draft"
-    FINALIZE = "finalize"
     PERMISSIONS = "permissions"
     STATUS = "status"
     NOTIFY = "notify"
@@ -217,6 +203,7 @@ class InputKind(Enum):
     LASSO = "lasso"
     VERIFY = "verify"
     FRESH = "fresh"
+    REMOVED = "removed"
 
 
 @dataclass(frozen=True)
@@ -243,7 +230,6 @@ _SLASH_COMMANDS = {
     "/unarchive-project": InputKind.PROJECT,
     "/delete-project": InputKind.PROJECT,
     "/project-from-chat": InputKind.PROJECT,
-    "/activate-build": InputKind.PROJECT,
     "/adopt": InputKind.ADOPT,
     "/new": InputKind.NEW,
     "/file": InputKind.FILE,
@@ -251,9 +237,6 @@ _SLASH_COMMANDS = {
     "/delete": InputKind.DELETE,
     "/archive": InputKind.ARCHIVE,
     "/unarchive": InputKind.UNARCHIVE,
-    "/lead": InputKind.LEAD,
-    "/draft": InputKind.DRAFT,
-    "/finalize": InputKind.FINALIZE,
     "/resume": InputKind.RESUME,
     "/rename": InputKind.RENAME,
     "/permissions": InputKind.PERMISSIONS,
@@ -292,7 +275,19 @@ _PROJECT_VERB_ALIASES = {
     "/unarchive-project": "unarchive",
     "/delete-project": "delete",
     "/project-from-chat": "create-from-chat",
-    "/activate-build": "activate-build",
+}
+
+# Commands that were taken out. Typed, each answers with one plain sentence:
+# what it was, that it is gone, and what to do instead.
+_REMOVED_COMMANDS = {
+    "/lead": "/lead is gone: there is no plan writer any more, so ask in the "
+             "chat and name the bot you want to write it.",
+    "/draft": "/draft is gone: ask the bots in the chat to write the plan, "
+              "and they write it or summon an agent to.",
+    "/finalize": "/finalize is gone: ask the bots in the chat to revise the "
+                 "plan from the comments.",
+    "/activate-build": "/activate-build is gone: ask the bots in the chat to "
+                       "build from the plan, and they summon build agents for it.",
 }
 
 _MENTION_RE = re.compile(
@@ -315,7 +310,7 @@ _CODEX_DIFF_PREVIEW_LIMIT = 120_000
 
 # Commands that require a @target argument, expanded into @claude/@codex variants
 _TARGETED_COMMANDS = (
-    "/lead", "/relay", "/tag", "/fresh", "/model", "/effort", "/compact", "/goal",
+    "/relay", "/tag", "/fresh", "/model", "/effort", "/compact", "/goal",
 )
 
 # ── The command table: one place every /help and every autocomplete reads ──
@@ -364,11 +359,6 @@ COMMAND_HELP: list[dict] = [
          " take one off, or list what this chat carries",
          "Attachments are files the bots read when they need them",
      ]},
-    {"cmd": "/lead", "args": "@claude|@codex", "group": "Planning",
-     "hint": "Choose who writes the plan", "scope": _ALL},
-    {"cmd": "/draft", "args": "[rounds]", "group": "Planning",
-     "hint": "Write implementation-plan.md, with review rounds (default 2)",
-     "scope": _ALL},
     {"cmd": "/draft-blog", "args": "[what to write]", "group": "Talking to the bots",
      "hint": "Create a blog draft and start its local preview",
      "scope": ("plugin",)},
@@ -390,9 +380,6 @@ COMMAND_HELP: list[dict] = [
     {"cmd": "/quote", "args": "", "group": "Talking to the bots",
      "hint": "Alone on a line: the quoted passage goes there in a blyg post",
      "scope": ("plugin",)},
-    {"cmd": "/finalize", "args": "", "group": "Planning",
-     "hint": "Answer review comments, write the final plan",
-     "scope": _ALL},
 
     # Models
     {"cmd": "/model", "args": "[@claude|@codex <id>]", "group": "Models",
@@ -406,7 +393,7 @@ COMMAND_HELP: list[dict] = [
     {"cmd": "/current-model", "args": "", "aliases": ["/current"], "group": "Models",
      "hint": "Show both models and effort levels", "scope": _ALL},
     {"cmd": "/status", "args": "", "group": "Models",
-     "hint": "How full each bot's memory is, who leads, sessions",
+     "hint": "How full each bot's memory is, sessions",
      "scope": _ALL},
     {"cmd": "/relay", "args": "@claude|@codex|@both", "group": "Models",
      "aliases": ["/tag", "/relay-claude", "/relay-codex", "/relay-both"],
@@ -460,15 +447,13 @@ COMMAND_HELP: list[dict] = [
      "hint": "Open, show, create or tidy projects", "scope": _ALL,
      "aliases": ["/assign-project", "/unfile-project", "/clear-project",
                  "/current-project", "/project-contents", "/project-github",
-                 "/archive-project", "/unarchive-project", "/project-from-chat",
-                 "/activate-build"],
+                 "/archive-project", "/unarchive-project", "/project-from-chat"],
      "detail": [
          "Every verb is also a command of its own: /new-project <title>,"
          " /open-project <id>, /assign-project, /unfile-project, /clear-project,"
          " /project-contents, /project-github, /archive-project, /unarchive-project,"
-         " /delete-project, /project-from-chat, /activate-build",
-         "/project open <id> | clear | current | create <title> | create-from-chat"
-         " | activate-build",
+         " /delete-project, /project-from-chat",
+         "/project open <id> | clear | current | create <title> | create-from-chat",
          "/project assign [<chat-id>] <project-id> — file this chat or a saved one",
          "/project unfile [<chat-id>] — back to Inbox; nothing is deleted",
          "/project contents [<project-id>] — its chats and its folder",
@@ -604,7 +589,7 @@ def get_slash_commands() -> list[str]:
     """Canonical completion list for TUI autosuggest.
 
     Sourced from _SLASH_COMMANDS plus relay/tag aliases; targeted commands
-    are expanded with @claude/@codex variants (matching the /lead pattern).
+    are expanded with @claude/@codex variants.
     Trailing spaces on @mentions signal that a message body follows.
     """
     out: list[str] = []
@@ -677,6 +662,9 @@ def parse_input(raw: str) -> ParsedInput:
                 target="",
                 body=f"{cmd} {arg}".strip(),
             )
+
+        if cmd in _REMOVED_COMMANDS:
+            return ParsedInput(kind=InputKind.REMOVED, body=cmd)
 
         verb = _PROJECT_VERB_ALIASES.get(cmd)
         if verb is not None:
@@ -1333,8 +1321,6 @@ class RoomFooter:
     status: str    # continuing | converged | blocked
     next: str      # @claude | @codex | @user | ""
     summary: str
-    writer: str = ""   # @claude | @codex | "" — vote for who drafts the plan
-    build: str = ""    # specifying | building | reviewing | done (build threads)
 
     @classmethod
     def parse(cls, text: str) -> Optional["RoomFooter"]:
@@ -1351,8 +1337,6 @@ class RoomFooter:
                         status=str(d.get("status", "continuing")),
                         next=str(d.get("next", "")),
                         summary=str(d.get("summary", "")),
-                        writer=str(d.get("writer", "")),
-                        build=str(d.get("build", "") or "").strip().lower(),
                     )
         return None
 
@@ -1486,7 +1470,6 @@ class UIPort(Protocol):
     # Optional (frontends that draw a Gemini indicator implement it; the
     # controller calls it defensively, so an older UI simply misses out).
     # def video_watch(self, event: dict) -> None: ...
-    def set_mode(self, mode: RoomMode) -> None: ...
     def clear_panes(self) -> None: ...
     # True (allow once), False (deny), or "always": allow, and save the
     # root to project.json so it is never asked about again. Frontends that
@@ -1666,72 +1649,15 @@ def _codex_worktree_diff_blocks(
 # ── Botference controller ────────────────────────────────────
 
 
-# Free-form mode: bot-to-bot thread budgets. Exhaustion never kills the
-# thread — it forces the floor back to the user, who can say "continue".
-_FREE_FORM_MAX_BOT_TURNS = 6          # bot turns per thread before handoff
-_FREE_FORM_OUTPUT_TOKEN_BUDGET = 8_000  # output tokens per thread
-_FREE_FORM_EXTENSION_TURNS = 3        # one automatic extension, then handoff
-_FREE_FORM_EXTENSION_TOKENS = 4_000
-_FREE_FORM_TURN_NUDGE_TOKENS = 400    # per-turn size above which we nudge
-
-# Build threads (a footer said "build": "building") lift the caps above: the thread runs until the build
-# is done, a bot is blocked, the reader types, or this wall clock runs out.
-_BUILD_DEFAULT_HOURS = 8.0
-# A bot's session is relayed (fresh session, structured handoff) after this
-# many of its own turns, or once its context passes this share of the window,
-# so an hours-long thread never runs a bot into its context limit.
-_BUILD_RELAY_EVERY_TURNS = 10
-_BUILD_RELAY_PCT = 60.0
-# The project's test command gets this long before the done claim is refused.
-_BUILD_TEST_TIMEOUT_S = 20 * 60
-# How much of a failing test run's output reaches the room and the bots.
-_BUILD_TEST_TAIL_LINES = 40
-_BUILD_TEST_TAIL_CHARS = 4_000
-# Turns in a row that hand the floor back without done or blocked before the
-# thread gives up and returns the floor; a bot that keeps asking the reader a
-# question should be heard rather than talked over for hours.
-_BUILD_MAX_IDLE_HANDBACKS = 3
-
-
-def _build_hours_default(project_root: Path) -> float:
-    """BOTFERENCE_BUILD_HOURS, else "build_hours" in project.json, else 8."""
-    raw = os.environ.get("BOTFERENCE_BUILD_HOURS", "").strip()
-    if not raw:
-        raw = str(project_config_value(project_root, "build_hours") or "").strip()
-    try:
-        hours = float(raw) if raw else _BUILD_DEFAULT_HOURS
-    except ValueError:
-        return _BUILD_DEFAULT_HOURS
-    return hours if hours > 0 else _BUILD_DEFAULT_HOURS
-
-
-@dataclass
-class BuildThread:
-    """The state of a running build thread, kept on the controller.
-
-    Not persisted: the thread is a running loop, and a restarted session
-    comes back as an ordinary chat with the whole build on the record. The
-    reader's next message (say, "carry on") starts an ordinary thread, and the
-    first footer that says "build": "building" makes it a build thread again.
-    """
-    hours: float
-    started: float = field(default_factory=time.monotonic)
-    turns: int = 0
-    stage: str = ""
-    # outcome of the last build agent in this thread: "" (none yet), "done",
-    # "failed", "timeout"
-    last_build_status: str = ""
-    # the bot whose builder just reported; the floor goes to the other one
-    review_due: str = ""
-    # model → its turns since its session last started fresh
-    bot_turns: dict = field(default_factory=dict)
-
-    @property
-    def deadline(self) -> float:
-        return self.started + self.hours * 3600
-
-    def elapsed(self) -> float:
-        return time.monotonic() - self.started
+# The backstops of a bot-to-bot thread (the bots handing each other the
+# floor after one of the user's messages). The thread runs until a bot hands
+# the floor back (the work is done, or it needs the user), the user types,
+# or one of these stops a runaway. They are said to the bots once, in the
+# protocol (room_prompts.thread_limits_rule), never counted down per turn;
+# the summon backstops beside them live in summon.py. A stopped thread pauses
+# rather than dies: any reply ("carry on") starts a fresh one.
+THREAD_MAX_BOT_TURNS = 40
+THREAD_MAX_HOURS = 8.0
 
 
 @dataclass(frozen=True)
@@ -1768,8 +1694,9 @@ _MECHANICAL_TAIL_ENTRIES = 20
 
 # Auto-relay: occupancy (% of the raw context window) at which a model is
 # automatically relayed with a handoff. Same machinery as manual /relay, but
-# triggered on crossing this threshold rather than by command. Deferred until
-# the current round/thread completes so a relay never lands mid-turn.
+# triggered on crossing this threshold rather than by command. Deferred to the
+# next boundary between turns (inside a thread, before the bot's next turn) so
+# a relay never lands mid-turn.
 AUTO_RELAY_THRESHOLD_PCT = 50
 
 # Auto-relay, per bot, as a named lifecycle (kept in _auto_relay_modes, moved
@@ -1784,7 +1711,7 @@ AUTO_RELAY_THRESHOLD_PCT = 50
 AUTO_RELAY_MODES = ("armed", "queued", "relaying", "spent")
 _AUTO_RELAY_MOVES = {
     ("armed", "queued"),      # crossed the threshold
-    ("queued", "relaying"),   # the drain (or a build-thread reset) runs it
+    ("queued", "relaying"),   # the drain runs it
     ("queued", "armed"),      # nothing to relay any more (session gone)
     ("relaying", "spent"),    # the relay completed
     ("relaying", "armed"),    # the relay did not complete
@@ -1818,7 +1745,7 @@ def _restored_auto_relay_modes(payload: dict) -> dict[str, str]:
 
 
 class Botference:
-    """Main controller: command dispatch, routing, free-form threads, finalize."""
+    """Main controller: command dispatch, routing, free-form threads, summons."""
 
     def __init__(
         self,
@@ -1838,7 +1765,6 @@ class Botference:
         # Optional callback set by the UI layer: returns True when the user
         # has queued input, so a free-form thread yields the floor early.
         self.pending_input_check: Optional[Callable[[], bool]] = None
-        self._ff_last_output_tokens: dict[str, int] = {}
         self.system_prompt = system_prompt
         self.task = task
         self.paths = paths or BotferencePaths.resolve()
@@ -1883,13 +1809,11 @@ class Botference:
         # leave updated_at alone (see _persist_session)
         self._persisted_activity: tuple[int, str] = (0, "")
         self.router = AutoRouter()
-        self.mode = RoomMode.PUBLIC
         # The start-up "new model on offer" sentence (model_catalog). Its
         # mode is one of MODEL_NOTICE_MODES, changed only by
         # _move_model_notice.
         self._model_notice_mode = "none"
         self._model_notice_text = ""
-        self.lead: str = "auto"
         self.observe: bool = True
         # Desktop notification on turn completion — a user preference, not
         # chat state, so it persists globally rather than per-session.
@@ -1898,7 +1822,6 @@ class Botference:
         # bookkeeping below is per-session chat state (persisted with the session).
         self.auto_relay: bool = bool(load_user_settings().get("auto_relay", True))
         self._room_history: list[DisplayRecord] = []
-        self._ff_writer_votes: dict[str, str] = {}  # model → "claude"/"codex" writer vote
         # Said once per chat, so a keyless user is told, not nagged.
         self._video_no_key_told: bool = False
         # The last video watched in this chat — what `ask gemini:` is about.
@@ -1919,9 +1842,6 @@ class Botference:
         # the one on screen; each of the others waits for its own ticket.
         # Only _ask_write_permission adds to it or takes from it.
         self._write_asks: list[asyncio.Future] = []
-        # The running build thread, if any (see BuildThread). A thread
-        # becomes one when a bot's footer says "build": "building".
-        self._build: Optional[BuildThread] = None
         # A two-to-four-word title a small model wrote for this chat once it
         # had its first exchange (see _auto_title_task). /rename overrides it.
         self.auto_title: str = ""
@@ -1982,8 +1902,6 @@ class Botference:
 
     def status_snapshot(self) -> StatusSnapshot:
         return StatusSnapshot(
-            mode=self.mode,
-            lead=self.lead,
             route=self.router.current_route,
             project=self._active_project_label(),
             claude_percent=self._claude_pct,
@@ -2004,92 +1922,6 @@ class Botference:
             codex_last_relay_at=self._last_relay.get("codex", {}).get("at") or None,
             codex_last_relay_tier=self._last_relay.get("codex", {}).get("tier") or None,
         )
-
-    @property
-    def _plan_path(self) -> Path:
-        return self._planning_scope_root() / "implementation-plan.md"
-
-    @property
-    def _checkpoint_path(self) -> Path:
-        return self._planning_scope_root() / "checkpoint.md"
-
-    # ── per-session scratch ──────────────────────────────────────────
-    #
-    # Every controller process in one workspace used to share these files:
-    # work/handoff-<model>.md always, and implementation-plan.md /
-    # checkpoint.md whenever two chats sat in the same planning scope. Since
-    # the plugin runs a pool of bridge children (SPEC §7), two chats can be
-    # mid-turn at the same instant, and the second writer's copy was simply
-    # the one that survived.
-    #
-    # The scheme: everything a chat writes for itself lives under
-    # work/scratch/<session-id>/. The handoff is PURE scratch and moves there
-    # outright (the old root-scoped file is still read as a fallback, and
-    # cleaned up once we have written our own). The plan and the checkpoint
-    # are also DELIVERABLES — the artifacts panel lists them, /project
-    # build-plan copies them, and the planner's tool allowlist names them by
-    # path — so they keep their canonical location and gain a session-keyed
-    # mirror beside it. Writes go to both; reads take whichever is newer, so
-    # a concurrent chat's write can no longer feed a foreign plan into this
-    # chat's /finalize, and a human editing the canonical file still wins.
-
-    def _scratch_scope_slug(self) -> str:
-        project = self._active_project()
-        return project.id if project else "_global"
-
-    def _planning_mirror(self, path: Path) -> Path:
-        return self.paths.scratch_file(
-            path.name, self.session_id, scope=self._scratch_scope_slug(),
-        )
-
-    @staticmethod
-    def _planning_owner_file(path: Path) -> Path:
-        """Sidecar naming the chat that last wrote the canonical file."""
-        return path.with_name(f".{path.name}.owner")
-
-    def _planning_owner(self, path: Path) -> str:
-        try:
-            return self._planning_owner_file(path).read_text(
-                encoding="utf-8",
-            ).strip()
-        except OSError:
-            return ""
-
-    def _read_planning_file(self, path: Path) -> str:
-        """Read a planning deliverable — this chat's copy of it.
-
-        The canonical file wins whenever this chat was the last to write it,
-        which keeps a hand-edited implementation-plan.md authoritative exactly
-        as it always was. It loses only when the owner sidecar names ANOTHER
-        chat: that is the concurrent-write case, and reading a stranger's plan
-        into this chat's /finalize is the bug. Then we read the mirror, which
-        is this chat's own last write and nobody else's.
-        """
-        mirror = self._planning_mirror(path)
-        if not mirror.is_file():
-            return self._read_work_file(path)
-        if not path.is_file():
-            return self._read_work_file(mirror)
-        owner = self._planning_owner(path)
-        if owner and owner != self.session_id:
-            return self._read_work_file(mirror)
-        return self._read_work_file(path)
-
-    def _write_planning_file(self, path: Path, text: str) -> None:
-        """Write a planning deliverable to this chat's mirror AND to the
-        canonical path. The mirror goes first, so losing the race on the
-        shared file still leaves this chat's own copy intact."""
-        try:
-            self._write_work_file(self._planning_mirror(path), text)
-        except OSError as exc:
-            log.warning("Could not write planning mirror for %s: %s", path.name, exc)
-        self._write_work_file(path, text)
-        try:
-            self._planning_owner_file(path).write_text(
-                self.session_id + "\n", encoding="utf-8",
-            )
-        except OSError:
-            pass  # ownership is an optimisation, never a precondition
 
     def _project_tasks_note(self) -> str:
         """Rules for projects/<id>/TASKS.md — only when a project is open.
@@ -2113,26 +1945,10 @@ class Botference:
         for path in self.paths.handoff_live_candidates(model, self.session_id):
             path.unlink(missing_ok=True)
 
-    @property
-    def _archive_root(self) -> Path:
-        env_dir = os.environ.get("BOTFERENCE_ARCHIVE_DIR")
-        return Path(env_dir) if env_dir else (self.paths.project_root / "archive")
-
     def _active_project(self) -> ProjectInfo | None:
         if not self.active_project_id:
             return None
         return self.project_store.get(self.active_project_id)
-
-    def _planning_scope_root(self) -> Path:
-        project = self._active_project()
-        return project.root if project else self.paths.work_dir
-
-    def _planning_scope_label(self) -> str:
-        project = self._active_project()
-        return f"Project: {project.title} ({project.id})" if project else "Inbox/global"
-
-    def _planning_display_path(self, path: Path) -> str:
-        return self._relative_project_path(path)
 
     def _active_project_label(self) -> str:
         project = self._active_project()
@@ -2682,8 +2498,6 @@ class Botference:
             "title": self._session_title(),
             "system_prompt": self.system_prompt,
             "task": self.task,
-            "mode": self.mode.value,
-            "lead": self.lead,
             # The chat's own filing, never the browsing lens (see __init__).
             "project_id": self.session_project_id,
             "route": self.router.current_route,
@@ -2701,7 +2515,6 @@ class Botference:
                  **({"agent": entry.meta} if entry.meta else {})}
                 for entry in self._room_history
             ],
-            "writer_votes": dict(self._ff_writer_votes),
             # Written only when it is OFF, the convention every other
             # non-default in this payload keeps: a chat that never touched
             # /verify costs nothing on disk and needs no migration.
@@ -2885,7 +2698,10 @@ class Botference:
             return indexed
         return ""
 
-    def _restore_from_payload(self, payload: dict) -> str:
+    def _restore_from_payload(self, payload: dict) -> None:
+        # Chats saved before the plan flow was removed (2026-12) also carry
+        # "mode", "lead" and "writer_votes"; they are read by nothing and
+        # dropped at the next save.
         self._restoring_session = True
         try:
             # nothing of the chat on screen may carry into the one opened
@@ -2899,7 +2715,6 @@ class Botference:
             self.auto_title = _clean_auto_title(str(payload.get("auto_title", "") or ""))
             self.system_prompt = str(payload.get("system_prompt", self.system_prompt))
             self.task = str(payload.get("task", self.task))
-            self.lead = str(payload.get("lead", "auto"))
             # Opening a chat carries you into its project — that is what makes
             # "click any chat in any project and it just works" true. The
             # filing comes along unchanged: this is also the migration path
@@ -2950,9 +2765,6 @@ class Botference:
                 self._granted_plan_write_roots = normalize_write_roots(resolved_grants)
             self._apply_planner_write_config()
 
-            saved_mode = str(payload.get("mode", RoomMode.PUBLIC.value))
-            self.mode = RoomMode.PUBLIC
-
             self._room_history = [
                 DisplayRecord(
                     speaker=str(entry.get("speaker", "system")),
@@ -2973,10 +2785,6 @@ class Botference:
                 if m:
                     seqs.append(int(m.group(1)))
             self._summon_seq = max(seqs, default=0)
-            self._ff_writer_votes = {
-                str(model): str(vote)
-                for model, vote in (payload.get("writer_votes", {}) or {}).items()
-            }
             # absent means on, which is what every session written before the
             # verification turn existed should mean
             self.verify_enabled = payload.get("verify", True) is not False
@@ -3082,7 +2890,6 @@ class Botference:
             )
         finally:
             self._restoring_session = False
-        return saved_mode
 
     # ── "new model on offer" notice ──────────────────────
 
@@ -3254,7 +3061,7 @@ class Botference:
         else:
             payload = self.session_store.load(target_id)
         old_session_id = self.session_id
-        saved_mode = self._restore_from_payload(payload)
+        self._restore_from_payload(payload)
         if old_session_id != self.session_id and replaceable:
             self.session_store.delete(old_session_id)
         ui.clear_panes()
@@ -3263,107 +3070,9 @@ class Botference:
             f"Resumed session {self._session_title()} "
             f"({self.session_id[:12]}) from {self.updated_at}."
         )
-        if saved_mode != RoomMode.PUBLIC.value:
-            note += f" Restored interrupted {saved_mode} session in public mode."
         self._add_room_entry(ui, "system", note)
-        ui.set_mode(self.mode)
         self._sync_project_ui(ui)
         self._persist_session()
-
-    def _read_work_file(self, path: Path) -> str:
-        try:
-            return path.read_text(encoding="utf-8")
-        except FileNotFoundError:
-            return ""
-
-    def _write_work_file(self, path: Path, text: str) -> None:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        cleaned = _strip_response_frontmatter(text).strip()
-        path.write_text(cleaned + ("\n" if cleaned else ""), encoding="utf-8")
-
-    def _looks_like_template(self, text: str) -> bool:
-        stripped = text.strip()
-        if not stripped:
-            return True
-        placeholders = (
-            "<thread name>",
-            "<thread-name>",
-            "<task description>",
-            "<current status>",
-            "<next task from implementation plan>",
-        )
-        return any(token in stripped for token in placeholders)
-
-    def _current_plan_text(self) -> str:
-        text = self._read_planning_file(self._plan_path)
-        return "" if self._looks_like_template(text) else text
-
-    def _thread_slug(self) -> str:
-        candidates = [
-            self._current_plan_text(),
-            self._read_planning_file(self._checkpoint_path),
-        ]
-        for text in candidates:
-            if not text:
-                continue
-            m = re.search(r"^\*\*Thread:\*\*\s*(.+?)\s*$", text, re.MULTILINE)
-            if m:
-                return re.sub(r"\s+", "", m.group(1).strip())
-        return "unknown-thread"
-
-    def _reviewer_comments_name(self, round_number: int) -> str:
-        return f"AI-reviewer_comments_round-{round_number}.md"
-
-    def _reviewer_comments_root(self) -> Path:
-        project = self._active_project()
-        return project.root / "reviewer-comments" if project else self.paths.work_dir
-
-    def _reviewer_comments_path(self, round_number: int) -> Path:
-        return self._reviewer_comments_root() / self._reviewer_comments_name(round_number)
-
-    def _active_reviewer_comments_paths(self) -> list[Path]:
-        return sorted(
-            self._reviewer_comments_root().glob("AI-reviewer_comments_round-*.md"),
-            key=lambda p: self._extract_round_number(p.name),
-        )
-
-    def _archived_reviewer_comments_dir(self) -> Path:
-        project = self._active_project()
-        if project:
-            return project.root / "archive" / "reviewer-comments" / self._thread_slug()
-        return self._archive_root / "reviewer-comments" / self._thread_slug()
-
-    def _extract_round_number(self, name: str) -> int:
-        m = re.search(r"round-(\d+)\.md$", name)
-        return int(m.group(1)) if m else 0
-
-    def _next_reviewer_round(self) -> int:
-        highest = 0
-        for path in self._active_reviewer_comments_paths():
-            highest = max(highest, self._extract_round_number(path.name))
-        archived_dir = self._archived_reviewer_comments_dir()
-        if archived_dir.is_dir():
-            for path in archived_dir.glob("AI-reviewer_comments_round-*.md"):
-                highest = max(highest, self._extract_round_number(path.name))
-        return highest + 1
-
-    def _review_bundle(self) -> str:
-        parts: list[str] = []
-        for path in self._active_reviewer_comments_paths():
-            parts.append(f"[{path.name}]\n{self._read_work_file(path).strip()}")
-        return "\n\n".join(parts).strip()
-
-    def _archive_reviewer_comments(self) -> int:
-        moved = 0
-        active = self._active_reviewer_comments_paths()
-        if not active:
-            return moved
-        target_dir = self._archived_reviewer_comments_dir()
-        target_dir.mkdir(parents=True, exist_ok=True)
-        for path in active:
-            shutil.move(str(path), str(target_dir / path.name))
-            moved += 1
-        return moved
 
     # ── dispatch ──────────────────────────────────────────
 
@@ -3439,8 +3148,8 @@ class Botference:
             self._show_auth_status(parsed.body, ui)
             return
 
-        if parsed.kind is InputKind.LEAD:
-            self._set_lead(parsed.body, ui)
+        if parsed.kind is InputKind.REMOVED:
+            self._add_room_entry(ui, "system", _REMOVED_COMMANDS[parsed.body])
             return
 
         if parsed.kind is InputKind.RESUME:
@@ -3533,14 +3242,6 @@ class Botference:
 
         if parsed.kind is InputKind.UNARCHIVE:
             await self._run_unarchive(parsed.body, ui)
-            return
-
-        if parsed.kind is InputKind.DRAFT:
-            await self._run_draft(ui, parsed.body)
-            return
-
-        if parsed.kind is InputKind.FINALIZE:
-            await self._run_finalize(ui)
             return
 
         await self._send_message(
@@ -4144,16 +3845,18 @@ class Botference:
 
     async def _maybe_summon_for_bot(
         self, resp: AdapterResponse, ui: UIPort, model: str, *, depth: int = 0,
-    ) -> None:
+    ) -> Optional[tuple[str, AdapterResponse]]:
         """Honour the `summon:` briefs one bot ended its reply with, now.
+        Returns the last woken reply (see `_run_summon_batches`), if any.
 
         Callers that have a second bot's reply still to come in the same
         round (an @all turn, /parallel) use `_claim_summons` and
         `_run_summon_batches` themselves, so both bots' agents start together.
         """
         batch = self._claim_summons(resp, ui, model, depth=depth)
-        if batch is not None:
-            await self._run_summon_batches([batch], ui)
+        if batch is None:
+            return None
+        return await self._run_summon_batches([batch], ui)
 
     def _claim_summons(
         self, resp: AdapterResponse, ui: UIPort, model: str, *, depth: int = 0,
@@ -4181,7 +3884,7 @@ class Botference:
 
     async def _run_summon_batches(
         self, batches: list[SummonBatch], ui: UIPort,
-    ) -> None:
+    ) -> Optional[tuple[str, AdapterResponse]]:
         """Run the pending summons of a round: every agent of every batch AT
         THE SAME TIME, sharing ONE width limit (summon.summon_budget) across
         both bots, each card nested under the reply that summoned it
@@ -4193,45 +3896,25 @@ class Botference:
         work splits and when it is done, not the reader. The only stops are
         the runaway ones, SUMMON_ROUNDS and SUMMON_TURN_CAP per user turn.
 
-        In a build thread the summoner does not judge its own builders: the
-        thread hands the floor to the other bot to review them, and a thread
-        has one reviewer at a time, so batches there run one after another.
+        Returns (model, reply) for the LAST woken reply, or None when no bot
+        was woken: that reply is the newest word in the room, so its footer
+        decides who speaks next (a woken bot may hand the floor over).
         """
+        last: Optional[tuple[str, AdapterResponse]] = None
         while batches:
-            if self._build is not None and len(batches) > 1:
-                for b in batches:
-                    await self._run_summon_batches([b], ui)
-                return
             reports = await self._run_summons_together(batches, ui)
-            if self._build is not None:
-                batch, rep = batches[0], reports[0]
-                self._build.last_build_status = (
-                    "done" if all(st == "done" for _, st in rep)
-                    else next(st for _, st in rep if st != "done"))
-                self._build.review_due = batch.model
-                reviewer = "Codex" if batch.model == "claude" else "Claude"
-                what = "; ".join(f"{lb} {st}" for lb, st in rep)
-                self.transcript.add(
-                    "system",
-                    f"[The build agent{'s' if len(rep) > 1 else ''} "
-                    f"{batch.model.capitalize()} summoned ({what}) "
-                    f"{'have' if len(rep) > 1 else 'has'} finished. "
-                    f"{reviewer} reviews next: read the change with "
-                    "`git diff`, run the tests, count the new tests against the "
-                    "test rule, and report in at most ten lines what is wrong, "
-                    "what is missing and what is good. Then summon a fix with the "
-                    'same tag, or mark the task done. Footer "build": "reviewing".]',
-                )
-                return
             # wake each summoner in turn (it sees only its own reports); what
             # they summon again is collected and runs together next round
             following: list[SummonBatch] = []
             for batch, rep in zip(batches, reports):
-                nxt = await self._wake_after_summon(
+                woken, nxt = await self._wake_after_summon(
                     batch.model, rep, ui, depth=batch.depth + 1)
+                if woken is not None:
+                    last = (batch.model, woken)
                 if nxt is not None:
                     following.append(nxt)
             batches = following
+        return last
 
     async def _run_summons_together(
         self, batches: list[SummonBatch], ui: UIPort,
@@ -4398,10 +4081,10 @@ class Botference:
     async def _wake_after_summon(
         self, model: str, reports: list[tuple[str, str]], ui: UIPort,
         *, depth: int = 1,
-    ) -> Optional[SummonBatch]:
+    ) -> tuple[Optional[AdapterResponse], Optional[SummonBatch]]:
         """Give the floor back to the bot whose agents just reported — once,
-        however many there were. It may summon again from here: that is
-        returned (claimed, not run) so the round can run both bots' together."""
+        however many there were. Returns its reply and what it summons again
+        (claimed, not run) so the round can run both bots' together."""
         more = ("If the reports show more is needed — a fix, the next piece, "
                 "the next stage — summon it now, in this reply; you do not "
                 "need to ask. Otherwise tell the user what to open and what "
@@ -4420,14 +4103,14 @@ class Botference:
         self.transcript.add("system", nudge)
         resp = await self._send_to_model(model, "", ui)
         if resp is None:
-            return None
+            return None, None
         self.transcript.add(model, resp.text, resp.tool_summaries)
         self.transcript.mark_seen(model)
         self._update_pct(model, resp, ui)
         ui.set_status(self.status_snapshot())
         self._persist_session()
         await self._maybe_watch_for_bot(resp.text, ui, model, depth=1)
-        return self._claim_summons(resp, ui, model, depth=depth)
+        return resp, self._claim_summons(resp, ui, model, depth=depth)
 
     # ── /parallel ─────────────────────────────────────────
 
@@ -4512,11 +4195,8 @@ class Botference:
             "its next tool call, like Claude Code). Codex can't be steered —",
             "messages typed during its turns queue for the next turn.",
             "",
-            "Workflow: discuss (bots hand each other the floor) → /draft [rounds] → /finalize",
-            "Builds: ask for something to be built and the bots spec it (asking you first",
-            "if the brief is thin), then run with no turn cap, summoning builders ([ui] goes",
-            "to Claude Opus, [logic] to Codex) and reviewing each other's builds until it is",
-            "done and the project's \"test\" command (botference/project.json) passes.",
+            "Builds: ask for something to be built and the bots summon builders ([ui] goes",
+            "to Claude Opus, [logic] to Codex), several at once, until it is done.",
             "",
             "Launch: `botference` opens this room (same as `botference plan`);",
             "`botference build [N]` or `botference -p` runs the headless build loop.",
@@ -4576,17 +4256,13 @@ class Botference:
                     ui,
                     "system",
                     f"Current project: {project.title} ({project.id})\n"
-                    f"Root: {self._relative_project_path(project.root)}\n"
-                    f"Plan: {self._planning_display_path(self._plan_path)}\n"
-                    f"Checkpoint: {self._planning_display_path(self._checkpoint_path)}",
+                    f"Root: {self._relative_project_path(project.root)}",
                 )
             else:
                 self._add_room_entry(
                     ui,
                     "system",
-                    "Current project: Inbox\n"
-                    f"Plan: {self._planning_display_path(self._plan_path)}\n"
-                    f"Checkpoint: {self._planning_display_path(self._checkpoint_path)}",
+                    "Current project: Inbox",
                 )
             return
 
@@ -4649,10 +4325,7 @@ class Botference:
             return
 
         if action == "activate-build":
-            if value:
-                self._add_room_entry(ui, "system", "Usage: /project activate-build")
-                return
-            self._activate_project_build_plan(ui)
+            self._add_room_entry(ui, "system", _REMOVED_COMMANDS["/activate-build"])
             return
 
         query = value if action == "open" else raw
@@ -4674,7 +4347,6 @@ class Botference:
             ui,
             "system",
             f"Project context set to {project.title} ({project.id}).\n"
-            f"Plan writes now target {self._planning_display_path(self._plan_path)}.\n"
             f"Run /resume to see chats for this project.",
         )
 
@@ -4890,9 +4562,7 @@ class Botference:
             self._add_room_entry(
                 ui, "system",
                 f"Filed this chat under {project.title} ({project.id}) — "
-                "it is now the active project.\n"
-                f"Plan writes now target "
-                f"{self._planning_display_path(self._plan_path)}.",
+                "it is now the active project.",
             )
             return
 
@@ -5256,49 +4926,7 @@ class Botference:
         self._add_room_entry(
             ui,
             "system",
-            f"Created project {project.title} ({project.id}) and set it active.\n"
-            f"Plan writes now target {self._planning_display_path(self._plan_path)}.",
-        )
-
-    def _activate_project_build_plan(self, ui: UIPort) -> None:
-        project = self._active_project()
-        if not project:
-            self._add_room_entry(
-                ui,
-                "system",
-                "No active project. Use /project open <project-id> first.",
-            )
-            return
-
-        project_plan = project.root / "implementation-plan.md"
-        project_checkpoint = project.root / "checkpoint.md"
-        missing = [
-            self._planning_display_path(path)
-            for path in (project_plan, project_checkpoint)
-            if not path.is_file()
-        ]
-        if missing:
-            self._add_room_entry(
-                ui,
-                "system",
-                "Cannot activate build plan; missing:\n"
-                + "\n".join(f"  {path}" for path in missing),
-            )
-            return
-
-        work_plan = self.paths.work_dir / "implementation-plan.md"
-        work_checkpoint = self.paths.work_dir / "checkpoint.md"
-        work_plan.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(project_plan, work_plan)
-        shutil.copyfile(project_checkpoint, work_checkpoint)
-        self._add_room_entry(
-            ui,
-            "system",
-            "Activated project plan for build:\n"
-            f"  {self._planning_display_path(project_plan)} -> "
-            f"{self._planning_display_path(work_plan)}\n"
-            f"  {self._planning_display_path(project_checkpoint)} -> "
-            f"{self._planning_display_path(work_checkpoint)}",
+            f"Created project {project.title} ({project.id}) and set it active.",
         )
 
     def _show_permissions(self, ui: UIPort) -> None:
@@ -5466,10 +5094,6 @@ class Botference:
         lines = [
             f"Session: {self.session_id[:12]}",
             f"Project: {self._active_project_label()}",
-            f"Plan scope: {self._planning_scope_label()}",
-            f"Plan file: {self._planning_display_path(self._plan_path)}",
-            f"Mode: {self.mode.value}",
-            f"Lead: {self.lead}",
             f"Route: {self.router.current_route}",
             f"Claude: {c_pct} ({c})  (session {self.claude.session_id or '-'})",
             f"Codex:  {x_pct} ({x})  (thread {self.codex.thread_id or '-'})",
@@ -5553,19 +5177,6 @@ class Botference:
         return lines
 
     # ── /lead ─────────────────────────────────────────────
-
-    def _set_lead(self, arg: str, ui: UIPort) -> None:
-        arg = arg.strip().lower()
-        if arg in ("auto", "@claude", "@codex"):
-            self.lead = arg
-            # a hand-set lead (or a return to auto) discards any votes so far
-            self._ff_writer_votes = {}
-            self._add_room_entry(ui, "system", f"Lead set to {self.lead}")
-        else:
-            self._add_room_entry(ui, "system",
-                              "Usage: /lead auto|@claude|@codex")
-        ui.set_status(self.status_snapshot())
-        self._persist_session()
 
     # ── /model and /effort ────────────────────────────────
 
@@ -6261,15 +5872,8 @@ class Botference:
         else:
             next_action = "Await user direction"
 
-        # ── Room context ──
-        mode_note = ""
-        if self.mode != RoomMode.PUBLIC:
-            mode_note = f"\n\nRoom is in {self.mode.value} mode."
-        if self.lead != "auto":
-            mode_note += f"\nLead is {self.lead}."
-
         return (
-            f"## Objective\n{objective}{mode_note}\n"
+            f"## Objective\n{objective}\n"
             f"\n## Resolved Decisions\n{resolved}\n"
             f"\n## Open Questions\n{open_questions}\n"
             f"\n## Positions In Play\n"
@@ -6297,8 +5901,6 @@ class Botference:
             model=model,
             session_id=session_id or "",
             created=now.strftime("%Y-%m-%dT%H:%M:%SZ"),
-            room_mode=self.mode.value,
-            lead=self.lead,
             yield_pct=self.yield_pressure(model),
             context_tokens=tokens,
             context_window=window,
@@ -6527,29 +6129,17 @@ class Botference:
         )
 
     async def _send_message(
-        self, parsed: ParsedInput, ui: UIPort, **kwargs,
-    ) -> None:
-        # a build thread lives inside one user turn, and ends with it however
-        # the turn ends — Esc and errors included — or a later /relay would
-        # tell a fresh bot it is still in one
-        try:
-            await self._send_message_turn(parsed, ui, **kwargs)
-        finally:
-            self._build = None
-
-    async def _send_message_turn(
         self, parsed: ParsedInput, ui: UIPort,
         *, attachments: list | None = None, watch_links: bool = True,
         watch_text: Optional[str] = None, first: Optional[str] = None,
     ) -> None:
+        started = time.monotonic()
         route = self.router.resolve(parsed)
         # each user turn buys each bot a fresh (small) allowance of questions
         # to Gemini, and of build agents — the budget is per turn, not per chat
         self._gemini_asks = {}
         self._summons = {}
         self._safeguard_tried = set()
-        # a build thread lives inside one user turn
-        self._build = None
 
         prefix = f"{route} " if parsed.target else f"(→{route}) "
         if parsed.parallel:
@@ -6644,26 +6234,28 @@ class Botference:
                 self._persist_session()
                 await self._maybe_watch_for_bot(resp.text, ui, model)
                 self._maybe_lasso_for_bot(resp.text, ui)
-                self._maybe_enter_build(model, resp, ui)
                 batch = self._claim_summons(resp, ui, model)
                 if batch is not None:
                     held.append(batch)
-                partner_due = index < len(targets) - 1 and self._build is None
+                last_speaker, last_resp = model, resp
+                partner_due = index < len(targets) - 1
                 if held and not partner_due:
                     pending, held = held, []
-                    await self._run_summon_batches(pending, ui)
-                last_speaker, last_resp = model, resp
+                    woken = await self._run_summon_batches(pending, ui)
+                    if woken is not None:
+                        last_speaker, last_resp = woken
         if held:  # the partner never spoke (startup failure): run what waits
             pending, held = held, []
-            await self._run_summon_batches(pending, ui)
+            woken = await self._run_summon_batches(pending, ui)
+            if woken is not None:
+                last_speaker, last_resp = woken
 
         if (
-            self.mode is RoomMode.PUBLIC
-            and last_speaker is not None
+            last_speaker is not None
             and last_resp is not None
         ):
-            await self._run_free_form_thread(last_speaker, last_resp, ui)
-        self._build = None
+            await self._run_free_form_thread(
+                last_speaker, last_resp, ui, started=started)
 
         # Thread/round is complete — safe to drain anything that crossed the
         # threshold during it, so the relay lands before the next turn.
@@ -6671,77 +6263,28 @@ class Botference:
         # …and the chat can be named now that it is about something
         self._kick_auto_title(ui)
 
-    @staticmethod
-    def _response_output_tokens(resp: AdapterResponse) -> int:
-        """Best-available output-token count for budget accounting."""
-        return (
-            resp.turn_output_tokens
-            or resp.output_tokens
-            or max(1, len(resp.text) // 4)
-        )
-
-    def _record_writer_vote(
-        self, model: str, footer: RoomFooter, ui: UIPort,
-    ) -> None:
-        """Track footer `writer` votes; set the lead on bot consensus.
-
-        A vote is remembered per bot (latest wins). When both bots have
-        voted for the same writer and no lead was set manually, the lead
-        is set automatically — the free-form replacement for the old
-        caucus writer vote.
-        """
-        vote = footer.writer.lstrip("@").lower()
-        if vote not in ("claude", "codex"):
-            return
-        self._ff_writer_votes[model] = vote
-        if self.lead != "auto":
-            return
-        votes = set(self._ff_writer_votes.values())
-        if len(self._ff_writer_votes) == 2 and len(votes) == 1:
-            self.lead = f"@{vote}"
-            # the votes are spent: a later `/lead auto` starts a fresh vote
-            # instead of one stale footer re-applying this consensus
-            self._ff_writer_votes = {}
-            self._add_room_entry(
-                ui, "system", f"Writer consensus → lead set to {self.lead}"
-            )
-            ui.set_status(self.status_snapshot())
-
     async def _run_free_form_thread(
         self, speaker: str, resp: AdapterResponse, ui: UIPort,
-    ) -> None:
-        # a build thread entered here ends with the thread on every exit path
-        try:
-            await self._run_free_form_thread_inner(speaker, resp, ui)
-        finally:
-            self._build = None
-
-    async def _run_free_form_thread_inner(
-        self, speaker: str, resp: AdapterResponse, ui: UIPort,
+        *, started: Optional[float] = None,
     ) -> None:
         """Bot-to-bot floor control after a user-initiated turn.
 
         Each bot reply may hand the floor to the other bot (footer `next`
         or a prose @mention). The thread runs until a bot hands back to
-        @user, stops mentioning anyone, or the budget runs out. Budget
-        exhaustion grants one automatic extension, then forces the floor
-        back to the user with the last footer summary — the thread pauses
-        rather than dies, and any user reply starts a fresh budget.
-
-        A build thread (a footer said "build": "building") has its own loop
-        with the caps lifted (_run_build_thread); a thread whose footers never
-        carry the field is this one, unchanged.
+        @user or stops mentioning anyone, the user types, or a backstop
+        stops a runaway: THREAD_MAX_BOT_TURNS bot turns, or THREAD_MAX_HOURS
+        since *started* (the user's message). A stopped thread pauses rather
+        than dies: any reply starts a fresh one.
         """
-        if self._build is not None or self._maybe_enter_build(speaker, resp, ui):
-            await self._run_build_thread(speaker, resp, ui)
-            return
+        deadline = (started or time.monotonic()) + THREAD_MAX_HOURS * 3600
         turns = 0
-        tokens_used = self._response_output_tokens(resp)
-        max_turns = _FREE_FORM_MAX_BOT_TURNS
-        token_budget = _FREE_FORM_OUTPUT_TOKEN_BUDGET
-        extended = False
         current_speaker, current_resp = speaker, resp
         handed_back = False
+
+        def stop(notice: str) -> None:
+            self._add_room_entry(ui, "system", notice)
+            self.transcript.add("system", f"[{notice}]")
+            self._persist_session()
 
         while True:
             target = free_form_next_target(current_speaker, current_resp.text)
@@ -6750,47 +6293,28 @@ class Botference:
                 break
 
             if self.pending_input_check is not None and self.pending_input_check():
-                notice = ("Free-form thread paused — you have queued "
-                          "messages; the floor is yours.")
-                self._add_room_entry(ui, "system", notice)
-                self.transcript.add("system", f"[{notice}]")
-                self._persist_session()
+                stop("Free-form thread paused — you have queued messages; "
+                     "the floor is yours.")
                 break
 
-            if turns >= max_turns or tokens_used >= token_budget:
-                if not extended:
-                    extended = True
-                    max_turns += _FREE_FORM_EXTENSION_TURNS
-                    token_budget += _FREE_FORM_EXTENSION_TOKENS
-                    notice = (
-                        f"Free-form budget reached — granting one extension "
-                        f"(+{_FREE_FORM_EXTENSION_TURNS} turns, "
-                        f"+{_FREE_FORM_EXTENSION_TOKENS} tokens)."
-                    )
-                    self._add_room_entry(ui, "system", notice)
-                    self.transcript.add("system", f"[{notice}]")
-                else:
-                    footer = RoomFooter.parse(current_resp.text)
-                    summary = footer.summary if footer else ""
-                    notice = "Free-form budget exhausted — the floor returns to you."
-                    if summary:
-                        notice += f" Last status: {summary}"
-                    notice += ' Reply (e.g. "continue") to let them keep going.'
-                    self._add_room_entry(ui, "system", notice)
-                    self.transcript.add("system", f"[{notice}]")
-                    self._persist_session()
-                    break
+            if turns >= THREAD_MAX_BOT_TURNS or time.monotonic() >= deadline:
+                footer = RoomFooter.parse(current_resp.text)
+                summary = footer.summary if footer else ""
+                notice = (f"The bots reached the limit for one message "
+                          f"({THREAD_MAX_BOT_TURNS} bot turns or "
+                          f"{THREAD_MAX_HOURS:g} hours) — the floor returns to you.")
+                if summary:
+                    notice += f" Last status: {summary}"
+                notice += ' Reply (e.g. "carry on") to let them keep going.'
+                stop(notice)
+                break
 
             turns += 1
-            status_note = free_form_turn_status(
-                turns,
-                max_turns,
-                tokens_used,
-                token_budget,
-                last_turn_tokens=self._ff_last_output_tokens.get(target, 0),
-                nudge_threshold=_FREE_FORM_TURN_NUDGE_TOKENS,
-            )
-            self.transcript.add("system", status_note)
+            # an auto-relay queued during the thread runs before the bot's
+            # next turn, so a long thread never runs a bot out of context
+            if self._auto_relay_mode(target) == "queued":
+                await self._run_queued_auto_relay(target, ui)
+            self.transcript.add("system", free_form_turn_status())
 
             next_resp = await self._send_to_model(target, "", ui)
             if next_resp is None:
@@ -6807,259 +6331,23 @@ class Botference:
             self._persist_session()
             await self._maybe_watch_for_bot(next_resp.text, ui, target)
             self._maybe_lasso_for_bot(next_resp.text, ui)
-            # before the summon, so a build's first summon is already under
-            # the build-thread rules (the other bot reviews it)
-            entered_build = self._maybe_enter_build(target, next_resp, ui)
-            await self._maybe_summon_for_bot(next_resp, ui, target)
-            if entered_build:
-                await self._run_build_thread(target, next_resp, ui)
-                return
-
-            tokens_used += self._response_output_tokens(next_resp)
-            current_speaker, current_resp = target, next_resp
+            woken = await self._maybe_summon_for_bot(next_resp, ui, target)
+            current_speaker, current_resp = woken or (target, next_resp)
 
         # The floor is going back to the user. If the room said it had
         # CONVERGED, one turn runs first (see _run_verification_turn) — the
-        # thread paused by a budget, a queued message or an error is not
+        # thread paused by a backstop, a queued message or an error is not
         # agreement and gets no check.
         if handed_back:
             await self._run_verification_turn(current_speaker, current_resp, ui)
 
-    # ── build threads ─────────────────────────────────────
-
-    def _maybe_enter_build(self, model: str, resp: AdapterResponse, ui: UIPort) -> bool:
-        """Turn the thread into a build thread if *resp* says so.
-
-        There is no command: the bots infer from the reader's request that
-        something should be built (asking first when the brief is thin), and
-        the first footer with "build": "building" is the switch.
-        """
-        if self._build is not None:
-            return True
-        if self.mode is not RoomMode.PUBLIC:
-            return False
-        footer = RoomFooter.parse(resp.text)
-        if footer is None or footer.build != "building":
-            return False
-        hours = _build_hours_default(self.paths.project_root)
-        test_cmd = project_test_command(self.paths.project_root)
-        # "building" is announced by the notice below, not again as a stage
-        self._build = BuildThread(hours=hours, stage="building")
-        self.transcript.add("system", build_thread_note(hours, test_cmd))
-        self._add_room_entry(
-            ui, "system",
-            f"{model.capitalize()} started a build. The thread runs with no turn "
-            f"cap for up to {hours:g} hours, until the bots mark it done"
-            + (f" and `{test_cmd}` passes" if test_cmd else "")
-            + ", one is blocked, or you type anything.",
+    def _thread_limits(self) -> str:
+        """The thread's backstops, as the protocol states them once."""
+        return thread_limits_rule(
+            bot_turns=THREAD_MAX_BOT_TURNS, hours=THREAD_MAX_HOURS,
+            rounds=summon.SUMMON_ROUNDS, agents=summon.SUMMON_TURN_CAP,
+            at_once=summon.summon_budget(self.paths.botference_home),
         )
-        return True
-
-    def _note_build_stage(self, footer: Optional["RoomFooter"], speaker: str, ui: UIPort) -> None:
-        """Show the reader where the build is, once per change of stage."""
-        build = self._build
-        if build is None or footer is None or footer.build not in BUILD_STAGES:
-            return
-        if footer.build == build.stage:
-            return
-        build.stage = footer.build
-        mins = int(build.elapsed() // 60)
-        self._add_room_entry(
-            ui, "system",
-            f"Build: {footer.build} ({speaker.capitalize()}, turn {build.turns}, "
-            f"{mins // 60}h {mins % 60:02d}m)",
-        )
-
-    async def _run_project_tests(self, ui: UIPort) -> tuple[bool, str]:
-        """Run the project's own test command, if it names one.
-
-        Returns (passed, why-not). The tail of a failing run goes into the
-        room so the reader sees what the bots are told.
-        """
-        cmd = project_test_command(self.paths.project_root)
-        if not cmd:
-            return True, ""
-        self._add_room_entry(ui, "system", f"Running the project's tests: {cmd}")
-        try:
-            proc = await asyncio.to_thread(
-                subprocess.run, cmd, shell=True, cwd=str(self.paths.project_root),
-                capture_output=True, text=True, timeout=_BUILD_TEST_TIMEOUT_S,
-            )
-        except subprocess.TimeoutExpired:
-            why = f"`{cmd}` did not finish within {_BUILD_TEST_TIMEOUT_S // 60} minutes."
-            self._add_room_entry(ui, "system", f"Tests failed: {why}")
-            return False, why
-        except OSError as exc:
-            why = f"`{cmd}` could not be started: {exc}"
-            self._add_room_entry(ui, "system", f"Tests failed: {why}")
-            return False, why
-        if proc.returncode == 0:
-            self._add_room_entry(ui, "system", f"Tests passed: {cmd}")
-            return True, ""
-        output = ((proc.stdout or "") + ("\n" if proc.stdout and proc.stderr else "")
-                  + (proc.stderr or "")).rstrip()
-        tail = "\n".join(output.splitlines()[-_BUILD_TEST_TAIL_LINES:])
-        tail = tail[-_BUILD_TEST_TAIL_CHARS:]
-        why = f"`{cmd}` exited {proc.returncode}." + (f" Last lines:\n{tail}" if tail else "")
-        self._add_room_entry(ui, "system", f"Tests failed: {why}")
-        return False, why
-
-    async def _build_done_gate(self, ui: UIPort) -> tuple[bool, str]:
-        """Is a `done` claim true? The last builder succeeded and tests pass."""
-        build = self._build
-        status = build.last_build_status if build else ""
-        if status != "done":
-            if not status:
-                return False, ("no build agent has reported in this thread yet. "
-                               "If there is nothing to build, say so with "
-                               '"status": "blocked".')
-            return False, f"the last build agent's report was '{status}', not done."
-        return await self._run_project_tests(ui)
-
-    async def _build_context_reset(self, model: str, ui: UIPort) -> None:
-        """Give *model* a fresh session with a structured handoff when due.
-
-        Due after _BUILD_RELAY_EVERY_TURNS of its own turns, when its context
-        passes _BUILD_RELAY_PCT, or when an auto-relay is queued for it (an
-        hours-long thread has no round boundary where the queue would drain).
-        The room does not stop: the relay runs, and the turn goes ahead.
-        """
-        build = self._build
-        if build is None or model not in self._models_initialized:
-            return
-        pct = self._claude_pct if model == "claude" else self._codex_pct
-        due = (
-            build.bot_turns.get(model, 0) >= _BUILD_RELAY_EVERY_TURNS
-            or (pct is not None and pct > _BUILD_RELAY_PCT)
-            or self._auto_relay_mode(model) == "queued"
-        )
-        if not due:
-            return
-        build.bot_turns[model] = 0
-        if self._auto_relay_mode(model) == "queued":
-            await self._run_queued_auto_relay(model, ui)
-        else:
-            await self._relay_model(model, ui)
-
-    async def _run_build_thread(
-        self, speaker: str, resp: AdapterResponse, ui: UIPort,
-    ) -> None:
-        """The build-thread loop: no turn or token cap, the clock instead.
-
-        Ends at a footer with "converged" and "build": "done" that passes the
-        done gate, at "blocked", when the reader types, or at the deadline.
-        After a build agent reports, the floor goes to the bot that did not
-        summon it, whatever the summoner's footer said: nobody reviews their
-        own builder.
-        """
-        build = self._build
-        assert build is not None
-        current_speaker, current_resp = speaker, resp
-        if build.review_due and speaker != build.review_due:
-            build.review_due = ""
-        idle = 0
-        done = False
-
-        def note(text: str) -> None:
-            self._add_room_entry(ui, "system", text)
-            self.transcript.add("system", f"[{text}]")
-
-        while True:
-            footer = RoomFooter.parse(current_resp.text)
-            self._note_build_stage(footer, current_speaker, ui)
-            other = "codex" if current_speaker == "claude" else "claude"
-            target: Optional[str] = None
-
-            if build.review_due == current_speaker:
-                build.review_due = ""
-                target = other
-                idle = 0
-            elif footer is not None and footer.status == "blocked":
-                summary = f" {footer.summary}" if footer.summary else ""
-                note(f"Build thread stopped: {current_speaker.capitalize()} is "
-                     f"blocked.{summary} The floor is yours.")
-                self._persist_session()
-                break
-            elif (footer is not None and footer.status == "converged"
-                  and footer.build == "done"):
-                ok, why = await self._build_done_gate(ui)
-                if ok:
-                    self._add_room_entry(
-                        ui, "system",
-                        f"Build done after {build.turns} turns. The floor is yours.",
-                    )
-                    self.transcript.add("system", "[Build thread finished: done.]")
-                    self._persist_session()
-                    done = True
-                    break
-                self.transcript.add(
-                    "system",
-                    f"[Build not done: {why} The thread continues; fix it and "
-                    "claim done again when it is.]",
-                )
-                self._add_room_entry(ui, "system", "Done refused; the thread continues.")
-                target = current_speaker
-                idle = 0
-            else:
-                target = free_form_next_target(current_speaker, current_resp.text)
-                if target in (None, "user"):
-                    idle += 1
-                    if idle >= _BUILD_MAX_IDLE_HANDBACKS:
-                        note("Build thread paused: the bots handed the floor back "
-                             f"{idle} times without done or blocked. Reply to "
-                             "answer them and they will pick it up.")
-                        self._persist_session()
-                        break
-                    self.transcript.add(
-                        "system",
-                        "[Build thread: the floor stays with the bots until the "
-                        'build is done. Use "status": "blocked" if you need the '
-                        f"user. {other.capitalize()}, carry on.]",
-                    )
-                    target = other
-                else:
-                    idle = 0
-
-            if self.pending_input_check is not None and self.pending_input_check():
-                note("Build thread paused: you have queued messages; the floor is yours.")
-                self._persist_session()
-                break
-            if time.monotonic() >= build.deadline:
-                note(f"Build thread stopped: the {build.hours:g}-hour budget ran "
-                     'out. Reply (say, "carry on") to keep going.')
-                self._persist_session()
-                break
-
-            await self._build_context_reset(target, ui)
-            build.turns += 1
-            build.bot_turns[target] = build.bot_turns.get(target, 0) + 1
-            # one summon per bot per TURN here, not per user message: a long
-            # build is many builds in a row
-            self._summons = {}
-            self.transcript.add(
-                "system", build_turn_status(build.turns, build.elapsed(), build.hours),
-            )
-
-            next_resp = await self._send_to_model(target, "", ui)
-            if next_resp is None:
-                break
-            self.transcript.add(target, next_resp.text, next_resp.tool_summaries)
-            self._stamp_in_chat_build(target, next_resp, ui)
-            visual_warning = _visual_verification_warning(target, next_resp)
-            if visual_warning:
-                self._add_room_entry(ui, "system", visual_warning)
-                self.transcript.add("system", visual_warning)
-            self.transcript.mark_seen(target)
-            self._update_pct(target, next_resp, ui)
-            ui.set_status(self.status_snapshot())
-            self._persist_session()
-            await self._maybe_watch_for_bot(next_resp.text, ui, target)
-            self._maybe_lasso_for_bot(next_resp.text, ui)
-            await self._maybe_summon_for_bot(next_resp, ui, target)
-            current_speaker, current_resp = target, next_resp
-
-        if done:
-            await self._run_verification_turn(current_speaker, current_resp, ui)
 
     # ── the verification turn ─────────────────────────────
 
@@ -7082,19 +6370,6 @@ class Botference:
         block = lasso.attachments_block(self._attachments)
         if block:
             parts.append(block.rstrip())
-        # The plan is a source only when THIS room has been writing or
-        # reading it. The plan file is scoped to the workspace or the
-        # project, so it outlives the chat that wrote it: a chat about an
-        # essay otherwise hands the checker last month's build plan for
-        # something else, and the checker dutifully reports that it is about
-        # a different project entirely. Plan mode writes the plan's path into
-        # the transcript ("Plan: …"), so a room that used it has the name.
-        plan = self._plan_path
-        try:
-            if plan.is_file() and self._plan_in_play():
-                parts.append(f"The plan this room has been writing: {plan}")
-        except OSError:
-            pass
         project = self._active_project()
         if project is not None and self._project_in_play(project):
             files = []
@@ -7134,18 +6409,6 @@ class Botference:
         body = re.sub(r"^#.*$|^\*\*\w+:\*\*.*$", "", text, flags=re.M)
         words = [w for w in re.findall(r"[A-Za-z]+", body) if w.lower() not in ("todo", "tasks")]
         return len(words) < 8
-
-    def _plan_in_play(self) -> bool:
-        """Has this conversation mentioned the plan file at all?
-
-        Any entry — not a recent window — because the plan is typically
-        written early and discussed long after; and either name, since the
-        display path is what plan mode prints and the bots repeat.
-        """
-        needles = ("implementation-plan", "implementation plan")
-        return any(
-            n in e.text.lower() for e in self.transcript.entries for n in needles
-        )
 
     def _project_in_play(self, project: ProjectInfo, window: int = 30) -> bool:
         """Has this conversation actually touched the project?
@@ -7459,10 +6722,6 @@ class Botference:
         display_text = RoomFooter.strip_footer(resp.text)
         if display_text:
             self._add_room_entry(ui, model, display_text, stream_id=resp.stream_id)
-        footer = RoomFooter.parse(resp.text)
-        if footer is not None:
-            self._record_writer_vote(model, footer, ui)
-        self._ff_last_output_tokens[model] = self._response_output_tokens(resp)
         if resp.exit_code == -1:
             self._add_room_entry(
                 ui,
@@ -7502,13 +6761,7 @@ class Botference:
             name, other, self._plan_write_roots_display(),
             whole_project=self._is_write_root_allowed(self.paths.project_root),
         )]
-        parts.append(free_form_protocol(name, other))
-        if self._build is not None:
-            # a session relayed mid-build would otherwise lose the build's
-            # specifics, which sit in the transcript before its relay boundary
-            parts.append(build_thread_note(
-                self._build.hours, project_test_command(self.paths.project_root),
-            ))
+        parts.append(free_form_protocol(name, other, self._thread_limits()))
         web_note = web_access_note(model)
         if web_note:
             parts.append(web_note)
@@ -7899,6 +7152,7 @@ class Botference:
             adopt_room_note(
                 name, other, self._plan_write_roots_display(),
                 whole_project=self._is_write_root_allowed(self.paths.project_root),
+                limits=self._thread_limits(),
             ),
         )
         self._add_room_entry(
@@ -7979,19 +7233,14 @@ class Botference:
             # (entry count, title) at last persist (see _persist_session)
             "_persisted_activity": (0, ""),
             "router": AutoRouter(),
-            "mode": RoomMode.PUBLIC,
-            "lead": "auto",
             "verify_enabled": True,
             "_room_history": [],
-            "_ff_writer_votes": {},
-            "_ff_last_output_tokens": {},
             "_video_no_key_told": False,
             "_last_watched_url": "",
             "_gemini_asks": {},
             "_summons": {},
             "_summon_seq": 0,
             "_safeguard_tried": set(),
-            "_build": None,
             "_attachments": [],
             "_lasso_offer": [],
             "_lasso_query": "",
@@ -8088,7 +7337,6 @@ class Botference:
         self._set_claude_subagents(True)  # per-chat; a new chat starts with it
 
         ui.clear_panes()
-        ui.set_mode(self.mode)
         ui.set_status(self.status_snapshot())
         self._sync_project_ui(ui)
         if lead_note:
@@ -8137,9 +7385,7 @@ class Botference:
             self._add_room_entry(
                 ui, "system",
                 f"Filed this chat under {project.title} ({project.id}) — "
-                "it is now the active project.\n"
-                f"Plan writes now target "
-                f"{self._planning_display_path(self._plan_path)}.",
+                "it is now the active project.",
             )
             return
         title = _project_title_from_session_title(self._session_title())
@@ -8381,339 +7627,6 @@ class Botference:
         self._add_room_entry(
             ui, "system",
             f"Restored “{target_label}”. /resume {target_id[:8]} opens it.",
-        )
-
-    # ── /draft ────────────────────────────────────────────
-
-    def _set_mode(self, ui: UIPort, mode: RoomMode) -> None:
-        """The room's mode, set in the ONE way: our copy and the UI's together.
-
-        Only the /draft and /finalize flows leave PUBLIC, and both go back to
-        it through _back_to_public on every exit (see _run_draft)."""
-        if mode not in ROOM_MODES:
-            raise ValueError(f"unknown room mode: {mode!r}")
-        self.mode = mode
-        ui.set_mode(mode)
-
-    def _back_to_public(self, ui: UIPort) -> None:
-        """Leave DRAFT/REVIEW, if still in one — a no-op when the flow already did."""
-        if self.mode != RoomMode.PUBLIC:
-            self._set_mode(ui, RoomMode.PUBLIC)
-
-    async def _run_draft(self, ui: UIPort, draft_arg: str = "") -> None:
-        # Every way out of /draft ends in PUBLIC — including an interrupt,
-        # which arrives as CancelledError and is not an Exception, so none of
-        # the `except Exception` resets below ever saw it. A room left in
-        # DRAFT/REVIEW gates the free-form and build threads until restart.
-        try:
-            await self._run_draft_steps(ui, draft_arg)
-        finally:
-            self._back_to_public(ui)
-
-    async def _run_draft_steps(self, ui: UIPort, draft_arg: str = "") -> None:
-        lead = self._resolve_lead()
-        if not lead:
-            self._add_room_entry(
-                ui, "system",
-                "No lead set. Use /lead @claude|@codex, or let the bots "
-                "agree on a writer in discussion.",
-            )
-            return
-
-        arg = draft_arg.strip()
-        if not arg:
-            rounds = 2
-        elif re.fullmatch(r"\d+", arg):
-            rounds = int(arg)
-        else:
-            self._add_room_entry(
-                ui, "system",
-                "Usage: /draft [rounds]  where rounds is 0, 1, 2, ...",
-            )
-            return
-
-        self._set_mode(ui, RoomMode.DRAFT)
-        plan_display = self._planning_display_path(self._plan_path)
-        self._add_room_entry(
-            ui, "system",
-            f"Drafting {plan_display} ({lead}, {rounds} AI review round(s))…",
-        )
-
-        if not await self._ensure_initialized(lead, ui):
-            self._set_mode(ui, RoomMode.PUBLIC)
-            return
-
-        reviewer = "codex" if lead == "claude" else "claude"
-        if rounds > 0 and not await self._ensure_initialized(reviewer, ui):
-            self._set_mode(ui, RoomMode.PUBLIC)
-            return
-
-        adapter = self.claude if lead == "claude" else self.codex
-        rev_adapter = self.codex if lead == "claude" else self.claude
-        lead_cap = lead.capitalize()
-        reviewer_cap = reviewer.capitalize()
-
-        current_plan = self._current_plan_text()
-        if current_plan:
-            prompt = (
-                "Update the current implementation plan based on the discussion so far.\n\n"
-                f"Current implementation plan:\n\n{current_plan}\n\n"
-                "Return the full updated implementation plan as clean markdown."
-                "\nReturn only the document markdown — do not append the room "
-                "footer; your response is written to a file verbatim."
-            )
-        else:
-            prompt = WRITER_PREAMBLE
-
-        current_plan = await self._draft_plan_turn(lead, prompt, ui)
-        if current_plan is None:
-            return
-
-        next_round = self._next_reviewer_round()
-        completed_rounds = 0
-        for round_number in range(next_round, next_round + rounds):
-            if self.pending_input_check is not None and self.pending_input_check():
-                self._add_room_entry(
-                    ui, "system",
-                    "Draft paused — you have queued messages; the plan so far "
-                    "is saved. Run /draft again to resume review rounds.",
-                )
-                break
-
-            self._set_mode(ui, RoomMode.REVIEW)
-            self._add_room_entry(
-                ui, "system",
-                f"{reviewer_cap} is reviewing draft round {round_number}…",
-            )
-            try:
-                rev_resp = await self._run_adapter_streamed(
-                    rev_adapter,
-                    reviewer,
-                    "room",
-                    ui,
-                    lambda: rev_adapter.resume(
-                        reviewer_preamble(lead_cap, current_plan)
-                    ),
-                )
-            except Exception as e:
-                self._add_room_entry(ui, "system", f"Error reviewing: {e}")
-                self._set_mode(ui, RoomMode.PUBLIC)
-                return
-
-            self._update_pct(reviewer, rev_resp, ui)
-            # The footer is flow-control metadata: keep it in the transcript,
-            # strip it from the display and the saved comments file.
-            review_footer = RoomFooter.parse(rev_resp.text)
-            review_text = RoomFooter.strip_footer(rev_resp.text)
-            self._add_room_entry(
-                ui, reviewer, review_text, stream_id=rev_resp.stream_id,
-            )
-            self.transcript.add(reviewer, rev_resp.text, rev_resp.tool_summaries)
-            self._persist_session()
-            self.transcript.mark_seen(reviewer)
-
-            review_path = self._reviewer_comments_path(round_number)
-            self._write_work_file(review_path, review_text)
-            self._add_room_entry(
-                ui, "system",
-                f"Saved reviewer comments to {self._planning_display_path(review_path)}",
-            )
-
-            if review_footer is not None and review_footer.status == "converged":
-                completed_rounds += 1
-                self._add_room_entry(
-                    ui, "system",
-                    f"{reviewer_cap} signed off on the plan — no revision needed.",
-                )
-                break
-
-            if review_footer is not None and (
-                review_footer.status == "blocked"
-                or review_footer.next.lstrip("@").lower() == "user"
-            ):
-                summary = f" {review_footer.summary}" if review_footer.summary else ""
-                self._add_room_entry(
-                    ui, "system",
-                    f"{reviewer_cap} needs your input before revising —"
-                    f" draft paused.{summary} The comments are saved; reply in"
-                    " the room, then run /draft to revise.",
-                )
-                break
-
-            self._set_mode(ui, RoomMode.DRAFT)
-            self._add_room_entry(
-                ui, "system",
-                f"{lead_cap} is revising {self._planning_display_path(self._plan_path)} "
-                f"for round {round_number}…",
-            )
-            revised_plan = await self._draft_plan_turn(
-                lead,
-                revision_from_plan_preamble(
-                    current_plan, reviewer_cap, review_text, round_number
-                ),
-                ui,
-                error_label="revising",
-            )
-            if revised_plan is None:
-                return
-            current_plan = revised_plan
-            completed_rounds += 1
-
-        self._set_mode(ui, RoomMode.PUBLIC)
-        ui.set_status(self.status_snapshot())
-        self._add_room_entry(
-            ui, "system",
-            (
-                "Draft complete. "
-                f"{self._planning_display_path(self._plan_path)} now reflects "
-                f"{completed_rounds} AI review round(s)."
-            ),
-        )
-
-    async def _draft_plan_turn(
-        self, lead: str, prompt: str, ui: UIPort, *, error_label: str = "drafting",
-    ) -> Optional[str]:
-        """One streamed lead turn whose response becomes implementation-plan.md.
-
-        Returns the plan text written to disk, or None on error (mode is
-        reset to PUBLIC before returning). Any room footer the model appends
-        despite instructions is stripped before the file write.
-        """
-        adapter = self.claude if lead == "claude" else self.codex
-        try:
-            resp = await self._run_adapter_streamed(
-                adapter, lead, "room", ui, lambda: adapter.resume(prompt),
-            )
-        except Exception as e:
-            self._add_room_entry(ui, "system", f"Error {error_label}: {e}")
-            self._set_mode(ui, RoomMode.PUBLIC)
-            return None
-
-        self._update_pct(lead, resp, ui)
-        plan_text = RoomFooter.strip_footer(resp.text)
-        self._add_room_entry(ui, lead, plan_text, stream_id=resp.stream_id)
-        self.transcript.add(lead, resp.text, resp.tool_summaries)
-        self._persist_session()
-        self.transcript.mark_seen(lead)
-        self._write_planning_file(self._plan_path, plan_text)
-        self._add_room_entry(
-            ui, "system",
-            f"Updated {self._planning_display_path(self._plan_path)}",
-        )
-        return plan_text
-
-    # ── /finalize ─────────────────────────────────────────
-
-    async def _run_finalize(self, ui: UIPort) -> None:
-        # same rule as /draft: PUBLIC on every exit, cancellation included
-        try:
-            await self._run_finalize_steps(ui)
-        finally:
-            self._back_to_public(ui)
-
-    async def _run_finalize_steps(self, ui: UIPort) -> None:
-        lead = self._resolve_lead()
-        if not lead:
-            self._add_room_entry(
-                ui, "system",
-                "No lead set. Use /lead @claude|@codex, or let the bots "
-                "agree on a writer in discussion.",
-            )
-            return
-
-        lead_cap = lead.capitalize()
-        if not await self._ensure_initialized(lead, ui):
-            self._set_mode(ui, RoomMode.PUBLIC)
-            return
-
-        adapter = self.claude if lead == "claude" else self.codex
-        self._set_mode(ui, RoomMode.DRAFT)
-        current_plan = self._current_plan_text()
-        if not current_plan:
-            self._add_room_entry(
-                ui, "system",
-                f"No drafted plan found at {self._planning_display_path(self._plan_path)}. "
-                "Run /draft first.",
-            )
-            self._set_mode(ui, RoomMode.PUBLIC)
-            return
-
-        review_bundle = self._review_bundle()
-        final_plan = current_plan
-        if review_bundle:
-            self._add_room_entry(
-                ui, "system",
-                f"{lead_cap} is finalizing {self._planning_display_path(self._plan_path)} "
-                "and addressing all reviewer comments…",
-            )
-            try:
-                final_resp = await self._run_adapter_streamed(
-                    adapter, lead, "room", ui,
-                    lambda: adapter.resume(
-                        finalize_plan_preamble(current_plan, review_bundle)
-                    ),
-                )
-            except Exception as e:
-                self._add_room_entry(ui, "system", f"Error finalizing plan: {e}")
-                self._set_mode(ui, RoomMode.PUBLIC)
-                return
-
-            self._update_pct(lead, final_resp, ui)
-            final_plan = RoomFooter.strip_footer(final_resp.text)
-            self._add_room_entry(ui, lead, final_plan, stream_id=final_resp.stream_id)
-            self.transcript.add(lead, final_resp.text, final_resp.tool_summaries)
-            self._persist_session()
-            self.transcript.mark_seen(lead)
-            self._write_planning_file(self._plan_path, final_plan)
-            self._add_room_entry(
-                ui, "system",
-                f"Updated {self._planning_display_path(self._plan_path)}",
-            )
-
-        self._add_room_entry(
-            ui,
-            "system",
-            f"{lead_cap} is creating {self._planning_display_path(self._checkpoint_path)}…",
-        )
-        try:
-            checkpoint_resp = await self._run_adapter_streamed(
-                adapter, lead, "room", ui,
-                lambda: adapter.resume(checkpoint_preamble(final_plan)),
-            )
-        except Exception as e:
-            self._add_room_entry(ui, "system", f"Error generating checkpoint: {e}")
-            self._set_mode(ui, RoomMode.PUBLIC)
-            return
-
-        self._update_pct(lead, checkpoint_resp, ui)
-        checkpoint_text = RoomFooter.strip_footer(checkpoint_resp.text)
-        self._add_room_entry(
-            ui, lead, checkpoint_text, stream_id=checkpoint_resp.stream_id,
-        )
-        self.transcript.add(lead, checkpoint_resp.text, checkpoint_resp.tool_summaries)
-        self._persist_session()
-        self.transcript.mark_seen(lead)
-        self._write_planning_file(self._checkpoint_path, checkpoint_text)
-        self._add_room_entry(
-            ui, "system",
-            f"Updated {self._planning_display_path(self._checkpoint_path)}",
-        )
-
-        archived_comments = self._archive_reviewer_comments()
-        if archived_comments:
-            self._add_room_entry(
-                ui, "system",
-                f"Archived {archived_comments} reviewer comment file(s) to "
-                f"{self._planning_display_path(self._archived_reviewer_comments_dir())}/",
-            )
-
-        self._set_mode(ui, RoomMode.PUBLIC)
-        ui.set_status(self.status_snapshot())
-        self._add_room_entry(
-            ui, "system",
-            "Finalize complete. "
-            f"{self._planning_display_path(self._plan_path)} and "
-            f"{self._planning_display_path(self._checkpoint_path)} are up to date.",
         )
 
     # ── helpers ───────────────────────────────────────────
@@ -9029,9 +7942,3 @@ class Botference:
             "turn unless the user says otherwise.]",
         )
         self._persist_session()
-
-    def _resolve_lead(self) -> Optional[str]:
-        """Resolve lead to bare model name, or None if auto."""
-        if self.lead == "auto":
-            return None
-        return self.lead.lstrip("@")

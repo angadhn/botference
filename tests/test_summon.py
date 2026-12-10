@@ -926,7 +926,6 @@ class TestProjectVerbAliases:
             "/unarchive-project lff": "unarchive lff",
             "/delete-project lff": "delete lff",
             "/project-from-chat": "create-from-chat",
-            "/activate-build": "activate-build",
         }
         for raw, body in cases.items():
             p = parse_input(raw)
@@ -1014,18 +1013,6 @@ class TestVerificationSourcesStayInLane:
         assert "Project Pdg" in src and "notes.md" in src
         # the bots' own bookkeeping is never evidence
         assert "PROJECT.md" not in src and "TASKS.md" not in src
-
-    async def test_a_stale_plan_counts_only_when_the_room_mentioned_it(self, tmp_path):
-        c, claude, codex, ui = _make_botference(tmp_path=tmp_path)
-        plan = c._plan_path
-        plan.parent.mkdir(parents=True, exist_ok=True)
-        plan.write_text("# Implementation Plan — Space Governance review doc\n")
-        # an essay chat in a workspace whose plan file is about something else
-        await c.handle_input("@claude is Django a conqueror or a gardener?", ui)
-        assert "implementation-plan" not in c._verification_sources()
-        # a room that has actually talked about the plan gets it as a source
-        await c.handle_input("@claude update implementation-plan.md with that", ui)
-        assert "implementation-plan" in c._verification_sources()
 
 
 # ── short titles ──────────────────────────────────────────
@@ -1315,23 +1302,36 @@ class TestBothBotsSummonTogether:
             await turn
         assert log["cancelled"] == 4 and log["live"] == 0
 
-    async def test_build_thread_summoner_does_not_review_its_own_builders(self, tmp_path):
-        from botference import BuildThread, SummonBatch
-        c, ui, log = _two_summoners(tmp_path, claude=[], codex=[])
-        c._build = BuildThread(hours=1.0, stage="building")
-        await c._run_summon_batches([SummonBatch("claude", ("a", "b"), "s1")], ui)
-        assert c._build.review_due == "claude"
-        assert c._build.last_build_status == "done"
-        assert not log["claude"].resume_calls, "no wake: the other bot reviews"
-        assert log["peak"] == 2
-        assert any("Codex reviews next" in e.text for e in c.transcript.entries
-                   if e.speaker == "system")
 
-    async def test_two_batches_in_a_build_thread_run_in_turn_with_one_reviewer(self, tmp_path):
-        from botference import BuildThread, SummonBatch
-        c, ui, log = _two_summoners(tmp_path, claude=[], codex=[])
-        c._build = BuildThread(hours=1.0, stage="building")
-        await c._run_summon_batches(
-            [SummonBatch("claude", ("a",), "s1"), SummonBatch("codex", ("b",), "s2")], ui)
-        assert log["peak"] == 1
-        assert c._build.review_due == "codex"
+# ── a long job in an ordinary chat (no build thread) ──────
+
+
+def _footer(nxt: str, status: str = "continuing") -> str:
+    return "\n\n" + json.dumps({"status": status, "next": nxt, "summary": "s"})
+
+
+@pytest.mark.asyncio
+class TestLongJobInAnOrdinaryChat:
+    async def test_reply_summon_together_wake_summon_again_hand_over_done(self, tmp_path):
+        # one message: both bots summon (together), both are woken, Claude
+        # summons a fix, is woken again and hands the floor to Codex, who
+        # checks it and gives the floor back — all in an ordinary chat
+        c, ui, log = _two_summoners(
+            tmp_path,
+            claude=["Splitting it.\nsummon: [ui] page one\n",
+                    "Page is up; the header is wrong.\nsummon: [ui] fix header\n",
+                    "Fixed." + _footer("@codex")],
+            codex=["Taking the parser.\nsummon: [logic] parser one\n",
+                   "Parser done." + _footer(""),
+                   "Checked the page against the brief: done." + _footer("@user")],
+            hold=_barrier(2))
+        await c.handle_input("@all build the site", ui)
+
+        starts = [b for k, b in log["events"] if k == "start"]
+        assert starts == ["[ui] page one", "[logic] parser one", "[ui] fix header"]
+        assert _all_started_before_any_end(log, 2), "both bots' agents ran together"
+        speakers = [e.speaker for e in c.transcript.entries if e.speaker in ("claude", "codex")]
+        assert speakers == ["claude", "codex", "claude", "codex", "claude", "codex"]
+        notes = [t for sp, t in ui.room_entries if sp == "system"]
+        assert not any("limit" in t or "Stopping here" in t for t in notes)
+        assert not hasattr(c, "_build")

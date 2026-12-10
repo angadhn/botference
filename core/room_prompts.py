@@ -1,11 +1,9 @@
 """
 room_prompts.py — Prompt templates for botference mode.
 
-Layered prompt composition (per plan Prompt Composition):
+Layered prompt composition:
 1. Base room preamble — "You are {name} in a shared planning room..."
 2. Free-form room protocol — footer-driven handoffs between the bots
-3. Writer preamble — lead drafting to temp artifact
-4. Reviewer preamble — review/critique instructions
 """
 
 from __future__ import annotations
@@ -93,18 +91,35 @@ def project_skill_context(model: str, roots: list[str | Path]) -> str:
 FREE_FORM_FOOTER_SCHEMA = (
     '{"status": "continuing|converged|blocked", '
     '"next": "@claude|@codex|@user", '
-    '"writer": "@claude|@codex (optional)", '
-    '"build": "specifying|building|reviewing|done (optional, builds only)", '
     '"summary": "one-line state update"}'
 )
 
 
-def free_form_protocol(name: str, other: str) -> str:
+def thread_limits_rule(*, bot_turns: int, hours: float, rounds: int,
+                       agents: int, at_once: int) -> str:
+    """The backstops of a bot-to-bot thread, said once in the protocol.
+
+    They stop a runaway; they are not a budget to pace against, so nothing
+    counts them down turn by turn.
+    """
+    return (
+        "Limits: after one user message, keep working — reply, summon, read "
+        "the reports, summon again, hand the floor to the other bot — until "
+        "the work is done or you need the user. Backstops stop a runaway: "
+        f"{bot_turns} bot turns or {hours:g} hours per user message, {rounds} "
+        f"rounds of summon-and-wake in a row, {agents} build agents per bot "
+        f"per user message, {at_once} running at once. When one stops you, the "
+        'user is told and can say "carry on".\n'
+    )
+
+
+def free_form_protocol(name: str, other: str, limits: str = "") -> str:
     """Room-preamble extension for free-form (mention-driven) mode.
 
     In free-form mode a bot's reply can hand the floor to the other bot,
     who then replies in the same room, recursively, until someone hands
-    the floor back to the user or the thread budget runs out.
+    the floor back to the user or a backstop (*limits*, from
+    thread_limits_rule) stops the thread.
     """
     return (
         "--- Free-form room protocol ---\n"
@@ -120,22 +135,18 @@ def free_form_protocol(name: str, other: str) -> str:
         "converged.\n"
         '- "status": "converged" when you both agree, "blocked" when you '
         'cannot make progress without the user, otherwise "continuing".\n'
-        '- "writer": include it only once you have a view on who should '
-        "draft the implementation plan. When you both name the same writer, "
-        "the lead is set automatically (the user can override with /lead).\n"
         "Discussion discipline:\n"
         f"- Do not agree with {other} without adding something new — if you "
         "have nothing to add, mark converged and hand to @user.\n"
         f"- Before accepting {other}'s proposal, name its weakest point.\n"
         "- Keep each turn terse and precise: your position, the reason, and "
         "one open question. No restating what was already said.\n"
-        "- The bot-to-bot thread has a turn and token budget shown to you "
-        "each turn; pace the discussion so it converges within it.\n"
+        f"{limits}"
         f"{build_rules()}"
     )
 
 
-# -- Build threads --------------------------------------------------------
+# -- Builds -----------------------------------------------------------------
 
 #: The one test rule, word for word in the free-form protocol and in every
 #: builder's prompt, so the reviewer and the builder argue from the same text.
@@ -156,31 +167,11 @@ EXPLICIT_STATE_RULE = (
     "duplicates a mode, or a mode nothing ever resets as a defect."
 )
 
-BUILD_STAGES = ("specifying", "building", "reviewing", "done")
-
 
 def build_rules() -> str:
-    """The build-thread part of the free-form protocol.
-
-    There is no command for a build: the bots infer from what the user asks
-    that something should be built, and the footer's `build` field is the
-    switch. The first `"build": "building"` turns the thread into a build
-    thread, which has no turn or token cap; a thread whose footers never
-    carry the field keeps the ordinary budget.
-    """
+    """The part of the free-form protocol about summoned build agents."""
     return (
         "Builds:\n"
-        "- When the user asks for something to be built, spec it with the "
-        "other bot first. If the brief is too thin to build from, ask the "
-        'user before starting ("next": "@user", or "status": "blocked").\n'
-        "- When you start, say in one line that a long build is starting and "
-        'put "build": "building" in your footer. From that turn the thread '
-        'has no turn cap and runs until a footer says "converged" with '
-        '"build": "done", a bot says "blocked", the user types, or the time '
-        'budget runs out. Use "specifying", "reviewing" and "done" for the '
-        'other stages. Leave "build" out of an ordinary conversation.\n'
-        '- "done" is accepted only when the last build agent succeeded and '
-        "the project's test command passes; the controller checks both.\n"
         "- Start a summon brief with a kind tag. `summon: [ui] <brief>` runs "
         "Claude Code on Opus 5.5, for anything a person sees: layout, styling, "
         "copy, terminal UI, web pages, charts. `summon: [logic] <brief>` runs "
@@ -191,49 +182,20 @@ def build_rules() -> str:
         "time: one `summon:` line per piece, in the same reply, and they run "
         "as several agents at once. Pieces that depend on one another go in "
         "turn, one build at a time.\n"
-        "- The bot that summoned a builder does not judge its report. After a "
-        'build the floor goes to the other bot with "build": "reviewing". The '
-        "reviewer reads the change with `git diff`, runs the tests, and reports "
-        "in at most ten lines what is wrong, what is missing and what is good, "
-        "then either summons a fix with the same tag or marks the task done "
-        "and moves to the next one. The reviewer counts the new tests against "
-        "the rule below and flags overreach as a defect, the same as a bug.\n"
+        "- Before you tell the user that work is done, check it against what "
+        "the user asked for: open it, run it, run the tests. A builder's "
+        "report says what it did, not whether it meets the goal. When a "
+        "second view is worthwhile, either bot may ask the other to look at "
+        'something, with "next" and what to look at. There is no assigned '
+        "reviewer.\n"
         f"- Tests: {PROPORTIONATE_TESTS_RULE}\n"
         f"- State: {EXPLICIT_STATE_RULE}\n"
         "- Never commit or push unless the user asked for it."
     )
 
 
-def build_thread_note(hours: float, test_command: str = "") -> str:
-    """Said once, when a thread turns into a build thread: the specifics."""
-    tests = (
-        f"The project's test command is `{test_command}`; the controller runs "
-        "it when you claim done and tells you if it fails."
-        if test_command else
-        'This project names no test command ("test" in botference/project.json), '
-        "so run whatever tests exist yourself before claiming done."
-    )
-    return (
-        f"[Build thread started: no turn cap, up to {hours:g} hours. {tests} "
-        'Keep the footer\'s "build" field current.]'
-    )
-
-
-def build_turn_status(turn: int, elapsed_s: float, hours: float) -> str:
-    """Per-turn countdown for a build thread: the clock, not a turn cap."""
-    used = int(elapsed_s // 60)
-    return "\n".join([
-        f"[Build thread: turn {turn}, {used // 60}h {used % 60:02d}m of "
-        f"{hours:g}h used. No turn cap; the thread ends at done, blocked, the "
-        "user typing, or the clock.]",
-        "[Keep turns short: what you decided, what you are delegating or what "
-        "the review found.]",
-        f"[End your reply with the room footer: {FREE_FORM_FOOTER_SCHEMA}]",
-    ])
-
-
 def adopt_room_note(name: str, other: str, writable_roots: str, *,
-                    whole_project: bool = True) -> str:
+                    whole_project: bool = True, limits: str = "") -> str:
     """Transcript note for a native CLI chat adopted into the council.
 
     The adopted session never saw the botference initial prompt, so this
@@ -244,7 +206,7 @@ def adopt_room_note(name: str, other: str, writable_roots: str, *,
         f"[This conversation has been connected to a shared planning room "
         f"(botference). You are {name}; the room also has {other} (another "
         f"AI) and the human user you have been talking to.\n"
-        f"{free_form_protocol(name, other)}\n"
+        f"{free_form_protocol(name, other, limits)}\n"
         f"Room write rules now apply. "
         f"{write_scope_rule(writable_roots, whole_project=whole_project)}"
         f"First task: write a concise handoff so {other} can join this "
@@ -270,44 +232,18 @@ def free_form_resume_note() -> str:
     )
 
 
-def free_form_turn_status(
-    turns_used: int,
-    max_turns: int,
-    tokens_used: int,
-    token_budget: int,
-    *,
-    last_turn_tokens: int = 0,
-    nudge_threshold: int = 0,
-) -> str:
-    """Per-turn budget countdown injected before each bot-to-bot dispatch."""
-    lines = [
-        f"[Free-form thread: bot turn {turns_used} of {max_turns}, "
-        f"~{tokens_used} of {token_budget} output tokens used. "
-        "When the budget is exhausted the floor returns to the user.]"
-    ]
-    # exactly one length instruction per turn: the overage cap when the last
-    # reply blew past the threshold, the standing terse line otherwise —
-    # models drift verbose when the only "keep it terse" lives in the initial
-    # prompt, turns ago
-    if nudge_threshold and last_turn_tokens > nudge_threshold:
-        lines.append(
-            f"[Your last reply was ~{last_turn_tokens} output tokens; "
-            f"cap this one at ~{int(nudge_threshold * 0.75)}.]"
-        )
-    else:
-        lines.append(
-            "[Reply tersely: your position, the reason, one open question. "
-            "A few short sentences unless you are drafting a deliverable.]"
-        )
-    lines.append(
+def free_form_turn_status() -> str:
+    """The standing lines put before each bot-to-bot dispatch: the reply
+    style, the image builder, and the footer. No countdown and no length
+    cap: a long job must not be talked short."""
+    return "\n".join([
+        "[Reply tersely: your position, the reason, one open question. "
+        "A few short sentences unless you are drafting a deliverable.]",
         "[For generative raster artwork, use summon: [imagegen] <brief> to "
         "request the Codex image builder. Accurate plots and faithful "
-        "annotations use the ordinary builder and the original data/image.]"
-    )
-    lines.append(
-        f"[End your reply with the room footer: {FREE_FORM_FOOTER_SCHEMA}]"
-    )
-    return "\n".join(lines)
+        "annotations use the ordinary builder and the original data/image.]",
+        f"[End your reply with the room footer: {FREE_FORM_FOOTER_SCHEMA}]",
+    ])
 
 
 # -- Web access fallback ------------------------------------------------------
@@ -906,80 +842,4 @@ def room_preamble(name: str, other: str, writable_roots: str = "(unspecified)",
         f"Be concise and constructive. Focus on architecture and "
         f"design decisions.\n"
         + WRITING_STYLE_RULE
-    )
-
-
-# -- Writer -----------------------------------------------------------------
-
-PLAN_ONLY_SUFFIX = (
-    "\nReturn only the document markdown — do not append the room footer; "
-    "your response is written to a file verbatim."
-)
-
-WRITER_PREAMBLE = (
-    "You are the designated plan writer. Draft a complete "
-    "implementation plan based on the discussion so far.\n"
-    "Format as clean markdown. This is a draft for review — "
-    "no files will be written yet."
-    + PLAN_ONLY_SUFFIX
-)
-
-def reviewer_preamble(lead_name: str, draft_text: str) -> str:
-    """Review/critique instructions for the non-lead model."""
-    return (
-        f"Review this implementation plan draft from {lead_name}:\n\n"
-        f"{draft_text}\n\n"
-        f"Identify gaps, risks, or misalignments with the discussion. "
-        f"Be constructive and specific. Do not rewrite the plan. "
-        f"Return review comments as markdown, then end with the room footer:\n"
-        f"{FREE_FORM_FOOTER_SCHEMA}\n"
-        '- "status": "converged" if the plan is sound as-is and needs no '
-        "revision (your comments will be recorded but no revise turn runs).\n"
-        '- "status": "blocked" with "next": "@user" if a decision only the '
-        "user can make is required before revising.\n"
-        f'- otherwise "continuing" with "next": "@{lead_name.lower()}".'
-    )
-def revision_from_plan_preamble(current_plan: str, reviewer_name: str,
-                                review_text: str, round_number: int) -> str:
-    """Revise an existing plan using reviewer feedback."""
-    return (
-        f"You are revising round {round_number} of the implementation plan.\n\n"
-        f"Current implementation plan:\n\n{current_plan}\n\n"
-        f"{reviewer_name} left these review comments:\n\n{review_text}\n\n"
-        "Rewrite the implementation plan as a complete markdown document. "
-        "Address all valid reviewer comments, preserve good existing structure, "
-        "and keep the thread metadata and task list coherent."
-        + PLAN_ONLY_SUFFIX
-    )
-
-
-def finalize_plan_preamble(current_plan: str, review_bundle: str) -> str:
-    """Finalize the plan after draft rounds and reviewer comments."""
-    return (
-        "Produce the final implementation plan as a complete markdown document.\n\n"
-        f"Current implementation plan:\n\n{current_plan}\n\n"
-        "Reviewer comments collected during draft rounds:\n\n"
-        f"{review_bundle}\n\n"
-        "Ensure every reviewer comment is either addressed in the plan or "
-        "explicitly resolved by the plan structure. Return only the final "
-        "implementation plan markdown."
-        + PLAN_ONLY_SUFFIX
-    )
-
-
-def checkpoint_preamble(final_plan_text: str) -> str:
-    """Generate checkpoint markdown from the finalized plan."""
-    return (
-        "Generate checkpoint.md for the finalized implementation plan below.\n\n"
-        f"{final_plan_text}\n\n"
-        "Return clean markdown matching the checkpoint template structure:\n"
-        "- Thread\n"
-        "- Last updated\n"
-        "- Last agent\n"
-        "- Status\n"
-        "- Knowledge State table\n"
-        "- Last Reflection\n"
-        "- Next Task\n"
-        "Be concise and derive the next task from the current plan."
-        + PLAN_ONLY_SUFFIX
     )
