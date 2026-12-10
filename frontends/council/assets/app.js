@@ -2896,7 +2896,7 @@
       const b = m.querySelector(':scope > .reply-more'), body = m.querySelector(':scope > .body');
       if (!b || !body) continue;
       const open = m.classList.contains('expanded');
-      b.hidden = !open && body.scrollHeight <= body.clientHeight + 2;
+      b.hidden = !open && ![...body.querySelectorAll(':scope > p')].some(p => p.scrollHeight > p.clientHeight + 2);
       b.textContent = open ? 'show less' : 'show more';
     }
   }

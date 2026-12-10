@@ -1163,9 +1163,9 @@ body.agents-open #agents-panel { transform: translateX(0) }
 .pair-cols { display: grid; grid-template-columns: minmax(0, 1fr); gap: 1rem; align-items: start }
 .pair-col { display: flex; flex-direction: column; gap: .6rem; min-width: 0 }
 .pair-col > .msg { max-width: none }
-.round-pair .pair-col > .msg:is(.claude, .codex) > .body { overflow: hidden; display: -webkit-box;
-  -webkit-box-orient: vertical; -webkit-line-clamp: 5; line-clamp: 5 }
-.round-pair .pair-col > .msg.expanded > .body { display: block; -webkit-line-clamp: unset }
+/* the reply's prose is clamped (briefs are long); the summon rows are never cut */
+.round-pair .pair-col > .msg:is(.claude, .codex):not(.expanded) > .body > p { overflow: hidden;
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 4; line-clamp: 4 }
 .reply-more { display: block; margin: .2rem 0 0; background: none; border: 0; padding: .2rem 0;
   color: var(--muted); font: .74rem var(--sans); cursor: pointer }
 .reply-more:hover { text-decoration: underline }
