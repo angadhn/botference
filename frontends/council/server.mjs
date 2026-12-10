@@ -146,7 +146,7 @@ button:hover { background:var(--accent-hover) }
 </style></head><body>
 <form method="POST" action="/auth">
 <h1>Botference council</h1>
-<p>This planning room is password-protected.</p>
+<p>This room is password-protected.</p>
 <input type="password" name="password" placeholder="password" autocomplete="current-password" aria-label="password">
 <input type="hidden" name="next" value="${escHtml(next)}">
 <button>enter</button>

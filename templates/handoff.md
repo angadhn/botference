@@ -2,8 +2,6 @@
 model: <claude|codex>
 session_id: <old session or thread id>
 created: <ISO 8601 UTC timestamp>
-room_mode: <public|caucus|draft|review>
-lead: <auto|@claude|@codex>
 yield_pct: <number>
 context_tokens: <number>
 context_window: <number>

@@ -4197,8 +4197,7 @@ class Botference:
             "Builds: ask for something to be built and the bots summon builders ([ui] goes",
             "to Claude Opus, [logic] to Codex), several at once, until it is done.",
             "",
-            "Launch: `botference` opens this room (same as `botference plan`);",
-            "`botference build [N]` or `botference -p` runs the headless build loop.",
+            "Launch: `botference` opens this room (same as `botference plan`).",
             "Write prompts: Y allows once, A allows always (saved to botference/project.json),",
             "N denies.",
             "",
@@ -5174,8 +5173,6 @@ class Botference:
         if model in ("claude", "codex"):
             lines.append(f"  After reauth: /relay @{model}")
         return lines
-
-    # ── /lead ─────────────────────────────────────────────
 
     # ── /model and /effort ────────────────────────────────
 

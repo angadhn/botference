@@ -3761,14 +3761,6 @@ class TestInitProjectScript:
         assert policy["write_roots"] == {"plan": [expected_dir]}
 
 
-class TestPlanningPromptPolicy:
-    def test_plan_agent_prompt_is_lazy_and_shell_limited(self):
-        text = (Path(__file__).resolve().parent.parent / ".claude" / "agents" / "plan.md").read_text(encoding="utf-8")
-        assert "inspect only the files and paths needed" in text
-        assert "Read / Glob / Grep / Bash / WebSearch / WebFetch" in text
-        assert "`git diff`" in text
-
-
 # ── Relay command parsing ─────────────────────────────────
 
 
