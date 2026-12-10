@@ -3552,21 +3552,19 @@ class TestInitialPromptSections:
         assert str(skill_path.resolve()) in prompt
 
 
-# ── CLI planning mode routing (lib/config.sh) ────────────
+# ── CLI launch mode routing (lib/config.sh) ──────────────
 
 
 import subprocess
 
 
-def _shell_parse_loop_args(*args: str) -> dict[str, str]:
-    """Source lib/config.sh and return vars after parse_loop_args."""
+def _shell_parse_launch_args(*args: str) -> dict[str, str]:
+    """Source lib/config.sh and return vars after parse_launch_args."""
     script_dir = Path(__file__).resolve().parent.parent / "lib"
     cmd = (
         f'source "{script_dir}/config.sh" && '
-        f'parse_loop_args {" ".join(args)} && '
-        'echo "LOOP_MODE=$LOOP_MODE" && '
-        'echo "PROMPT_FILE=$PROMPT_FILE" && '
-        'echo "BOTFERENCE_MODE=$BOTFERENCE_MODE" && '
+        f'parse_launch_args {" ".join(args)} && '
+        'echo "LAUNCH_MODE=$LAUNCH_MODE" && '
         'echo "UI_MODE=$UI_MODE" && '
         'echo "CLAUDE_TRANSPORT=$CLAUDE_TRANSPORT" && '
         'echo "INIT_PROFILE=$INIT_PROFILE" && '
@@ -3584,131 +3582,80 @@ def _shell_parse_loop_args(*args: str) -> dict[str, str]:
     return out
 
 
-def _shell_eval_config(*args: str) -> dict[str, str]:
-    """Source lib/config.sh, parse args, and inspect shell helper outputs."""
-    script_dir = Path(__file__).resolve().parent.parent / "lib"
-    cmd = (
-        f'source "{script_dir}/config.sh" && '
-        f'parse_loop_args {" ".join(args)} && '
-        'echo "INTERACTIVE_PLAN=$(is_interactive_plan_mode && echo true || echo false)"'
-    )
-    result = subprocess.run(
-        ["bash", "-c", cmd],
-        capture_output=True, text=True, timeout=5,
-    )
-    assert result.returncode == 0, f"Shell failed: {result.stderr}"
-    out = {}
-    for line in result.stdout.strip().splitlines():
-        k, _, v = line.partition("=")
-        out[k] = v
-    return out
+class TestLaunchModeRouting:
+    def test_plan_and_no_mode_word_open_the_chat(self):
+        assert _shell_parse_launch_args("plan")["LAUNCH_MODE"] == "plan"
+        bare = _shell_parse_launch_args()
+        assert (bare["LAUNCH_MODE"], bare["UI_MODE"]) == ("plan", "ink")
 
-
-def _shell_human_review_gate(mode: str, tmp_path: Path) -> str:
-    """Return whether a pending human review file gates a loop mode."""
-    repo_root = Path(__file__).resolve().parent.parent
-    review_file = tmp_path / "HUMAN_REVIEW_NEEDED.md"
-    review_file.write_text("# Human Review Needed\n\nPlease inspect this.\n", encoding="utf-8")
-    cmd = (
-        f'source "{repo_root / "lib" / "post-run.sh"}" && '
-        'if human_review_gate_pending "$MODE" "$REVIEW_FILE" "$TEMPLATE_FILE"; '
-        'then echo GATE=blocked; else echo GATE=allowed; fi'
-    )
-    result = subprocess.run(
-        ["bash", "-c", cmd],
-        env={
-            **os.environ,
-            "BOTFERENCE_HOME": str(repo_root),
-            "MODE": mode,
-            "REVIEW_FILE": str(review_file),
-            "TEMPLATE_FILE": str(repo_root / "templates" / "HUMAN_REVIEW_NEEDED.md"),
-        },
-        capture_output=True,
-        text=True,
-        timeout=5,
-    )
-    assert result.returncode == 0, f"Shell failed: {result.stderr}"
-    line = result.stdout.strip()
-    return line.partition("=")[2]
-
-
-class TestPlanningModeRouting:
-    def test_parse_loop_args_splits_plan_and_research_plan(self):
-        # bare plan → freeform: no prompt file, botference mode on
-        plan = _shell_parse_loop_args("plan")
-        assert plan["LOOP_MODE"] == "plan"
-        assert plan["PROMPT_FILE"] == ""
-        assert plan["BOTFERENCE_MODE"] == "true"
-        assert plan["UI_MODE"] == "ink"
-
-        # research-plan → structured: uses prompts/plan.md, botference mode on
-        rp = _shell_parse_loop_args("research-plan")
-        assert rp["LOOP_MODE"] == "research-plan"
-        assert rp["PROMPT_FILE"] == "prompts/plan.md"
-        assert rp["BOTFERENCE_MODE"] == "true"
-
-    def test_parse_loop_args_supports_claude_interactive_transport(self):
-        plan = _shell_parse_loop_args("plan", "--claude-interactive")
-        assert plan["LOOP_MODE"] == "plan"
+    def test_parse_launch_args_supports_claude_interactive_transport(self):
+        plan = _shell_parse_launch_args("plan", "--claude-interactive")
+        assert plan["LAUNCH_MODE"] == "plan"
         assert plan["CLAUDE_TRANSPORT"] == "tmux"
 
-        explicit = _shell_parse_loop_args("plan", "--claude-transport", "programmatic")
+        explicit = _shell_parse_launch_args("plan", "--claude-transport", "programmatic")
         assert explicit["CLAUDE_TRANSPORT"] == "programmatic"
 
-    def test_no_mode_word_opens_the_room(self):
-        bare = _shell_parse_loop_args()
-        assert (bare["LOOP_MODE"], bare["PROMPT_FILE"], bare["BOTFERENCE_MODE"]) == (
-            "plan", "", "true")
+    def test_parse_launch_args_supports_init_mode(self):
+        init = _shell_parse_launch_args("init", "--profile=greenfield-app")
+        assert init["LAUNCH_MODE"] == "init"
+        assert init["INIT_PROFILE"] == "greenfield-app"
 
-    def test_pipe_flag_alone_still_means_the_build_loop(self):
-        piped = _shell_parse_loop_args("-p")
-        assert (piped["LOOP_MODE"], piped["PROMPT_FILE"]) == ("build", "prompts/build.md")
+    def test_parse_launch_args_supports_project_dir_option(self):
+        init = _shell_parse_launch_args("init", "--project-dir=spaceship")
+        assert init["BOTFERENCE_PROJECT_DIR_NAME"] == "botference-spaceship"
 
-    def test_a_bare_number_points_at_botference_build(self):
+        plan = _shell_parse_launch_args("--project-dir", "space_ship-2", "plan")
+        assert plan["LAUNCH_MODE"] == "plan"
+        assert plan["BOTFERENCE_PROJECT_DIR_NAME"] == "botference-space_ship-2"
+
+        explicit = _shell_parse_launch_args("init", "--project-dir=botference-spaceship")
+        assert explicit["BOTFERENCE_PROJECT_DIR_NAME"] == "botference-spaceship"
+
+    def test_set_launch_mode_refuses_a_mode_not_in_the_list(self):
         script_dir = Path(__file__).resolve().parent.parent / "lib"
         result = subprocess.run(
-            ["bash", "-c", f'source "{script_dir}/config.sh" && parse_loop_args 5'],
+            ["bash", "-c", f'source "{script_dir}/config.sh" && set_launch_mode build'],
             capture_output=True, text=True, timeout=5,
         )
         assert result.returncode != 0
-        assert "botference build 5" in result.stderr
+        assert "unknown launch mode 'build'" in result.stderr
 
-    def test_parse_loop_args_supports_archive_mode(self):
-        archive = _shell_parse_loop_args("archive")
-        assert archive["LOOP_MODE"] == "archive"
-        assert archive["PROMPT_FILE"] == ""
-        assert archive["BOTFERENCE_MODE"] == "false"
+    @pytest.mark.parametrize("word", [
+        "build", "research-plan", "archive", "-p", "--claude", "--parallel", "10",
+    ])
+    def test_removed_build_loop_words_say_they_are_gone(self, word, tmp_path):
+        """The launcher's build loop and what fed it are gone: one sentence
+        that points at the chat, a non-zero exit, and nothing written."""
+        repo_root = Path(__file__).resolve().parent.parent
+        project = tmp_path / "project"
+        project.mkdir()
+        result = subprocess.run(
+            [str(repo_root / "botference"), word],
+            cwd=project,
+            env={**os.environ, "BOTFERENCE_HOME": str(repo_root)},
+            capture_output=True, text=True, timeout=10,
+        )
+        assert result.returncode != 0
+        assert result.stdout == ""
+        assert result.stderr.strip() == (
+            f"botference: '{word}' is gone (the build loop was removed); "
+            "open a chat with 'botference' and ask the bots instead."
+        )
+        assert list(project.iterdir()) == []
 
-    def test_parse_loop_args_supports_init_mode(self):
-        init = _shell_parse_loop_args("init", "--profile=greenfield-app")
-        assert init["LOOP_MODE"] == "init"
-        assert init["PROMPT_FILE"] == ""
-        assert init["BOTFERENCE_MODE"] == "false"
-        assert init["INIT_PROFILE"] == "greenfield-app"
-
-    def test_parse_loop_args_supports_project_dir_option(self):
-        init = _shell_parse_loop_args("init", "--project-dir=spaceship")
-        assert init["BOTFERENCE_PROJECT_DIR_NAME"] == "botference-spaceship"
-
-        plan = _shell_parse_loop_args("--project-dir", "space_ship-2", "plan")
-        assert plan["LOOP_MODE"] == "plan"
-        assert plan["BOTFERENCE_PROJECT_DIR_NAME"] == "botference-space_ship-2"
-
-        explicit = _shell_parse_loop_args("init", "--project-dir=botference-spaceship")
-        assert explicit["BOTFERENCE_PROJECT_DIR_NAME"] == "botference-spaceship"
-
-    def test_interactive_plan_mode_helper(self):
-        assert _shell_eval_config("plan")["INTERACTIVE_PLAN"] == "true"
-        assert _shell_eval_config("research-plan")["INTERACTIVE_PLAN"] == "true"
-        assert _shell_eval_config("-p", "plan")["INTERACTIVE_PLAN"] == "false"
-        assert _shell_eval_config("build")["INTERACTIVE_PLAN"] == "false"
-
-    def test_human_review_gate_does_not_block_planning_modes(self, tmp_path):
-        assert _shell_human_review_gate("plan", tmp_path) == "allowed"
-        assert _shell_human_review_gate("research-plan", tmp_path) == "allowed"
-
-    def test_human_review_gate_still_blocks_build_mode(self, tmp_path):
-        assert _shell_human_review_gate("build", tmp_path) == "blocked"
+    def test_help_no_longer_offers_the_build_loop(self, tmp_path):
+        repo_root = Path(__file__).resolve().parent.parent
+        result = subprocess.run(
+            [str(repo_root / "botference"), "--help"],
+            cwd=tmp_path,
+            env={**os.environ, "BOTFERENCE_HOME": str(repo_root)},
+            capture_output=True, text=True, timeout=10,
+        )
+        assert result.returncode == 0
+        for gone in ("research-plan", "archive", "build [iterations]", "-p build", "--parallel"):
+            assert gone not in result.stdout
+        assert "botference plan --web" in result.stdout
 
 
 class TestInitModeLauncher:
@@ -3732,8 +3679,8 @@ class TestInitModeLauncher:
         assert project_dir.is_dir()
         assert (project_dir / "README.md").is_file()
         assert (project_dir / "project.json").is_file()
-        assert (project_dir / "implementation-plan.md").is_file()
-        assert (project_dir / "checkpoint.md").is_file()
+        assert not (project_dir / "implementation-plan.md").exists()
+        assert not (project_dir / "checkpoint.md").exists()
         assert (project_dir / "build" / "AI-generated-outputs").is_dir()
         assert (project_dir / "archive").is_dir()
         assert not (tmp_path / "run").exists()
@@ -3741,9 +3688,8 @@ class TestInitModeLauncher:
 
         project_json = json.loads((project_dir / "project.json").read_text(encoding="utf-8"))
         assert project_json["profile"] == "greenfield-app"
-        assert project_json["modes"]["build"] is True
-        assert project_json["write_roots"]["plan"] == ["botference"]
-        assert project_json["write_roots"]["build"] == ["botference"]
+        assert project_json["modes"] == {"plan": True}
+        assert project_json["write_roots"] == {"plan": ["botference"]}
 
     @pytest.mark.skipif(shutil.which("node") is None, reason="needs node")
     def test_botference_init_puts_the_project_in_discuss_scope(self, tmp_path):
@@ -3785,328 +3731,10 @@ class TestInitModeLauncher:
         assert project_dir.is_dir()
         assert not (tmp_path / "botference").exists()
         project_json = json.loads((project_dir / "project.json").read_text(encoding="utf-8"))
-        assert project_json["write_roots"]["plan"] == ["botference-spaceship"]
-        assert project_json["write_roots"]["build"] == ["botference-spaceship"]
+        assert project_json["write_roots"] == {"plan": ["botference-spaceship"]}
 
 
-class TestArchiveModeLauncher:
-    def test_botference_archive_runs_archive_script(self, tmp_path):
-        repo_root = Path(__file__).resolve().parent.parent
-        work = tmp_path / "work"
-        work.mkdir()
-        build = tmp_path / "build"
-        build.mkdir()
-        (work / "checkpoint.md").write_text(
-            "**Thread:** demo-thread\n"
-            "**Last updated:** 2026-03-29\n",
-            encoding="utf-8",
-        )
-        (work / "implementation-plan.md").write_text(
-            "- [ ] 1. Demo task **coder**\n",
-            encoding="utf-8",
-        )
-        (work / "HUMAN_REVIEW_NEEDED.md").write_text(
-            "# HUMAN REVIEW NEEDED\n",
-            encoding="utf-8",
-        )
-        (work / "inbox.md").write_text("operator note\n", encoding="utf-8")
-        (tmp_path / "CHANGELOG.md").write_text("# CHANGELOG\n\nentry\n", encoding="utf-8")
-        (work / "iteration_count").write_text("7\n", encoding="utf-8")
-        (build / "logs").mkdir()
-        (build / "logs" / "usage.jsonl").write_text("", encoding="utf-8")
-
-        result = subprocess.run(
-            [str(repo_root / "botference"), "archive"],
-            cwd=tmp_path,
-            env={
-                **os.environ,
-                "BOTFERENCE_HOME": str(repo_root),
-            },
-            capture_output=True,
-            text=True,
-            timeout=10,
-        )
-
-        assert result.returncode == 0, result.stderr
-        archive_dir = tmp_path / "archive" / "2026-03-29_demo-thread"
-        assert archive_dir.is_dir()
-        assert (archive_dir / "checkpoint.md").is_file()
-        assert (archive_dir / "implementation-plan.md").is_file()
-        assert (archive_dir / "CHANGELOG.md").is_file()
-        assert (work / "checkpoint.md").is_file()
-        assert (work / "implementation-plan.md").is_file()
-        assert (work / "HUMAN_REVIEW_NEEDED.md").is_file()
-        assert (work / "iteration_count").read_text(encoding="utf-8").strip() == "0"
-
-    def test_botference_archive_uses_suffix_when_archive_dir_exists(self, tmp_path):
-        repo_root = Path(__file__).resolve().parent.parent
-        work = tmp_path / "work"
-        work.mkdir()
-        build = tmp_path / "build"
-        build.mkdir()
-        (work / "checkpoint.md").write_text(
-            "**Thread:** demo-thread\n"
-            "**Last updated:** 2026-03-29\n",
-            encoding="utf-8",
-        )
-        (work / "implementation-plan.md").write_text(
-            "- [ ] 1. Demo task **coder**\n",
-            encoding="utf-8",
-        )
-        (work / "HUMAN_REVIEW_NEEDED.md").write_text(
-            "# HUMAN REVIEW NEEDED\n",
-            encoding="utf-8",
-        )
-        (work / "inbox.md").write_text("", encoding="utf-8")
-        (tmp_path / "CHANGELOG.md").write_text("# CHANGELOG\n", encoding="utf-8")
-        (work / "iteration_count").write_text("1\n", encoding="utf-8")
-        (build / "logs").mkdir()
-        (build / "logs" / "usage.jsonl").write_text("", encoding="utf-8")
-        (tmp_path / "archive" / "2026-03-29_demo-thread").mkdir(parents=True)
-
-        result = subprocess.run(
-            [str(repo_root / "botference"), "archive"],
-            cwd=tmp_path,
-            env={
-                **os.environ,
-                "BOTFERENCE_HOME": str(repo_root),
-            },
-            capture_output=True,
-            text=True,
-            timeout=10,
-        )
-
-        assert result.returncode == 0, result.stderr
-        assert "Archive target exists" in result.stdout
-        assert (tmp_path / "archive" / "2026-03-29_demo-thread_2").is_dir()
-
-    def _setup_archive_project(self, tmp_path):
-        """Helper: minimal project layout for archive tests."""
-        repo_root = Path(__file__).resolve().parent.parent
-        work = tmp_path / "work"
-        work.mkdir()
-        build = tmp_path / "build"
-        build.mkdir()
-        (work / "checkpoint.md").write_text(
-            "**Thread:** demo-thread\n"
-            "**Last updated:** 2026-03-29\n",
-            encoding="utf-8",
-        )
-        (work / "implementation-plan.md").write_text(
-            "- [ ] 1. Demo task **coder**\n",
-            encoding="utf-8",
-        )
-        (work / "HUMAN_REVIEW_NEEDED.md").write_text(
-            "# HUMAN REVIEW NEEDED\n",
-            encoding="utf-8",
-        )
-        (work / "inbox.md").write_text("", encoding="utf-8")
-        (tmp_path / "CHANGELOG.md").write_text("# CHANGELOG\n", encoding="utf-8")
-        (work / "iteration_count").write_text("1\n", encoding="utf-8")
-        (build / "logs").mkdir()
-        (build / "logs" / "usage.jsonl").write_text("", encoding="utf-8")
-        return repo_root, work
-
-    def _run_archive(self, tmp_path, repo_root):
-        return subprocess.run(
-            [str(repo_root / "botference"), "archive"],
-            cwd=tmp_path,
-            env={**os.environ, "BOTFERENCE_HOME": str(repo_root)},
-            capture_output=True,
-            text=True,
-            timeout=10,
-        )
-
-    def test_archive_moves_handoff_history(self, tmp_path):
-        repo_root, work = self._setup_archive_project(tmp_path)
-        # Create handoff history directory with files
-        hist = work / "handoffs" / "claude"
-        hist.mkdir(parents=True)
-        (hist / "2026-03-29T12-00-00Z_handoff.md").write_text(
-            "---\nmodel: claude\n---\n## Objective\ntest\n", encoding="utf-8"
-        )
-        hist_codex = work / "handoffs" / "codex"
-        hist_codex.mkdir(parents=True)
-        (hist_codex / "2026-03-29T13-00-00Z_handoff.md").write_text(
-            "---\nmodel: codex\n---\n## Objective\ntest\n", encoding="utf-8"
-        )
-
-        result = self._run_archive(tmp_path, repo_root)
-        assert result.returncode == 0, result.stderr
-
-        archive_dir = tmp_path / "archive" / "2026-03-29_demo-thread"
-        # History moved into archive
-        assert (archive_dir / "handoffs" / "claude" / "2026-03-29T12-00-00Z_handoff.md").is_file()
-        assert (archive_dir / "handoffs" / "codex" / "2026-03-29T13-00-00Z_handoff.md").is_file()
-        # Original history dir removed
-        assert not (work / "handoffs").exists()
-        assert "Archived handoff history" in result.stdout
-
-    def test_archive_clears_live_handoff_files(self, tmp_path):
-        repo_root, work = self._setup_archive_project(tmp_path)
-        (work / "handoff-claude.md").write_text("live claude handoff", encoding="utf-8")
-        (work / "handoff-codex.md").write_text("live codex handoff", encoding="utf-8")
-
-        result = self._run_archive(tmp_path, repo_root)
-        assert result.returncode == 0, result.stderr
-
-        assert not (work / "handoff-claude.md").exists()
-        assert not (work / "handoff-codex.md").exists()
-
-    def test_archive_succeeds_without_handoff_files(self, tmp_path):
-        """Archive works cleanly when no relay has ever occurred."""
-        repo_root, work = self._setup_archive_project(tmp_path)
-        # No handoff files or directories created
-
-        result = self._run_archive(tmp_path, repo_root)
-        assert result.returncode == 0, result.stderr
-
-        archive_dir = tmp_path / "archive" / "2026-03-29_demo-thread"
-        assert archive_dir.is_dir()
-        assert not (archive_dir / "handoffs").exists()
-        assert "Archived handoff history" not in result.stdout
-
-    def test_archive_supports_project_local_botference_dir(self, tmp_path):
-        repo_root = Path(__file__).resolve().parent.parent
-        project_dir = tmp_path / "botference"
-        build = project_dir / "build"
-        project_dir.mkdir()
-        build.mkdir()
-        (project_dir / "checkpoint.md").write_text(
-            "**Thread:** demo-thread\n"
-            "**Last updated:** 2026-03-29\n",
-            encoding="utf-8",
-        )
-        (project_dir / "implementation-plan.md").write_text(
-            "- [ ] 1. Demo task **coder**\n",
-            encoding="utf-8",
-        )
-        (project_dir / "HUMAN_REVIEW_NEEDED.md").write_text(
-            "# HUMAN REVIEW NEEDED\n",
-            encoding="utf-8",
-        )
-        (project_dir / "inbox.md").write_text("operator note\n", encoding="utf-8")
-        (project_dir / "CHANGELOG.md").write_text("# CHANGELOG\n\nentry\n", encoding="utf-8")
-        (project_dir / "iteration_count").write_text("7\n", encoding="utf-8")
-        (build / "logs").mkdir()
-        (build / "logs" / "usage.jsonl").write_text("", encoding="utf-8")
-
-        result = subprocess.run(
-            [str(repo_root / "botference"), "archive"],
-            cwd=tmp_path,
-            env={
-                **os.environ,
-                "BOTFERENCE_HOME": str(repo_root),
-            },
-            capture_output=True,
-            text=True,
-            timeout=10,
-        )
-
-        assert result.returncode == 0, result.stderr
-        archive_dir = tmp_path / "botference" / "archive" / "2026-03-29_demo-thread"
-        assert archive_dir.is_dir()
-        assert (archive_dir / "checkpoint.md").is_file()
-        assert (archive_dir / "implementation-plan.md").is_file()
-        assert (archive_dir / "CHANGELOG.md").is_file()
-        assert (project_dir / "checkpoint.md").is_file()
-        assert (project_dir / "implementation-plan.md").is_file()
-        assert (project_dir / "iteration_count").read_text(encoding="utf-8").strip() == "0"
-
-
-class TestProjectLocalPolicy:
-    def test_framework_agents_are_not_treated_as_project_overrides_in_self_hosted_layout(self, tmp_path):
-        repo_root = Path(__file__).resolve().parent.parent
-        built_in_agents = tmp_path / ".claude" / "agents"
-        built_in_agents.mkdir(parents=True)
-        (built_in_agents / "coder.md").write_text("# coder\n", encoding="utf-8")
-
-        cmd = f'''
-source "{repo_root / "lib" / "config.sh"}"
-export BOTFERENCE_HOME="{tmp_path}"
-export BOTFERENCE_PROJECT_ROOT="{tmp_path}"
-init_botference_paths
-validate_project_agents
-'''
-        result = subprocess.run(
-            ["bash", "-c", cmd],
-            capture_output=True,
-            text=True,
-            cwd=tmp_path,
-            timeout=10,
-        )
-
-        assert result.returncode == 0, result.stderr
-        assert result.stderr == ""
-
-    def test_build_mode_can_be_disabled_per_project(self, tmp_path):
-        repo_root = Path(__file__).resolve().parent.parent
-        project_dir = tmp_path / "botference"
-        project_dir.mkdir()
-        (project_dir / "project.json").write_text(
-            json.dumps(
-                {
-                    "version": 1,
-                    "profile": "vault-drafter",
-                    "modes": {"plan": True, "research_plan": True, "build": False},
-                    "write_roots": {"plan": ["botference"], "build": ["botference"]},
-                    "agent_overrides": [],
-                }
-            ),
-            encoding="utf-8",
-        )
-
-        result = subprocess.run(
-            [str(repo_root / "botference"), "build"],
-            cwd=tmp_path,
-            env={
-                **os.environ,
-                "BOTFERENCE_HOME": str(repo_root),
-            },
-            capture_output=True,
-            text=True,
-            timeout=10,
-        )
-
-        assert result.returncode == 1
-        assert "disabled by" in result.stderr
-        assert "project.json" in result.stderr
-
-    def test_reserved_project_agent_requires_explicit_override(self, tmp_path):
-        repo_root = Path(__file__).resolve().parent.parent
-        project_dir = tmp_path / "botference"
-        agents_dir = project_dir / "agents"
-        agents_dir.mkdir(parents=True)
-        (project_dir / "project.json").write_text(
-            json.dumps(
-                {
-                    "version": 1,
-                    "profile": "vault-drafter",
-                    "modes": {"plan": True, "research_plan": True, "build": True},
-                    "write_roots": {"plan": ["botference"], "build": ["botference"]},
-                    "agent_overrides": [],
-                }
-            ),
-            encoding="utf-8",
-        )
-        (agents_dir / "coder.md").write_text("# coder\n", encoding="utf-8")
-
-        result = subprocess.run(
-            [str(repo_root / "botference"), "archive"],
-            cwd=tmp_path,
-            env={
-                **os.environ,
-                "BOTFERENCE_HOME": str(repo_root),
-            },
-            capture_output=True,
-            text=True,
-            timeout=10,
-        )
-
-        assert result.returncode == 1
-        assert "shadows a built-in agent" in result.stderr
-        assert "agent_overrides" in result.stderr
-
+class TestInitProjectScript:
     def test_init_project_uses_custom_project_dir_name(self, tmp_path):
         repo_root = Path(__file__).resolve().parent.parent
         custom_dir = "space_ship-2"
@@ -4130,324 +3758,10 @@ validate_project_agents
         project_dir = tmp_path / expected_dir
         assert project_dir.is_dir()
         policy = json.loads((project_dir / "project.json").read_text(encoding="utf-8"))
-        assert policy["write_roots"]["plan"] == [expected_dir]
-        assert policy["write_roots"]["build"] == [expected_dir]
-
-    def test_non_git_snapshot_scopes_to_owned_paths(self, tmp_path):
-        repo_root = Path(__file__).resolve().parent.parent
-        project_dir = tmp_path / "botference"
-        build_dir = project_dir / "build"
-        wiki_dir = project_dir / "wiki"
-        project_dir.mkdir()
-        build_dir.mkdir()
-        wiki_dir.mkdir()
-        (project_dir / "project.json").write_text(
-            json.dumps(
-                {
-                    "version": 1,
-                    "profile": "vault-drafter",
-                    "modes": {"plan": True, "research_plan": True, "build": True},
-                    "write_roots": {
-                        "plan": ["botference"],
-                        "build": ["botference/build", "botference/wiki"],
-                    },
-                    "agent_overrides": [],
-                }
-            ),
-            encoding="utf-8",
-        )
-        (project_dir / "checkpoint.md").write_text("checkpoint\n", encoding="utf-8")
-        (build_dir / "draft.md").write_text("draft\n", encoding="utf-8")
-        (wiki_dir / "entry.md").write_text("entry\n", encoding="utf-8")
-        generated_dir = project_dir / "projects" / "demo" / ".next" / "server" / "chunks"
-        vendor_dir = project_dir / "projects" / "demo" / "node_modules" / "pkg"
-        netlify_dir = project_dir / "projects" / "demo" / ".netlify" / "functions"
-        generated_dir.mkdir(parents=True)
-        vendor_dir.mkdir(parents=True)
-        netlify_dir.mkdir(parents=True)
-        (generated_dir / "bundle.js").write_text("generated\n", encoding="utf-8")
-        (vendor_dir / "index.js").write_text("vendor\n", encoding="utf-8")
-        (netlify_dir / "handler.js").write_text("netlify\n", encoding="utf-8")
-        (tmp_path / "large-note.md").write_text("outside scope\n", encoding="utf-8")
-
-        cmd = f'''
-source "{repo_root / "lib" / "config.sh"}"
-source "{repo_root / "lib" / "post-run.sh"}"
-export BOTFERENCE_HOME="{repo_root}"
-export BOTFERENCE_PROJECT_ROOT="{tmp_path}"
-init_botference_paths
-snapshot=$(mktemp)
-plan_write_state_snapshot "$snapshot" build
-cut -f2 "$snapshot"
-'''
-        result = subprocess.run(
-            ["bash", "-c", cmd],
-            capture_output=True,
-            text=True,
-            cwd=tmp_path,
-            timeout=10,
-        )
-
-        assert result.returncode == 0, result.stderr
-        paths = set(filter(None, result.stdout.splitlines()))
-        assert "botference/checkpoint.md" in paths
-        assert "botference/build/draft.md" in paths
-        assert "botference/wiki/entry.md" in paths
-        assert "large-note.md" in paths
-        assert "botference/projects/demo/.next/server/chunks/bundle.js" not in paths
-        assert "botference/projects/demo/node_modules/pkg/index.js" not in paths
-        assert "botference/projects/demo/.netlify/functions/handler.js" not in paths
-
-    @staticmethod
-    def _git_snapshot_audit(tmp_path, change, extra_env=""):
-        """Snapshot a temp git repo, run `change`, audit, return changed paths."""
-        repo_root = Path(__file__).resolve().parent.parent
-        subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
-        (tmp_path / "tracked.md").write_text("one\n", encoding="utf-8")
-        subprocess.run(["git", "add", "tracked.md"], cwd=tmp_path, check=True)
-        subprocess.run(
-            ["git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "init"],
-            cwd=tmp_path,
-            check=True,
-        )
-        (tmp_path / "edited.png").write_bytes(b"\x89PNG" + b"\0" * 64)
-        (tmp_path / "untouched.png").write_bytes(b"\x89PNG" + b"\1" * 64)
-        cmd = f'''
-source "{repo_root / "lib" / "config.sh"}"
-source "{repo_root / "lib" / "post-run.sh"}"
-export BOTFERENCE_HOME="{repo_root}"
-export BOTFERENCE_PROJECT_ROOT="{tmp_path}"
-{extra_env}
-init_botference_paths
-before=$(mktemp); after=$(mktemp)
-plan_write_state_snapshot "$before" plan
-{change}
-plan_write_state_snapshot "$after" plan
-plan_collect_changed_paths "$before" "$after"
-'''
-        result = subprocess.run(
-            ["bash", "-c", cmd], capture_output=True, text=True, cwd=tmp_path, timeout=20
-        )
-        assert result.returncode == 0, result.stderr
-        return set(filter(None, result.stdout.splitlines()))
-
-    def test_git_snapshot_reports_edited_files_only(self, tmp_path):
-        changed = self._git_snapshot_audit(
-            tmp_path,
-            "printf 'more bytes' >> edited.png; printf 'two\\n' > tracked.md; "
-            "printf new > added.md",
-        )
-        assert changed == {"edited.png", "tracked.md", "added.md"}
-
-    def test_git_snapshot_skips_stat_above_untracked_limit(self, tmp_path):
-        changed = self._git_snapshot_audit(
-            tmp_path,
-            "printf 'more bytes' >> edited.png; printf new > added.md",
-            extra_env="export BOTFERENCE_SNAPSHOT_STAT_LIMIT=1",
-        )
-        # Above the limit untracked files are listed by path only: a new file
-        # still shows up, an edit to an existing untracked file does not.
-        assert changed == {"added.md"}
-
-    def test_project_local_plan_policy_allows_any_work_file(self, tmp_path):
-        repo_root = Path(__file__).resolve().parent.parent
-        project_dir = tmp_path / "botference"
-        exports_dir = project_dir / "exports"
-        project_dir.mkdir()
-        exports_dir.mkdir()
-        (project_dir / "project.json").write_text(
-            json.dumps(
-                {
-                    "version": 1,
-                    "profile": "vault-drafter",
-                    "modes": {"plan": True, "research_plan": True, "build": True},
-                    "write_roots": {"plan": ["botference"], "build": ["botference"]},
-                    "agent_overrides": [],
-                }
-            ),
-            encoding="utf-8",
-        )
-        work_file = exports_dir / "caucus.md"
-        outside_file = tmp_path / "notes.md"
-        work_file.write_text("export\n", encoding="utf-8")
-        outside_file.write_text("outside\n", encoding="utf-8")
-
-        cmd = f'''
-source "{repo_root / "lib" / "config.sh"}"
-export BOTFERENCE_HOME="{repo_root}"
-export BOTFERENCE_PROJECT_ROOT="{tmp_path}"
-init_botference_paths
-policy_path_allowed "{work_file}" plan && echo work-ok
-policy_path_allowed "{outside_file}" plan && echo outside-ok
-true
-'''
-        result = subprocess.run(
-            ["bash", "-c", cmd],
-            capture_output=True,
-            text=True,
-            cwd=tmp_path,
-            timeout=10,
-        )
-
-        assert result.returncode == 0, result.stderr
-        lines = set(filter(None, result.stdout.splitlines()))
-        assert "work-ok" in lines
-        assert "outside-ok" not in lines
-
-    def test_root_project_policy_dot_allows_workspace_writes(self, tmp_path):
-        repo_root = Path(__file__).resolve().parent.parent
-        projects_file = tmp_path / "projects" / "paper" / "README.md"
-        git_file = tmp_path / ".git" / "config"
-        projects_file.parent.mkdir(parents=True)
-        git_file.parent.mkdir()
-        projects_file.write_text("paper\n", encoding="utf-8")
-        git_file.write_text("git\n", encoding="utf-8")
-        (tmp_path / "project.json").write_text(
-            json.dumps(
-                {
-                    "version": 1,
-                    "profile": "portfolio-workspace",
-                    "modes": {"plan": True, "research_plan": True, "build": True},
-                    "write_roots": {"plan": ["."], "build": ["."]},
-                    "agent_overrides": [],
-                }
-            ),
-            encoding="utf-8",
-        )
-
-        cmd = f'''
-source "{repo_root / "lib" / "config.sh"}"
-export BOTFERENCE_HOME="{repo_root}"
-export BOTFERENCE_PROJECT_ROOT="{tmp_path}"
-init_botference_paths
-echo "config=$BOTFERENCE_PROJECT_CONFIG_FILE"
-policy_path_allowed "{projects_file}" plan && echo projects-ok
-policy_path_allowed "{git_file}" plan && echo git-ok
-true
-'''
-        result = subprocess.run(
-            ["bash", "-c", cmd],
-            capture_output=True,
-            text=True,
-            cwd=tmp_path,
-            timeout=10,
-        )
-
-        assert result.returncode == 0, result.stderr
-        lines = set(filter(None, result.stdout.splitlines()))
-        assert f"config={tmp_path / 'project.json'}" in lines
-        assert "projects-ok" in lines
-        assert "git-ok" not in lines
-
-    def test_project_local_plan_policy_requires_explicit_roots(self, tmp_path):
-        repo_root = Path(__file__).resolve().parent.parent
-        project_dir = tmp_path / "botference"
-        exports_dir = project_dir / "exports"
-        project_dir.mkdir()
-        exports_dir.mkdir()
-        (project_dir / "project.json").write_text(
-            json.dumps(
-                {
-                    "version": 1,
-                    "profile": "vault-drafter",
-                    "modes": {"plan": True, "research_plan": True, "build": True},
-                    "write_roots": {"plan": [], "build": ["botference"]},
-                    "agent_overrides": [],
-                }
-            ),
-            encoding="utf-8",
-        )
-        work_file = exports_dir / "caucus.md"
-
-        cmd = f'''
-source "{repo_root / "lib" / "config.sh"}"
-export BOTFERENCE_HOME="{repo_root}"
-export BOTFERENCE_PROJECT_ROOT="{tmp_path}"
-init_botference_paths
-policy_path_allowed "{work_file}" plan && echo work-ok
-true
-'''
-        result = subprocess.run(
-            ["bash", "-c", cmd],
-            capture_output=True,
-            text=True,
-            cwd=tmp_path,
-            timeout=10,
-        )
-
-        assert result.returncode == 0, result.stderr
-        lines = set(filter(None, result.stdout.splitlines()))
-        assert "work-ok" not in lines
-
-    def test_project_plan_artifacts_are_allowed_without_wide_project_writes(self, tmp_path):
-        repo_root = Path(__file__).resolve().parent.parent
-        project_dir = tmp_path / "botference"
-        project_dir.mkdir()
-        (project_dir / "project.json").write_text(
-            json.dumps(
-                {
-                    "version": 1,
-                    "profile": "vault-drafter",
-                    "modes": {"plan": True, "research_plan": True, "build": True},
-                    "write_roots": {"plan": ["botference"], "build": ["botference"]},
-                    "agent_overrides": [],
-                }
-            ),
-            encoding="utf-8",
-        )
-        plan_file = tmp_path / "projects" / "alpha-project" / "implementation-plan.md"
-        checkpoint_file = tmp_path / "projects" / "alpha-project" / "checkpoint.md"
-        review_file = (
-            tmp_path
-            / "projects"
-            / "alpha-project"
-            / "reviewer-comments"
-            / "AI-reviewer_comments_round-1.md"
-        )
-        content_file = tmp_path / "projects" / "alpha-project" / "README.md"
-        review_file.parent.mkdir(parents=True)
-        plan_file.write_text("plan\n", encoding="utf-8")
-        checkpoint_file.write_text("checkpoint\n", encoding="utf-8")
-        review_file.write_text("review\n", encoding="utf-8")
-        content_file.write_text("project content\n", encoding="utf-8")
-
-        cmd = f'''
-source "{repo_root / "lib" / "config.sh"}"
-export BOTFERENCE_HOME="{repo_root}"
-export BOTFERENCE_PROJECT_ROOT="{tmp_path}"
-init_botference_paths
-policy_path_allowed "{plan_file}" plan && echo plan-ok
-policy_path_allowed "{checkpoint_file}" plan && echo checkpoint-ok
-policy_path_allowed "{review_file}" plan && echo review-ok
-policy_path_allowed "{content_file}" plan && echo content-ok
-policy_path_allowed "{plan_file}" build && echo build-plan-ok
-true
-'''
-        result = subprocess.run(
-            ["bash", "-c", cmd],
-            capture_output=True,
-            text=True,
-            cwd=tmp_path,
-            timeout=10,
-        )
-
-        assert result.returncode == 0, result.stderr
-        lines = set(filter(None, result.stdout.splitlines()))
-        assert "plan-ok" in lines
-        assert "checkpoint-ok" in lines
-        assert "review-ok" in lines
-        assert "content-ok" not in lines
-        assert "build-plan-ok" not in lines
+        assert policy["write_roots"] == {"plan": [expected_dir]}
 
 
 class TestPlanningPromptPolicy:
-    def test_plan_dispatcher_is_lazy_and_shell_limited(self):
-        text = (Path(__file__).resolve().parent.parent / "prompts" / "plan.md").read_text(encoding="utf-8")
-        assert "inspect only the files and paths needed" in text
-        assert "scan the whole workspace up front" not in text
-        assert "Scan the workspace first" not in text
-        assert "`git diff`" in text
-
     def test_plan_agent_prompt_is_lazy_and_shell_limited(self):
         text = (Path(__file__).resolve().parent.parent / ".claude" / "agents" / "plan.md").read_text(encoding="utf-8")
         assert "inspect only the files and paths needed" in text
@@ -6235,7 +5549,7 @@ class TestAllowAlways:
 
         data = json.loads((project / "botference" / "project.json").read_text())
         assert str(outside) in data["write_roots"]["plan"]
-        assert str(outside) in data["write_roots"]["build"]
+        assert "build" not in data["write_roots"]
         # the roots in force before the grant stay (a new project.json
         # replaces the default roots rather than adding to them)
         assert "work" in data["write_roots"]["plan"]

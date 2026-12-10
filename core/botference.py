@@ -1888,7 +1888,6 @@ class Botference:
             roots = planner_write_roots_for_env(
                 self.paths.project_root,
                 self.paths.work_dir,
-                mode="plan",
             )
         self._base_plan_write_roots = normalize_write_roots(list(roots))
         self._granted_plan_write_roots: list[Path] = []
@@ -2739,7 +2738,7 @@ class Botference:
             # the scratch folder, and they told the reader the images folder
             # "isn't writable". Seen 2026-10-01 on SpacecraftDynamics.
             env_roots = planner_write_roots_for_env(
-                self.paths.project_root, self.paths.work_dir, mode="plan",
+                self.paths.project_root, self.paths.work_dir,
             ) if os.environ.get("BOTFERENCE_PLAN_EXTRA_WRITE_ROOTS", "").strip() else []
             if env_roots:
                 self._base_plan_write_roots = normalize_write_roots(env_roots)
