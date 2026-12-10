@@ -5445,6 +5445,7 @@ def _with_source(c, tmp_path):
     f = tmp_path / "bound.md"
     f.write_text("The measured deployment bound is 12 kN.\n")
     c._attachments = [{"kind": "file", "title": "bound.md", "path": str(f)}]
+    c.verify_enabled = True  # the turn is on request: these tests asked for it
     return f
 
 
@@ -5556,6 +5557,8 @@ class TestConvergenceVerification:
 
     async def test_verify_toggles_and_persists(self, tmp_path):
         c, claude, codex, ui = _make_free_form_botference([_ok("x")], [_ok("y")])
+        assert c.verify_enabled is False  # off until the owner asks
+        c._run_verify("on", ui)
         assert c.verify_enabled is True
         c._run_verify("off", ui)
         assert c.verify_enabled is False
@@ -7423,7 +7426,7 @@ class TestNewChatStartsClean:
         c._attachments = [{"kind": "paper", "id": "p1", "title": "A paper",
                            "path": str(tmp_path / "a.pdf")}]
         c._lasso_offer = [{"title": "offer"}]
-        c.verify_enabled = False
+        c.verify_enabled = True
         c._granted_plan_write_roots = [extra.resolve()]
         c._apply_planner_write_config()
         c._pending_write_reminders = {"claude"}
@@ -7433,7 +7436,7 @@ class TestNewChatStartsClean:
 
         assert c._attachments == []
         assert c._lasso_offer == []
-        assert c.verify_enabled is True
+        assert c.verify_enabled is False
         assert c._granted_plan_write_roots == []
         assert str(extra.resolve()) not in [str(d) for d in c.claude.add_dirs]
         assert c._pending_write_reminders == set()

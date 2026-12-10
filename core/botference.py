@@ -469,7 +469,7 @@ COMMAND_HELP: list[dict] = [
 
     # Settings
     {"cmd": "/verify", "args": "[on|off]", "group": "Settings",
-     "hint": "When they agree, the other bot checks the sources", "scope": _ALL},
+     "hint": "On: when they agree, the other bot checks the sources", "scope": _ALL},
     {"cmd": "/agents", "args": "[on|off]", "group": "Settings",
      "hint": "Let Claude use helper agents (off by default)", "scope": _ALL},
     {"cmd": "/notify", "args": "[on|off]", "group": "Settings",
@@ -1821,7 +1821,7 @@ class Botference:
         # room has, with the discussion left out of the envelope. On by default,
         # per chat, because agreement between two bots reasoning from one
         # context is the failure it exists to catch — and it costs one turn.
-        self.verify_enabled: bool = True
+        self.verify_enabled: bool = False  # on request: /verify on
         self.session_id = str(uuid.uuid4())
         self.created_at = iso_now()
         self.updated_at = self.created_at
@@ -2540,10 +2540,10 @@ class Botference:
                  **({"agent": entry.meta} if entry.meta else {})}
                 for entry in self._room_history
             ],
-            # Written only when it is OFF, the convention every other
+            # Written only when it is ON, the convention every other
             # non-default in this payload keeps: a chat that never touched
             # /verify costs nothing on disk and needs no migration.
-            **({"verify": False} if not self.verify_enabled else {}),
+            **({"verify": True} if self.verify_enabled else {}),
             # What has been lassoed into this chat. Written only when there is
             # something, so a chat that never used it costs nothing on disk and
             # no session written before this needs migrating.
@@ -2810,9 +2810,9 @@ class Botference:
                 if m:
                     seqs.append(int(m.group(1)))
             self._summon_seq = max(seqs, default=0)
-            # absent means on, which is what every session written before the
-            # verification turn existed should mean
-            self.verify_enabled = payload.get("verify", True) is not False
+            # absent means off: the turn runs only in a chat where the owner
+            # asked for it with /verify on
+            self.verify_enabled = payload.get("verify") is True
             # A resumed chat keeps what was lassoed into it — that is the whole
             # point of it being on the record rather than in memory. The last
             # search's OFFERS are not restored: they were a menu, not a fact.
@@ -7297,7 +7297,7 @@ class Botference:
             # (entry count, title) at last persist (see _persist_session)
             "_persisted_activity": (0, ""),
             "router": AutoRouter(),
-            "verify_enabled": True,
+            "verify_enabled": False,
             "_room_history": [],
             "_video_no_key_told": False,
             "_last_watched_url": "",
