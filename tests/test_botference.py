@@ -6682,80 +6682,6 @@ class TestConvergenceVerification:
         assert any("Usage: /verify" in t for s, t in ui.room_entries if s == "system")
 
 
-def _bf(text: str, status: str = "continuing", nxt: str = "",
-        build: str = "") -> AdapterResponse:
-    """AdapterResponse ending in a build-thread footer."""
-    payload = {"status": status, "next": nxt, "summary": "s"}
-    if build:
-        payload["build"] = build
-    return _ok(f"{text}\n\n{json.dumps(payload)}")
-
-
-def _build_room(tmp_path, claude, codex, *, test_cmd: str):
-    (tmp_path / "botference").mkdir(exist_ok=True)
-    (tmp_path / "botference" / "project.json").write_text(
-        json.dumps({"test": test_cmd}), encoding="utf-8")
-    c, _, _, ui = _make_botference(
-        claude_responses=claude, codex_responses=codex, tmp_path=tmp_path)
-    builder = MockAdapter([_ok("built it")])
-    c._make_builder = lambda spec: builder  # type: ignore[method-assign]
-    return c, ui
-
-
-@pytest.mark.asyncio
-class TestBuildThread:
-    async def test_a_building_footer_lifts_the_caps_until_done_with_tests_passing(
-        self, tmp_path,
-    ):
-        # 13 bot-to-bot turns: past the 6 + 3 a conversation gets
-        claude = [_bf("Starting a long build.\nsummon: [logic] write it",
-                      nxt="@codex", build="building")]
-        codex = []
-        for i in range(6):
-            codex.append(_bf(f"codex {i}", nxt="@claude", build="reviewing"))
-            claude.append(_bf(f"claude {i}", nxt="@codex", build="building"))
-        codex.append(_bf("All good.", status="converged", nxt="@user", build="done"))
-        c, ui = _build_room(tmp_path, claude, codex, test_cmd="true")
-
-        await c.handle_input("@claude build the thing", ui)
-
-        system = [t for sp, t in ui.room_entries if sp == "system"]
-        assert any(t.startswith("Claude started a build") for t in system)
-        assert any(t.startswith("Build done after 13 turns") for t in system)
-        assert "Tests passed: true" in system
-        assert not any("budget" in t for t in system)
-        assert c._build is None
-
-    async def test_done_is_refused_when_the_tests_fail(self, tmp_path):
-        claude = [_bf("summon: [ui] draw it", nxt="@codex", build="building")]
-        codex = [
-            _bf("Looks done.", status="converged", nxt="@user", build="done"),
-            _bf("Stuck on the failure.", status="blocked", nxt="@user"),
-        ]
-        c, ui = _build_room(tmp_path, claude, codex,
-                            test_cmd="echo boom-marker; exit 3")
-
-        await c.handle_input("@claude build the thing", ui)
-
-        system = [t for sp, t in ui.room_entries if sp == "system"]
-        failed = [t for t in system if t.startswith("Tests failed")]
-        assert failed and "boom-marker" in failed[0] and "exited 3" in failed[0]
-        assert "Done refused; the thread continues." in system
-        assert not any(t.startswith("Build done") for t in system)
-        assert any("Build not done" in e.text for e in c.transcript.entries)
-        assert any(t.startswith("Build thread stopped: Codex is blocked") for t in system)
-
-    async def test_the_clock_comes_from_project_json(self, tmp_path, monkeypatch):
-        monkeypatch.delenv("BOTFERENCE_BUILD_HOURS", raising=False)
-        (tmp_path / "botference").mkdir()
-        (tmp_path / "botference" / "project.json").write_text(
-            json.dumps({"build_hours": 2}), encoding="utf-8")
-        from botference import _build_hours_default
-        assert _build_hours_default(tmp_path) == 2.0
-        monkeypatch.setenv("BOTFERENCE_BUILD_HOURS", "3")
-        assert _build_hours_default(tmp_path) == 3.0
-
-
 @pytest.mark.asyncio
 class TestAllowAlways:
     async def test_allow_always_saves_the_root_to_project_json(self, tmp_path):
@@ -8788,8 +8714,7 @@ class TestNewChatStartsClean:
             f"{sorted(unclassified)}")
         assert not per_chat & Botference._NOT_PER_CHAT_FIELDS
 
-    def test_attachment_grants_build_and_verify_do_not_carry_over(self, tmp_path):
-        from botference import BuildThread
+    def test_attachment_grants_and_verify_do_not_carry_over(self, tmp_path):
         c, _, _, ui = _make_botference(tmp_path=tmp_path)
         extra = tmp_path / "granted"
         extra.mkdir()
@@ -8800,7 +8725,6 @@ class TestNewChatStartsClean:
         c._granted_plan_write_roots = [extra.resolve()]
         c._apply_planner_write_config()
         c._pending_write_reminders = {"claude"}
-        c._build = BuildThread(hours=1.0, stage="building")
         c._auto_relay_modes = {"claude": "spent"}
 
         c._start_new_chat("", ui)
@@ -8811,34 +8735,14 @@ class TestNewChatStartsClean:
         assert c._granted_plan_write_roots == []
         assert str(extra.resolve()) not in [str(d) for d in c.claude.add_dirs]
         assert c._pending_write_reminders == set()
-        assert c._build is None
         assert c._auto_relay_modes == {}
         assert "attachments" not in c._session_payload()
 
-    def test_resume_does_not_inherit_the_open_chats_build(self, tmp_path):
-        from botference import BuildThread
+    def test_resume_does_not_inherit_the_open_chats_write_reminders(self, tmp_path):
         c, _, _, _ = _make_botference(tmp_path=tmp_path)
         payload = c._session_payload()
-        c._build = BuildThread(hours=1.0, stage="building")
         c._pending_write_reminders = {"codex"}
         c._restore_from_payload(payload)
-        assert c._build is None
         assert c._pending_write_reminders == set()
 
 
-@pytest.mark.asyncio
-class TestBuildEndsOnEveryExit:
-    async def test_esc_during_a_build_clears_the_build(self, tmp_path):
-        claude = [_bf("Starting.", nxt="@codex", build="building")]
-        c, ui = _build_room(tmp_path, claude, [_ok("x")], test_cmd="true")
-        seen = {}
-
-        async def esc(*a, **k):
-            seen["build"] = c._build
-            raise asyncio.CancelledError
-
-        c._run_build_thread = esc  # type: ignore[method-assign]
-        with pytest.raises(asyncio.CancelledError):
-            await c.handle_input("@claude build the thing", ui)
-        assert seen["build"] is not None  # it really was in a build
-        assert c._build is None  # a later /relay must not say "build thread"

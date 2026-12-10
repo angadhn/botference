@@ -106,14 +106,9 @@ out of the registry and sets \fBenabled: false\fR in its marker.
 Free-form planning council: you + Claude + Codex in one room; the bots can
 hand each other the floor (budgeted) until the conversation returns to you.
 This is the default: \fBbotference\fR with no mode word opens the same room.
-Ask for something to be built and the bots spec it (asking you first if the
-brief is thin), then mark their footer \fB"build": "building"\fR: the thread
-then has no turn cap and runs until a footer says \fBconverged\fR with
-\fB"build": "done"\fR (accepted only when the last build agent succeeded and
-the \fB"test"\fR command in botference/project.json, if any, exits zero), a
-bot says \fBblocked\fR, you type, or the time budget (8 hours) runs out.
+Ask for something to be built and the bots summon build agents:
 \fBsummon: [ui]\fR runs Claude Code on Opus 5.5, \fBsummon: [logic]\fR runs
-Codex; the bot that summoned does not review its own builder. Several
+Codex. Several
 \fBsummon:\fR lines in one reply run as several agents at the same time, six at
 a time (\fBbuilder.parallel\fR in context-budgets.json), and a bot may summon
 again after their reports without asking.
@@ -867,10 +862,7 @@ a sandbox CSP with an opaque origin.
 (where the two tools' model lists are),
 .BR BOTFERENCE_MODELS_SEEN_FILE ,
 .BR BOTFERENCE_MODEL_NOTICE
-(0: do not announce new models from this process),
-.BR BOTFERENCE_BUILD_HOURS
-(the time budget of a build thread; default 8, or "build_hours" in
-botference/project.json).
+(0: do not announce new models from this process).
 See \fBbotference --help\fR for details.
 .SH EXAMPLES
 .TP

@@ -1314,24 +1314,3 @@ class TestBothBotsSummonTogether:
         with pytest.raises(asyncio.CancelledError):
             await turn
         assert log["cancelled"] == 4 and log["live"] == 0
-
-    async def test_build_thread_summoner_does_not_review_its_own_builders(self, tmp_path):
-        from botference import BuildThread, SummonBatch
-        c, ui, log = _two_summoners(tmp_path, claude=[], codex=[])
-        c._build = BuildThread(hours=1.0, stage="building")
-        await c._run_summon_batches([SummonBatch("claude", ("a", "b"), "s1")], ui)
-        assert c._build.review_due == "claude"
-        assert c._build.last_build_status == "done"
-        assert not log["claude"].resume_calls, "no wake: the other bot reviews"
-        assert log["peak"] == 2
-        assert any("Codex reviews next" in e.text for e in c.transcript.entries
-                   if e.speaker == "system")
-
-    async def test_two_batches_in_a_build_thread_run_in_turn_with_one_reviewer(self, tmp_path):
-        from botference import BuildThread, SummonBatch
-        c, ui, log = _two_summoners(tmp_path, claude=[], codex=[])
-        c._build = BuildThread(hours=1.0, stage="building")
-        await c._run_summon_batches(
-            [SummonBatch("claude", ("a",), "s1"), SummonBatch("codex", ("b",), "s2")], ui)
-        assert log["peak"] == 1
-        assert c._build.review_due == "codex"

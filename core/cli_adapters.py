@@ -496,26 +496,6 @@ def project_config_path(project_root: str | Path) -> Path:
     return project_config
 
 
-def _read_project_config(project_root: str | Path) -> dict:
-    path = project_config_path(project_root)
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return {}
-    return data if isinstance(data, dict) else {}
-
-
-def project_config_value(project_root: str | Path, key: str):
-    """One top-level setting from the project's project.json, or None."""
-    return _read_project_config(project_root).get(key)
-
-
-def project_test_command(project_root: str | Path) -> str:
-    """The project's own test command (`"test"` in project.json), or ""."""
-    cmd = _read_project_config(project_root).get("test")
-    return cmd.strip() if isinstance(cmd, str) else ""
-
-
 def add_project_write_root(
     project_root: str | Path,
     root: str | Path,

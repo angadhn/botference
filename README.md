@@ -2034,51 +2034,27 @@ Mechanics:
 Turn-based behavior is the degenerate case of free-form: a reply with no
 handoff (no footer, no mention) simply returns the floor to you.
 
-### Pairing builds
+### Building
 
 Run the council inside a code repo and ask for something to be built, in your
-own words. There is no command: the bots work out from what you say that it
-is a build, spec it between them, and ask you first if the brief is too thin.
-When they start, one says so in a line and marks its footer
-`"build": "building"`. From that turn the thread is a build thread and the
-caps above are lifted for it:
+own words. There is no command: the bots summon build agents and keep going
+until the work is done.
 
-- **No turn or token cap.** The thread ends when a bot's footer says
-  `converged` with `"build": "done"`, when a bot says `blocked`, when you type
-  anything, or after 8 hours (`BOTFERENCE_BUILD_HOURS`, or `"build_hours"` in
-  `botference/project.json`). A thread whose footers never carry `build`
-  keeps the 6 plus 3 caps.
-- **Done means done.** `done` is accepted only when the last build agent in
-  the thread reported success and the project's test command passed. Name it
-  as `"test"` in `botference/project.json` (for example
-  `"test": "pytest tests/ && (cd ink-ui && npm test)"`); it runs from the
-  project root with a 20-minute limit, and the tail of a failing run is shown
-  in the room and given to the bots, who keep going.
 - **Roles by strength.** A summon brief may start with a kind tag:
   `summon: [ui] …` runs Claude Code on Opus 5.5 (anything a person sees),
   `summon: [logic] …` runs Codex on the room's Codex model (behaviour:
   controller code, adapters, parsing, protocols, shell). No tag keeps the
   summoner's own builder. Change either under `builder.tasks.ui` /
   `builder.tasks.logic` in `context-budgets.json`.
-- **Review in both directions.** The bot that summoned a builder never judges
-  its report: the floor goes to the other bot, which reads `git diff`, runs
-  the tests and reports in at most ten lines, then summons a fix or marks the
-  task done. Independent pieces are summoned together — one `summon:` line
-  each — and run as several agents at once, six at a time; after the reports
-  a bot may summon again (a fix, the next stage) without asking.
+- **Several at once.** Independent pieces are summoned together — one
+  `summon:` line each — and run as several agents at once, six at a time;
+  after the reports a bot may summon again (a fix, the next stage) without
+  asking.
 - **Tests stay proportionate.** The room and every builder carry one rule:
   a test only for a stated contract or something just seen failing, one test
   per behaviour, no snapshot tests, and a reason for more than three.
-- **Long threads stay fresh.** Each bot is relayed (fresh session,
-  structured handoff) after ten of its own turns or when its context passes
-  60 percent; the room does not stop for it.
-- The footer's `"build"` field (`specifying`, `building`, `reviewing`,
-  `done`) is shown in the room at each change of stage.
 
-The thread never commits or pushes unless you asked. A thread is not saved
-mid-run: if botference restarts, the chat comes back as an ordinary chat with
-the whole build on the record, and a reply such as "carry on" lets the bots
-pick it up.
+The bots never commit or push unless you asked.
 
 ### Commands
 
