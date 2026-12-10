@@ -497,7 +497,7 @@ li.md-task.done .md-tasktext { text-decoration: line-through; color: var(--muted
 .env-status { text-transform: uppercase; letter-spacing: .06em; font-weight: 700;
   font-size: .62rem }
 .env-sum { color: var(--fg); opacity: .8 }
-.env-next, .env-writer { font-style: italic }
+.env-next { font-style: italic }
 
 /* per-message copy: quiet until you go looking for it (always visible on
    touch, where there is no hover to reveal it) */

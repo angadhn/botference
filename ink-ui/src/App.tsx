@@ -150,8 +150,6 @@ interface Entry {
 }
 
 interface StatusData {
-  mode: string;
-  lead: string;
   route: string;
   project: string;
   claude_pct: number | null;
@@ -437,7 +435,7 @@ const StatusBar = React.memo(function StatusBar({
   return (
     <Box height={1} paddingX={1}>
       <Text color={THEME.textMuted}>
-        {"Project: "}{status.project}{" | Mode: "}{status.mode}{" | Lead: "}{status.lead}{" | Route: "}{status.route}{" | Claude: "}
+        {"Project: "}{status.project}{" | Route: "}{status.route}{" | Claude: "}
         <ContextPercent pct={status.claude_pct} />
         {" | Codex: "}
         <ContextPercent pct={status.codex_pct} />
@@ -535,8 +533,6 @@ function ChoicePrompt({
 export default function App({ bridgeArgs }: { bridgeArgs: BridgeArgs }) {
   const [roomEntries, setRoomEntries] = useState<Entry[]>([]);
   const [status, setStatus] = useState<StatusData>({
-    mode: "public",
-    lead: "auto",
     route: "@all",
     project: "Inbox",
     claude_pct: null,
@@ -1379,8 +1375,6 @@ export default function App({ bridgeArgs }: { bridgeArgs: BridgeArgs }) {
         }
         case "status":
           setStatus({
-            mode: msg.mode as string,
-            lead: msg.lead as string,
             route: msg.route as string,
             project: typeof msg.project === "string" && msg.project ? msg.project : "Inbox",
             claude_pct: msg.claude_pct as number | null,
@@ -1391,10 +1385,6 @@ export default function App({ bridgeArgs }: { bridgeArgs: BridgeArgs }) {
             codex_window: (msg.codex_window as number) ?? null,
             observe: msg.observe as boolean,
           });
-          break;
-        case "mode":
-          setStatus((prev) => ({ ...prev, mode: msg.mode as string }));
-          focusRoom();
           break;
         case "ready":
           moveTurn("idle");
@@ -1568,7 +1558,7 @@ export default function App({ bridgeArgs }: { bridgeArgs: BridgeArgs }) {
     // Clear attachments after send
     setImageAttachments(new Map());
     nextImageId.current = 1;
-  }, [focusedPane, moveTurn, setActivity, setCursor, setImageAttachments, setInputText, status.route, status.mode]);
+  }, [focusedPane, moveTurn, setActivity, setCursor, setImageAttachments, setInputText, status.route]);
 
   const respondToPermission = useCallback((choice: PermissionChoice) => {
     const proc = bridgeRef.current;

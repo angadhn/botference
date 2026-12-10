@@ -40,12 +40,11 @@ Jekyll site, and replying from a feed with an agent on your own subscription.
 
 The council is a chat in your terminal with three members: you, Claude and
 Codex. A bot can hand the floor to the other bot, so the two argue a point
-before they come back to you. A turn and token budget limits each exchange,
-and you can type to interrupt at any time.
+or work through a job before they come back to you. Hard limits stop a
+runaway exchange, and you can type to interrupt at any time.
 
-Ask for a plan, and the bots write `implementation-plan.md` and
-`checkpoint.md`. Ask for code, and the bots can start build agents and run the
-project's tests. The same council also runs as a web app in your browser
+Ask for a plan or a document, and the bots write it. Ask for code, and the
+bots start build agents, several at once, and check the result. The same council also runs as a web app in your browser
 (`botference plan --web`) and on your phone through a tunnel
 (`botference plan --share`).
 
@@ -225,8 +224,7 @@ you and the AIs all talk, like a three-person group chat. You steer the
 conversation, ask questions, push back, and direct who speaks; the bots can
 also hand each other the floor and debate directly (budgeted, and you can
 always interrupt) until they bring you a coherent proposal instead of
-conflicting opinions. When they agree on who should write the plan, the lead
-is set automatically.
+conflicting opinions.
 
 ## Quick Start
 
@@ -530,7 +528,7 @@ while it works), the model picker, per-agent **relay** buttons plus
 **relay both**, the auto-relay toggle, relay provenance ("memory reset
 12m ago · self handoff" — when that agent's session memory last
 restarted and which tier authored the handoff), and session facts
-(project, mode, lead, route). On wide desktop it is a right-hand rail;
+(project, route). On wide desktop it is a right-hand rail;
 on phones and narrow windows it slides in from the RIGHT via its own
 header toggle (the left hamburger drawer stays purely projects and
 chats), so context usage is always readable on mobile. The open chat is
@@ -1989,10 +1987,8 @@ Messages in the council panel are labelled by speaker:
 - **You** — your messages
 - **System** — the framework talking to you, not an LLM. Covers:
   - Session lifecycle (starting, relaying, or tearing down a model)
-  - Mode changes (draft started, draft complete)
   - Errors and warnings
-  - Command feedback (lead set, usage info)
-  - Deterministic file-write feedback (`implementation-plan.md`, reviewer comments, `checkpoint.md`)
+  - Command feedback (usage info)
 
 Tool activity in the council is shown as a short folded summary under the
 model response rather than a raw command/output transcript. Deliberate code
@@ -2027,9 +2023,6 @@ Mechanics:
   the floor is yours.
 - **Conciseness is enforced by measurement.** If a bot's turn exceeds ~400
   output tokens, its next prompt carries a cap nudge.
-- **Writer consensus sets the lead.** The footer has an optional
-  `writer: "@claude"|"@codex"` field. When both bots vote for the same
-  writer, the lead is set automatically (a manual `/lead` always wins).
 
 Turn-based behavior is the degenerate case of free-form: a reply with no
 handoff (no footer, no mention) simply returns the floor to you.
@@ -2060,13 +2053,10 @@ The bots never commit or push unless you asked.
 
 | Command | What it does |
 |---------|-------------|
-| `/lead @claude\|@codex` | Manually set which model writes the plan. You can also use `/lead auto` to let the bots' writer consensus decide. |
-| `/draft [rounds]` | Update the project-local `implementation-plan.md` via the lead model, with optional AI review rounds. Defaults to `2`; `/draft 0` writes the plan with no AI review, `/draft 1` does one review/revise cycle, and so on. Review rounds run in the council like free-form turns: the reviewer's footer can end rounds early (`converged` — sign-off, no revision needed) or pause the draft and hand the floor to you (`blocked`), and typing mid-draft pauses at the next round boundary. Reviewer comments are saved beside the plan in the Botference state directory. |
-| `/finalize` | Lead-only finalization. The lead addresses all active reviewer comment files, rewrites the project-local `implementation-plan.md` if needed, creates `checkpoint.md`, and archives reviewer comments under the Botference archive directory. |
 | `/fresh @claude\|@codex\|@both` | **Restart a bot with no memory of this chat.** For a session that has gone wrong — a bot stuck refusing an ordinary topic, or answering a question three turns old. Nothing is carried over: it sees only what you send next, so say the context again. The other bot keeps its memory and is told. In the browser plugin, type it into any chat box or use the `fresh` button beside `relay` in the agents panel. **Separately and automatically:** when Claude Code reports that the running model's *safeguards* declined a message (Fable 5.1 does this on some ordinary technical topics; the error names the model), this chat's Claude switches to the next model in `safeguard_fallback` in `context-budgets.json` — Opus 5.5, then Opus 5 — and retries the same message, with a note in the chat. |
 | `/relay @claude\|@codex\|@both` | Tear down a model's session, generate a structured handoff, and restart that model immediately in the current botference process. Useful when context is getting long. `@both` (alias `@all`, `/relay-both`) resets both agents at once, token-efficiently: the agent with the most context headroom authors **one** shared handoff, both fresh sessions bootstrap from it, and the restarts run in parallel. Falls back to the free mechanical handoff when both agents are too degraded to author one. |
 | `/autorelay [on\|off]` | Toggle **auto-relay**. When a model's context occupancy crosses 50% of its window, botference relays it automatically (same handoff machinery as `/relay`) before its next turn — never mid-turn or mid free-form thread. On by default; the preference is per-user (`~/.botference/settings.json`) and persists across chats and projects. In the web council, a toggle in the agents panel mirrors this. No argument flips the current state. |
-| `/new-project <title>` | Create a project and file this chat under it. Every `/project` verb is also a command of its own, which reads better as a command than as a menu: `/open-project <id>`, `/assign-project`, `/unfile-project`, `/clear-project`, `/current-project`, `/project-contents`, `/project-github`, `/archive-project`, `/unarchive-project`, `/delete-project`, `/project-from-chat`, `/activate-build`. A bare `/project <words>` that matches no project now says so loudly and shows the `/new-project` line to create it. |
+| `/new-project <title>` | Create a project and file this chat under it. Every `/project` verb is also a command of its own, which reads better as a command than as a menu: `/open-project <id>`, `/assign-project`, `/unfile-project`, `/clear-project`, `/current-project`, `/project-contents`, `/project-github`, `/archive-project`, `/unarchive-project`, `/delete-project`, `/project-from-chat`. A bare `/project <words>` that matches no project now says so loudly and shows the `/new-project` line to create it. |
 | `/projects` | List project folders under `projects/` and show the active project marker, status, priority, chat count, and next action when known. |
 | `/project [open <id>\|clear\|current\|create <title>\|create-from-chat]` | Set, clear, show, or create the current project context. The status bar and Projects panel show the selected project; `Inbox` means no project is selected. |
 | `/project assign [<session-id-prefix>] <project-id>` | File a chat under a project. Filing **this** chat moves the active context with it, because being filed into a project and then left looking at another project's plan files would be nonsense. A chat remembers its own project: once filed, saving it while some other project is open never moves it. Filing **another** saved chat rewrites that chat's session JSON (and the project index) while you stay where you are; if that chat is open in another botference process, that process wins on its next save. |
@@ -2081,7 +2071,7 @@ The bots never commit or push unless you asked.
 | `/resume [latest\|<number>\|<title>\|<session-id-prefix>]` | Restore a previously saved planning session. With a project selected, project-associated and project-local sessions are shown first, while old unassigned sessions remain visible. You can resume mid-chat — the current session is persisted on every turn, so the chat you're leaving stays recoverable via `/resume <its-id>`. Selecting a session row in the Ink Projects panel runs this command for you. |
 | `/rename <name>` (or `/rename auto`) | Name this chat. Without a name, a chat gets a short title (two to four words) written by a small model after its first exchange; `/rename auto` asks for a fresh one. The header, the chat list and the browser tab show it. |
 | `/permissions` | Show the current planner write roots and any runtime grants approved for this session. |
-| `/status` | Show context usage, lead, mode, and session state. |
+| `/status` | Show context usage, route and session state. |
 | `/notify [on\|off]` | Toggle the desktop notification posted when the bots finish (see [Desktop notifications](#desktop-notifications)). No argument flips the current state; the preference is per-user (`~/.botference/settings.json`) and persists across chats and projects. |
 | `/agents [on\|off]` | Revoke or re-grant the Claude participant's **subagent** (Task) tool. On by default in every chat: the bots decide how to split their work. The gate is at the tool level (the CLI is not given the Task tool while revoked), not by prompt alone. A revoke persists with the chat across `/resume`; a new chat starts with the tool. Codex has no subagent facility; not available under `--claude-interactive`. |
 | `/verify [on\|off]` | When the bots mark the thread **converged**, run one more turn before the floor comes back to you: the bot that did *not* write the last claim is handed the claims and the sources the room has — and **not** the discussion — and reports each claim confirmed (with the supporting line), contradicted (with the contradicting line), or not checkable. On by default, per chat; skipped when the final message is too short to be a claim, when the room has no source, or when the other bot is not in the room. See [Adversarial review](#adversarial-review). |
@@ -2094,9 +2084,10 @@ The bots never commit or push unless you asked.
 
 ![/help output showing commands, messaging, aliases, and workflow](docs/images/help-commands.png)
 
-**Typical workflow:** discuss (the bots hand each other the floor and
-converge on a writer) → `/draft [rounds]` → iterate with human comments as
-needed → `/finalize`.
+**Typical workflow:** discuss (the bots hand each other the floor), then ask
+for what you want written or built. `/lead`, `/draft`, `/finalize` and
+`/activate-build` were removed in 2026-12; typing one says so and what to do
+instead.
 
 ### Steering — typing while the bots work
 
@@ -2561,7 +2552,7 @@ launch). Each snapshot includes:
 
 - the shared transcript
 - council panel history
-- route, lead, mode, and status state
+- route and status state
 - the active `project_id`, when the session belongs to a project
 - Claude `session_id` and Codex `thread_id` for native CLI resume
 
@@ -2703,20 +2694,15 @@ clamps drags to the starting pane, and borrows the CC renderer's terminal
 lessons for clipboard routing and exit cleanup. A full screen-buffer renderer
 remains deferred unless the lighter pane-line layer proves insufficient.
 
-![Ink input field and status line — typing @claude while lead is @codex](docs/images/ink-input-status.png)
+![Ink input field and status line (the screenshot predates 2026-12 and still shows the retired Mode and Lead fields)](docs/images/ink-input-status.png)
 
 The status line fields:
 
 | Field | Meaning |
 |-------|---------|
-| **Mode** | Current session state: `public` (normal chat), `draft` (lead writing), `review` (other model reviewing) |
-| **Lead** | Which model will write the plan when you `/draft` or `/finalize`. Set manually with `/lead` or auto-set when the bots agree on a writer. |
 | **Route** | Where your next message goes (`@all`, `@claude`, or `@codex`) |
 | **Claude / Codex** | Context usage as percentage of the model's window |
 | **Observe** | Debug observation mode (off by default) |
-
-Note: `@claude` in the input field is who you're *talking to* — the **Lead** in
-the status bar is who will *write the plan*. These are independent.
 
 > [!WARNING]
 > Claude reports a point-in-time occupancy snapshot. Codex has no native
@@ -2742,19 +2728,8 @@ In the council, the models may create and edit any file in the project, and
 run git and commit when you ask (see [Protected write approvals](#protected-write-approvals)).
 A `project.json` with `write_roots` narrows this. Notes and scratch files go in
 the Botference work directory (`botference/` in project-local mode, `work/` in
-the self-hosted layout). `/draft [rounds]` still drives the main plan-writing
-flow and updates:
-
-- the project-local `implementation-plan.md`
-- reviewer comment files beside the plan in the Botference state directory
-
-Then `/finalize` updates:
-
-- the project-local `implementation-plan.md`
-- the project-local `checkpoint.md`
-
-and archives active reviewer comments under the Botference archive directory.
-Nothing else in your repo is touched by this draft/finalize workflow.
+the self-hosted layout). Ask in the chat for a plan, and the bots write it
+where you say.
 
 **Research-plan mode** (`./botference research-plan`) — ⚠️ *Experimental.*
 Structured planning with `prompts/plan.md` and `.claude/agents/plan.md`,

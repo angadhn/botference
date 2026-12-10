@@ -32,7 +32,7 @@ from cli_adapters import (
 from paths import BotferencePaths
 from botference import Botference, WritePermissionRequest, get_completion_context
 from room_prompts import claude_style_contract
-from ui_types import ProjectPanelState, RoomMode, StatusSnapshot
+from ui_types import ProjectPanelState, StatusSnapshot
 from render_blocks import parse_render_blocks
 from session_store import append_crash_log
 
@@ -353,8 +353,6 @@ class InkBridge:
     def set_status(self, status: StatusSnapshot) -> None:
         emit({
             "type": "status",
-            "mode": status.mode.value,
-            "lead": status.lead,
             "route": status.route,
             "project": status.project,
             "claude_pct": status.claude_percent,
@@ -426,9 +424,6 @@ class InkBridge:
                 for project in state.projects
             ],
         })
-
-    def set_mode(self, mode: RoomMode) -> None:
-        emit({"type": "mode", "mode": mode.value})
 
     def clear_panes(self) -> None:
         emit({"type": "clear_panes"})
@@ -759,7 +754,7 @@ class InputTurnQueue:
         # Mid-turn input first tries steering — injected into the active
         # bot's in-flight turn (read after its current tool call), like
         # typing in Claude Code. Falls through to the queue when the turn
-        # isn't steerable (Codex, drafts, slash commands, other targets).
+        # isn't steerable (Codex, slash commands, other targets).
         if self.is_running and not attachments:
             if self._botference.steer_active(text, self._bridge):
                 return

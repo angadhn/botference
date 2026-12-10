@@ -200,7 +200,7 @@ function AppShape({
         </Box>
       </Box>
       <Box height={1} paddingX={1}>
-        <Text color={THEME.textMuted}>Project: Inbox | Mode: public | Lead: auto</Text>
+        <Text color={THEME.textMuted}>Project: Inbox | Route: @all</Text>
       </Box>
     </Box>
   );

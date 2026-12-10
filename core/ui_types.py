@@ -8,24 +8,11 @@ receives them serialized as JSON-lines via botference_ink_bridge.py.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from enum import Enum
 from typing import Optional
-
-
-class RoomMode(str, Enum):
-    PUBLIC = "public"
-    DRAFT = "draft"
-    REVIEW = "review"
-
-
-# Every mode the room can be in — the only legal values of Botference.mode.
-ROOM_MODES = frozenset(RoomMode)
 
 
 @dataclass(frozen=True)
 class StatusSnapshot:
-    mode: RoomMode = RoomMode.PUBLIC
-    lead: str = "auto"
     route: str = "@all"
     project: str = "Inbox"
     claude_percent: Optional[float] = None

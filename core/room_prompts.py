@@ -1,11 +1,9 @@
 """
 room_prompts.py — Prompt templates for botference mode.
 
-Layered prompt composition (per plan Prompt Composition):
+Layered prompt composition:
 1. Base room preamble — "You are {name} in a shared planning room..."
 2. Free-form room protocol — footer-driven handoffs between the bots
-3. Writer preamble — lead drafting to temp artifact
-4. Reviewer preamble — review/critique instructions
 """
 
 from __future__ import annotations
@@ -93,7 +91,6 @@ def project_skill_context(model: str, roots: list[str | Path]) -> str:
 FREE_FORM_FOOTER_SCHEMA = (
     '{"status": "continuing|converged|blocked", '
     '"next": "@claude|@codex|@user", '
-    '"writer": "@claude|@codex (optional)", '
     '"summary": "one-line state update"}'
 )
 
@@ -119,9 +116,6 @@ def free_form_protocol(name: str, other: str) -> str:
         "converged.\n"
         '- "status": "converged" when you both agree, "blocked" when you '
         'cannot make progress without the user, otherwise "continuing".\n'
-        '- "writer": include it only once you have a view on who should '
-        "draft the implementation plan. When you both name the same writer, "
-        "the lead is set automatically (the user can override with /lead).\n"
         "Discussion discipline:\n"
         f"- Do not agree with {other} without adding something new — if you "
         "have nothing to add, mark converged and hand to @user.\n"
@@ -850,80 +844,4 @@ def room_preamble(name: str, other: str, writable_roots: str = "(unspecified)",
         f"Be concise and constructive. Focus on architecture and "
         f"design decisions.\n"
         + WRITING_STYLE_RULE
-    )
-
-
-# -- Writer -----------------------------------------------------------------
-
-PLAN_ONLY_SUFFIX = (
-    "\nReturn only the document markdown — do not append the room footer; "
-    "your response is written to a file verbatim."
-)
-
-WRITER_PREAMBLE = (
-    "You are the designated plan writer. Draft a complete "
-    "implementation plan based on the discussion so far.\n"
-    "Format as clean markdown. This is a draft for review — "
-    "no files will be written yet."
-    + PLAN_ONLY_SUFFIX
-)
-
-def reviewer_preamble(lead_name: str, draft_text: str) -> str:
-    """Review/critique instructions for the non-lead model."""
-    return (
-        f"Review this implementation plan draft from {lead_name}:\n\n"
-        f"{draft_text}\n\n"
-        f"Identify gaps, risks, or misalignments with the discussion. "
-        f"Be constructive and specific. Do not rewrite the plan. "
-        f"Return review comments as markdown, then end with the room footer:\n"
-        f"{FREE_FORM_FOOTER_SCHEMA}\n"
-        '- "status": "converged" if the plan is sound as-is and needs no '
-        "revision (your comments will be recorded but no revise turn runs).\n"
-        '- "status": "blocked" with "next": "@user" if a decision only the '
-        "user can make is required before revising.\n"
-        f'- otherwise "continuing" with "next": "@{lead_name.lower()}".'
-    )
-def revision_from_plan_preamble(current_plan: str, reviewer_name: str,
-                                review_text: str, round_number: int) -> str:
-    """Revise an existing plan using reviewer feedback."""
-    return (
-        f"You are revising round {round_number} of the implementation plan.\n\n"
-        f"Current implementation plan:\n\n{current_plan}\n\n"
-        f"{reviewer_name} left these review comments:\n\n{review_text}\n\n"
-        "Rewrite the implementation plan as a complete markdown document. "
-        "Address all valid reviewer comments, preserve good existing structure, "
-        "and keep the thread metadata and task list coherent."
-        + PLAN_ONLY_SUFFIX
-    )
-
-
-def finalize_plan_preamble(current_plan: str, review_bundle: str) -> str:
-    """Finalize the plan after draft rounds and reviewer comments."""
-    return (
-        "Produce the final implementation plan as a complete markdown document.\n\n"
-        f"Current implementation plan:\n\n{current_plan}\n\n"
-        "Reviewer comments collected during draft rounds:\n\n"
-        f"{review_bundle}\n\n"
-        "Ensure every reviewer comment is either addressed in the plan or "
-        "explicitly resolved by the plan structure. Return only the final "
-        "implementation plan markdown."
-        + PLAN_ONLY_SUFFIX
-    )
-
-
-def checkpoint_preamble(final_plan_text: str) -> str:
-    """Generate checkpoint markdown from the finalized plan."""
-    return (
-        "Generate checkpoint.md for the finalized implementation plan below.\n\n"
-        f"{final_plan_text}\n\n"
-        "Return clean markdown matching the checkpoint template structure:\n"
-        "- Thread\n"
-        "- Last updated\n"
-        "- Last agent\n"
-        "- Status\n"
-        "- Knowledge State table\n"
-        "- Last Reflection\n"
-        "- Next Task\n"
-        "Be concise and derive the next task from the current plan."
-        + PLAN_ONLY_SUFFIX
     )

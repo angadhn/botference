@@ -60,19 +60,6 @@ class BotferencePaths:
             return self.work_dir
         return self.work_dir / "scratch" / sanitize_component(session_id)
 
-    def scratch_file(
-        self, name: str, session_id: str = "", *, scope: str = "",
-    ) -> Path:
-        """A named scratch file for one chat, optionally under a scope slug.
-
-        `scope` separates the same filename in two planning scopes (a project
-        vs. Inbox) within one chat, which can switch scopes with /project.
-        """
-        base = self.session_scratch_dir(session_id)
-        if session_id and scope:
-            base = base / sanitize_component(scope)
-        return base / name
-
     # -- Relay handoff paths --
 
     def handoff_live_file(self, model: str, session_id: str = "") -> Path:

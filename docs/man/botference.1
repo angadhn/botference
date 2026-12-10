@@ -62,8 +62,7 @@ browser annotator called Discuss (\fBdiscuss\fR), document review
 .PP
 The council puts you, Claude Code, and Codex in one terminal room. The bots debate
 each other in free-form exchanges \- handing the floor back and forth on a
-budget \- while you steer, until the council converges on an
-implementation plan written by an agreed lead.
+budget \- while you steer, until the council converges or the work is done.
 .PP
 Planning sessions are persistent: chats are saved, resumable, and can be
 filed under projects. Pre-existing native Claude Code chats can be adopted
@@ -523,8 +522,7 @@ argument; /archive list shows what is already archived.
 creates a project and files this chat under it. Every /project verb is also
 a hyphenated command: /open-project, /assign-project, /unfile-project,
 /clear-project, /current-project, /project-contents, /project-github,
-/archive-project, /unarchive-project, /delete-project, /project-from-chat,
-/activate-build.
+/archive-project, /unarchive-project, /delete-project, /project-from-chat.
 .TP
 .B /project unfile [<session-id-prefix>]
 Take a chat out of its project without deleting anything: the transcript,
@@ -570,10 +568,9 @@ rolls into a fresh Inbox chat. With no picker to confirm, only the exact
 id is accepted. Alias: \fB/delete-project\fR. The web council sidebar
 offers it as "delete project..." in each project block.
 .TP
-.B /lead /draft /finalize
-Planning: set (or let the bots vote on) the plan writer, draft
-implementation-plan.md with AI review rounds, and finalize with a
-checkpoint.
+.B /lead /draft /finalize /activate-build
+Removed in 2026-12. Typing one says so; ask the bots in the chat for a plan
+or a build instead.
 .PP
 Bots can delegate generative artwork with \fBsummon: [imagegen] <brief>\fR.
 This selects a Codex builder with native image generation, using the room's

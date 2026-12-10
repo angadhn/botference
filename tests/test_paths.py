@@ -204,16 +204,6 @@ class TestSessionScratchPaths:
             tmp_path / "work" / "handoff-codex.md",
         ]
 
-    def test_scratch_file_separates_planning_scopes(self, tmp_path):
-        p = self._paths(tmp_path)
-        scratch = tmp_path / "work" / "scratch" / "aaa-111"
-        assert p.scratch_file(
-            "implementation-plan.md", "aaa-111", scope="alpha",
-        ) == scratch / "alpha" / "implementation-plan.md"
-        assert p.scratch_file(
-            "implementation-plan.md", "aaa-111", scope="_global",
-        ) == scratch / "_global" / "implementation-plan.md"
-
     def test_session_id_is_reduced_to_one_safe_component(self, tmp_path):
         p = self._paths(tmp_path)
         # The id arrives from a JSON payload another process wrote.

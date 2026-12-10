@@ -14,9 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "core"))
 from handoff import (
     REQUIRED_FRONTMATTER_KEYS,
     REQUIRED_HEADINGS,
-    VALID_LEADS,
     VALID_MODELS,
-    VALID_ROOM_MODES,
     VALID_TIERS,
     ValidationResult,
     _extract_headings,
@@ -33,8 +31,6 @@ _VALID_FM = (
     "model: claude\n"
     "session_id: sess-123\n"
     "created: 2026-03-30T12:00:00Z\n"
-    "room_mode: public\n"
-    "lead: auto\n"
     "yield_pct: 42.5\n"
     "context_tokens: 50000\n"
     "context_window: 200000\n"
@@ -141,17 +137,11 @@ class TestValidateHandoffValid:
         text = VALID_HANDOFF.replace("model: claude", "model: codex")
         assert validate_handoff(text).valid is True
 
-    def test_all_room_modes_pass(self):
-        for mode in VALID_ROOM_MODES:
-            text = VALID_HANDOFF.replace("room_mode: public", f"room_mode: {mode}")
-            result = validate_handoff(text)
-            assert result.valid is True, f"mode {mode}: {result.errors}"
-
-    def test_all_leads_pass(self):
-        for lead in VALID_LEADS:
-            text = VALID_HANDOFF.replace("lead: auto", f"lead: {lead}")
-            result = validate_handoff(text)
-            assert result.valid is True, f"lead {lead}: {result.errors}"
+    def test_a_handoff_with_the_removed_room_mode_and_lead_still_passes(self):
+        # written before the plan flow was removed (2026-12)
+        text = VALID_HANDOFF.replace(
+            "yield_pct:", "room_mode: draft\nlead: @codex\nyield_pct:")
+        assert validate_handoff(text).valid is True
 
     def test_all_tiers_pass(self):
         for tier in VALID_TIERS:
@@ -193,30 +183,19 @@ class TestValidateHandoffFrontmatterErrors:
         assert any("model" in e for e in result.errors)
 
     def test_missing_multiple_keys(self):
-        text = VALID_HANDOFF.replace("model: claude\n", "").replace("lead: auto\n", "")
+        text = VALID_HANDOFF.replace("model: claude\n", "").replace(
+            "session_id: sess-123\n", "")
         result = validate_handoff(text)
         assert result.valid is False
         errs = " ".join(result.errors)
         assert "model" in errs
-        assert "lead" in errs
+        assert "session_id" in errs
 
     def test_invalid_model(self):
         text = VALID_HANDOFF.replace("model: claude", "model: gpt4")
         result = validate_handoff(text)
         assert result.valid is False
         assert any("model" in e and "gpt4" in e for e in result.errors)
-
-    def test_invalid_room_mode(self):
-        text = VALID_HANDOFF.replace("room_mode: public", "room_mode: secret")
-        result = validate_handoff(text)
-        assert result.valid is False
-        assert any("room_mode" in e for e in result.errors)
-
-    def test_invalid_lead(self):
-        text = VALID_HANDOFF.replace("lead: auto", "lead: @gpt")
-        result = validate_handoff(text)
-        assert result.valid is False
-        assert any("lead" in e for e in result.errors)
 
     def test_invalid_generation_tier(self):
         text = VALID_HANDOFF.replace("generation_tier: self", "generation_tier: auto")
@@ -290,8 +269,6 @@ class TestBuildFrontmatter:
             model="claude",
             session_id="sess-abc",
             created="2026-03-30T12:00:00Z",
-            room_mode="public",
-            lead="auto",
             yield_pct=55.3,
             context_tokens=80000,
             context_window=200000,
@@ -310,8 +287,6 @@ class TestBuildFrontmatter:
             model="codex",
             session_id="thread-xyz",
             created="2026-03-30T14:00:00Z",
-            room_mode="caucus",
-            lead="@codex",
             yield_pct=0,
             context_tokens=10000,
             context_window=128000,
@@ -324,7 +299,7 @@ class TestBuildFrontmatter:
     def test_starts_and_ends_with_fences(self):
         fm_text = build_frontmatter(
             model="claude", session_id="s", created="t",
-            room_mode="public", lead="auto", yield_pct=0,
+            yield_pct=0,
             context_tokens=0, context_window=100000,
             generation_tier="self",
         )
@@ -337,7 +312,7 @@ class TestBuildFrontmatter:
 
 class TestSchemaConstants:
     def test_required_keys_count(self):
-        assert len(REQUIRED_FRONTMATTER_KEYS) == 9
+        assert len(REQUIRED_FRONTMATTER_KEYS) == 7
 
     def test_required_headings_count(self):
         assert len(REQUIRED_HEADINGS) == 11
