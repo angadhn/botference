@@ -1111,3 +1111,126 @@ body.agents-open #agents-panel { transform: translateX(0) }
 /* One view over the same project/source/output store used by Discuss. */
 .network-nav { display:block; margin:8px 14px; padding:10px 12px; border:1px solid var(--line); border-radius:8px; color:var(--accent); text-decoration:none; font-size:13px; }
 .network-nav:hover { text-decoration:underline; }
+
+/* ── summon brief rows and the detail card ───────────────────
+   A bot's `summon:` blocks (often 1,500+ characters) are one compact row in
+   the reply; the whole brief opens in a card on click (a popover beside the
+   row, a bottom sheet on a phone). */
+.summon-row { display: flex; align-items: baseline; gap: .55rem; width: 100%; min-width: 0;
+  margin: .35rem 0; padding: .4rem .65rem; text-align: left; cursor: pointer;
+  font: .8rem/1.4 var(--sans); color: var(--fg);
+  background: color-mix(in srgb, var(--agent) 8%, var(--card));
+  border: 1px solid var(--card-line); border-left: 3px solid color-mix(in srgb, var(--agent) 70%, transparent);
+  border-radius: 8px }
+.summon-row:hover { border-color: color-mix(in srgb, var(--agent) 50%, var(--card-line)) }
+.summon-row:focus-visible, .agent-title:focus-visible, .ps-pill:focus-visible, .ps-chev:focus-visible {
+  outline: 2px solid var(--accent, var(--agent)); outline-offset: 2px }
+.sr-kind { flex: none; font: 700 .64rem var(--sans); text-transform: uppercase; letter-spacing: .07em; color: var(--agent) }
+.sr-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+.sr-chev { flex: none; color: var(--muted) }
+.msg.system.summon-note { font-size: .72rem; opacity: .75 }
+.msg.agent .agent-brief { overflow: hidden; display: block }
+.agent-title { display: block; max-width: 100%; padding: 0; border: 0; background: none; cursor: pointer;
+  font: inherit; color: var(--fg); text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+.agent-title:hover { text-decoration: underline }
+#detail { position: fixed; z-index: 40; overflow-y: auto; box-sizing: border-box;
+  background: var(--card); color: var(--fg); border: 1px solid var(--card-line); border-radius: 12px;
+  box-shadow: var(--shadow); padding: .8rem 1rem 1rem; font: .9rem/1.6 var(--sans) }
+#detail[hidden], #detail-scrim[hidden] { display: none }
+#detail:focus { outline: none }
+#detail-scrim { position: fixed; inset: 0; z-index: 39; background: rgba(0, 0, 0, .35) }
+#detail.sheet { inset: auto 0 0 0; width: auto; max-height: 82vh; border-radius: 16px 16px 0 0;
+  border-width: 1px 0 0; padding-bottom: calc(1rem + env(safe-area-inset-bottom)); z-index: 41 }
+.dt-head { display: flex; justify-content: space-between; align-items: center }
+.dt-kind { font: 700 .66rem var(--sans); text-transform: uppercase; letter-spacing: .08em; color: var(--agent) }
+.dt-close { border: 0; background: none; color: var(--muted); font-size: 1.5rem; line-height: 1; cursor: pointer;
+  min-width: 36px; min-height: 36px }
+.dt-title { margin: .1rem 0 .5rem; font: 600 1rem/1.4 var(--sans); color: var(--heading) }
+.dt-facts { display: grid; grid-template-columns: auto 1fr; gap: .15rem .8rem; margin: 0 0 .6rem;
+  font-size: .78rem; color: var(--muted) }
+.dt-facts dt { font-weight: 600 } .dt-facts dd { margin: 0; color: var(--fg); overflow-wrap: anywhere }
+.dt-brief, .dt-report { font-size: .86rem; border-top: 1px solid var(--card-line); padding-top: .5rem }
+.dt-sub { margin: .8rem 0 0; font: 700 .66rem var(--sans); text-transform: uppercase; letter-spacing: .08em; color: var(--muted) }
+
+/* ── two summoners side by side ──────────────────────────────
+   A round where BOTH bots have summoned agents: the pair is two equal
+   columns (each: the bot's reply, then its agents' cards), a thin shared
+   header over them. Below ~900px of chat width the blocks stack. */
+#chat { container: chat / inline-size }
+.round-pair { display: flex; flex-direction: column; gap: .6rem; min-width: 0 }
+.pair-head { font: 600 .78rem var(--sans); color: var(--muted); padding: .35rem .2rem;
+  border-bottom: 1px solid var(--card-line); font-variant-numeric: tabular-nums }
+.pair-cols { display: grid; grid-template-columns: minmax(0, 1fr); gap: 1rem; align-items: start }
+.pair-col { display: flex; flex-direction: column; gap: .6rem; min-width: 0 }
+.pair-col > .msg { max-width: none }
+.round-pair .pair-col > .msg:is(.claude, .codex) > .body { overflow: hidden; display: -webkit-box;
+  -webkit-box-orient: vertical; -webkit-line-clamp: 5; line-clamp: 5 }
+.round-pair .pair-col > .msg.expanded > .body { display: block; -webkit-line-clamp: unset }
+.reply-more { display: block; margin: .2rem 0 0; background: none; border: 0; padding: .2rem 0;
+  color: var(--muted); font: .74rem var(--sans); cursor: pointer }
+.reply-more:hover { text-decoration: underline }
+.reply-more[hidden] { display: none }
+.pair-col .msg.agent .agent-head { min-width: 0 }
+.pair-col .msg.agent .agent-by, .pair-col .msg.agent .agent-sep:has(+ .agent-by) { display: none }
+.pair-col .msg.agent .agent-title { font-weight: 600 }
+.pair-col .msg.agent .body { max-height: 9rem; overflow: auto }
+.msg.agent.waiting { opacity: .75 }
+.msg.agent .agent-status.waiting { font-style: italic }
+@container chat (min-width: 901px) {
+  .round-pair { width: min(1120px, calc(100cqw - 2.4rem)); position: relative; left: 50%;
+    transform: translateX(-50%) }
+  .pair-cols { grid-template-columns: repeat(2, minmax(0, 1fr)) }
+}
+
+/* ── the status strip: both lanes at a glance (phones; wide screens only
+   when the pair has scrolled out of sight) ── */
+#pair-strip { flex: none; z-index: 5; background: var(--card); border-bottom: 1px solid var(--card-line);
+  padding: .35rem .7rem .45rem; font: .74rem var(--sans); min-width: 0 }
+#pair-strip[hidden] { display: none }
+.ps-line { display: flex; align-items: center; gap: .5rem; min-width: 0 }
+.ps-sentence { flex: 1; min-width: 0; font-weight: 600; color: var(--heading);
+  line-height: 1.35 }
+.ps-chev { flex: none; width: 32px; height: 32px; margin: -.25rem -.3rem -.25rem 0; border: 0;
+  background: none; color: var(--muted); cursor: pointer; display: grid; place-items: center }
+.ps-chev svg { width: 18px; height: 18px; transition: transform .15s }
+#pair-strip[data-mode="collapsed"] .ps-chev svg { transform: rotate(180deg) }
+.ps-lanes { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .5rem; margin-top: .3rem }
+.ps-lane { display: flex; flex-direction: column; gap: .2rem; min-width: 0 }
+.ps-who { display: flex; align-items: center; gap: .3rem; font: 700 .62rem var(--sans);
+  text-transform: uppercase; letter-spacing: .06em }
+.ps-lane[data-who="claude"] .ps-who { color: var(--claude) }
+.ps-lane[data-who="codex"] .ps-who { color: var(--codex) }
+.ps-who .avatar { width: 16px; height: 16px; flex: none }
+.ps-who .avatar svg { width: 60%; height: 60% }
+.ps-pill { display: flex; align-items: center; gap: .35rem; width: 100%; min-width: 0; min-height: 28px;
+  padding: .15rem .4rem; text-align: left; cursor: pointer; font: .7rem var(--sans); color: var(--fg);
+  background: var(--rail); border: 1px solid var(--card-line); border-radius: 999px }
+.ps-lane[data-who="claude"] .ps-pill { border-left: 3px solid var(--claude) }
+.ps-lane[data-who="codex"] .ps-pill { border-left: 3px solid var(--codex) }
+.ps-mark { flex: none; width: 10px; text-align: center; font-size: .68rem; line-height: 1 }
+.ps-pill[data-state="running"] .ps-mark { height: 8px; width: 8px; border-radius: 50%; background: var(--ok); margin: 0 1px }
+.ps-pill[data-state="waiting"] .ps-mark { height: 8px; width: 8px; border-radius: 50%; border: 1.5px solid var(--muted); margin: 0 1px; box-sizing: border-box }
+.ps-pill[data-state="done"] .ps-mark { color: var(--ok) }
+.ps-pill[data-state="failed"] .ps-mark { color: var(--bad) }
+.ps-pill[data-state="cancelled"] .ps-mark { color: var(--muted) }
+.ps-t { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+.ps-time { flex: none; color: var(--muted); font-variant-numeric: tabular-nums }
+.ps-time:empty { display: none }
+.ps-more { font-size: .68rem; color: var(--muted); padding-left: .4rem }
+@media (prefers-reduced-motion: no-preference) {
+  .ps-pill[data-state="running"] .ps-mark { animation: ps-pulse 1.6s ease-in-out infinite }
+}
+@keyframes ps-pulse { 50% { opacity: .35 } }
+
+/* by-runner: one bot summoned agents that run on BOTH harnesses — its reply
+   stays once, full width; the agents below it are two columns, by harness */
+.replies.runner-pair { border-left: 0; padding-left: 0; margin-left: 0; gap: .5rem }
+.pair-col-head { display: flex; align-items: center; gap: .4rem; font: 700 .68rem var(--sans);
+  text-transform: uppercase; letter-spacing: .06em; padding-bottom: .2rem }
+.pair-col-head .avatar { width: 20px; height: 20px; flex: none }
+.pair-col-head .avatar svg { width: 60%; height: 60% }
+.pair-col[data-who="claude"] > .pair-col-head { color: var(--claude) }
+.pair-col[data-who="codex"] > .pair-col-head { color: var(--codex) }
+.replies.runner-pair .pair-col[data-who="claude"] { border-top: 2px solid color-mix(in srgb, var(--claude) 60%, transparent); padding-top: .4rem }
+.replies.runner-pair .pair-col[data-who="codex"] { border-top: 2px solid color-mix(in srgb, var(--codex) 60%, transparent); padding-top: .4rem }
+.ps-lanes:has(.ps-lane:only-child) { grid-template-columns: minmax(0, 1fr) }

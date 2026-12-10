@@ -2077,6 +2077,220 @@ test('build card: Esc ends it as "cancelled", live and after a reload; a finishe
   assert.ok(!doc.querySelector('.msg.agent.working'), 'no clock left running');
 });
 
+// ---------------------------------------- summoners side by side, brief rows, status strip
+
+test('brief rule: the page splits `summon:` blocks the way core/summon.py parse_summon_requests does', () => {
+  // expected values are what the Python parser returns for the same texts
+  const cases = [
+    ['Sure.\nsummon: [ui] Build the page. Use tokens.\nIt continues here.\n\nAfter.', ['[ui] Build the page. Use tokens. It continues here.']],
+    ['Plan.\n\nsummon: [logic] Fix the parser.\nsummon: Write docs for it.\n\nDone.', ['[logic] Fix the parser.', 'Write docs for it.']],
+    ['Go.\nsummon: Do the thing.\n{"status": "continue", "next": "@user", "summary": "x"}', ['Do the thing.']],
+    ['Look:\n```\nsummon: not a brief\n```\nsummon: Real one.', ['Real one.']],
+    ['summon: Same.\n\nsummon: Same.\n\nsummon:\n\nsummon: **Bold one**', ['Same.', 'Bold one']],
+  ];
+  const src = fs.readFileSync(path.join(HOME, 'frontends', 'council', 'assets', 'app.js'), 'utf8');
+  assert.match(src, /parse_summon_requests/, 'the mirror says what it mirrors');
+  return import('node:vm').then(vm => {
+    // pull the pure functions out of the IIFE source: they depend on nothing else
+    const grab = n => { const a = src.indexOf(n); return src.slice(a, src.indexOf('\n  }\n', a) + 4); };
+    const code = ['const SUMMON_LINE_RE', 'const SUMMON_MARKER_RE', 'const SUMMON_TAG_RE', 'const FENCE_SPAN_RE']
+      .map(n => src.slice(src.indexOf(n), src.indexOf('\n', src.indexOf(n)) + 1)).join('') +
+      grab('function unwrapLine') + grab('function summonBlocks') +
+      'const summonBriefs = text => summonBlocks(text).filter(b => b.counted).map(b => b.brief);';
+    const ctx = vm.createContext({});
+    vm.runInContext(code + ';this.summonBriefs = summonBriefs; this.summonBlocks = summonBlocks;', ctx);
+    for (const [text, want] of cases) assert.deepEqual([...ctx.summonBriefs(text)], want, text);
+    // display: the block's lines, the tag and a duplicate that is shown but not counted
+    const b = ctx.summonBlocks('x\nsummon: [ui] A.\nmore\n\nsummon: B.\n\nsummon: B.');
+    assert.equal(JSON.stringify(b.map(x => [x.start, x.end, x.tag, x.counted])), JSON.stringify([[1, 2, 'ui', true], [4, 4, '', true], [6, 6, '', false]]));
+  });
+});
+
+const HARNESS_SKIP = { skip: HAPPY ? false : 'happy-dom not installed (cd tests && npm install)' };
+const agentMeta = (n, who, extra = {}) => ({ id: `s9:agent:${n}`, card: 'report', summoned_by: who, parent_stream_id: `p:${who}:1`,
+  cli: who, label: who === 'claude' ? 'Claude Opus 5.5 (high)' : 'GPT-5.6 Sol (high)', brief: `Task number ${n}. It goes on and on.`, status: 'working', elapsed_s: 0, ...extra });
+const sendAgent = (C, m, status, text = 'building…') => C.handle({ type: 'room', speaker: 'agent', text, stream_id: `${m.id}:card`, agent: { ...m, status, elapsed_s: 7 } });
+const bothSummon = C => {
+  C.handle({ type: 'user_echo', text: 'go' });
+  C.handle({ type: 'room', speaker: 'claude', text: 'mine\n\nsummon: Task number 1. It goes on and on.', stream_id: 'p:claude:1' });
+  C.handle({ type: 'room', speaker: 'codex', text: 'mine too\n\nsummon: Task number 3. It goes on and on.', stream_id: 'p:codex:1' });
+};
+
+test('round layout (page): both bots summoning pair up, one bot stays single, waiting is never running (happy-dom)', HARNESS_SKIP, async t => {
+  const { doc, C } = await mkHarness(t);
+  C.handle({ type: 'hello', bridge_id: 'b1' }); C.handle({ type: 'replay_done' });
+  assert.deepEqual([...C.ROUND_LAYOUTS], ['single', 'paired-by-summoner', 'paired-by-runner']);
+  const R = (who, ...agents) => ({ who, agents });
+  assert.equal(C.deriveRoundLayout([]), 'single');
+  assert.equal(C.deriveRoundLayout([R('claude', 'claude', 'claude')]), 'single', 'two agents on one harness: no pair');
+  assert.equal(C.deriveRoundLayout([R('claude', 'claude'), R('codex')]), 'single');
+  assert.equal(C.deriveRoundLayout([R('claude', 'claude'), R('codex', 'codex')]), 'paired-by-summoner');
+  assert.equal(C.deriveRoundLayout([R('claude', 'claude', 'codex')]), 'paired-by-runner');
+  assert.equal(C.deriveRoundLayout([R('codex', 'claude'), R('codex', 'codex')]), 'paired-by-runner', 'the wake reply counts in the same round');
+  assert.equal(C.deriveRoundLayout([R('claude', 'claude', 'codex'), R('codex', 'codex')]), 'paired-by-summoner');
+  // the setter: one value from the list; a pair never goes back
+  const anchor = doc.createElement('div');
+  assert.equal(C.setRoundLayout(anchor, 'sideways'), false);
+  assert.equal(C.setRoundLayout(anchor, 'paired-by-runner'), true);
+  assert.equal(C.setRoundLayout(anchor, 'single'), false);
+  assert.equal(C.setRoundLayout(anchor, 'paired-by-summoner'), true);
+  assert.equal(C.setRoundLayout(anchor, 'paired-by-runner'), false);
+  assert.equal(anchor.dataset.roundLayout, 'paired-by-summoner');
+
+  // one bot, one agent: nothing changes
+  C.handle({ type: 'user_echo', text: 'go' });
+  C.handle({ type: 'room', speaker: 'claude', text: 'mine\n\nsummon: Task number 1. It goes on and on.', stream_id: 'p:claude:1' });
+  sendAgent(C, agentMeta(1, 'claude'), 'working');
+  assert.ok(!doc.querySelector('.round-pair'));
+  assert.equal(doc.querySelector('.msg.user').dataset.roundLayout, 'single');
+  // the other bot summons too: two columns, first summoner left
+  C.handle({ type: 'room', speaker: 'codex', text: 'mine too\n\nsummon: Task number 3. It goes on and on.', stream_id: 'p:codex:1' });
+  sendAgent(C, agentMeta(3, 'codex'), 'waiting');
+  const pair = doc.querySelector('.round-pair');
+  assert.ok(pair, 'paired');
+  assert.deepEqual([...pair.querySelectorAll('.pair-col')].map(c => c.dataset.who), ['claude', 'codex']);
+  assert.ok(pair.querySelector('.pair-col[data-who="claude"] .msg.claude'));
+  assert.ok(pair.querySelector('.pair-col[data-who="codex"] .msg.agent[data-status="waiting"]'));
+  assert.equal(pair.querySelector('.pair-head').textContent, '1 agent running: 1 from Claude · 1 waiting');
+  assert.match(pair.querySelector('.pair-col[data-who="codex"] .agent-status').textContent, /waiting to start/);
+  // a waiting agent starts; then they finish
+  sendAgent(C, agentMeta(3, 'codex'), 'working');
+  assert.equal(pair.querySelector('.pair-head').textContent, '2 agents running: 1 from Claude, 1 from Codex');
+  sendAgent(C, agentMeta(1, 'claude'), 'done', 'Built it.');
+  assert.equal(pair.querySelector('.pair-head').textContent, '1 agent running: 1 from Codex');
+  sendAgent(C, agentMeta(3, 'codex'), 'failed', 'Broke.');
+  assert.equal(pair.querySelector('.pair-head').textContent, '2 agents finished: 1 done, 1 failed');
+  // the bots' follow-ups return to the normal column, after the pair
+  C.handle({ type: 'room', speaker: 'claude', text: 'all done', stream_id: 'p:claude:2' });
+  const last = doc.getElementById('transcript').lastElementChild;
+  assert.ok(last.classList.contains('claude') && last.parentNode.id === 'transcript');
+  // a new user message starts a new round: single again; the old pair stays
+  C.handle({ type: 'user_echo', text: 'next' });
+  assert.equal([...doc.querySelectorAll('.msg.user')].pop().dataset.roundLayout, 'single');
+  assert.ok(doc.querySelector('.round-pair'));
+});
+
+test('round layout: a restored chat gets the same layout from the stored messages (happy-dom)', HARNESS_SKIP, async t => {
+  const { doc, C } = await mkHarness(t);
+  C.handle({ type: 'hello', bridge_id: 'b1' }); C.handle({ type: 'replay_done' });
+  const m = (n, w, st, x = {}) => ({ speaker: 'agent', text: 't', agent: { ...agentMeta(n, w, x), status: st, elapsed_s: 9 } });
+  C.handle({ type: 'restore', entries: [
+    { speaker: 'user', text: 'go' },
+    { speaker: 'claude', text: 'a\nsummon: Task number 1. More.' },
+    { speaker: 'codex', text: 'b\nsummon: Task number 3. More.' },
+    m(1, 'claude', 'done'), m(3, 'codex', 'failed'),
+  ] });
+  assert.ok(doc.querySelector('.round-pair'));
+  assert.equal(doc.querySelector('.pair-head').textContent, '2 agents finished: 1 done, 1 failed');
+  // no strip for a round that was never live on this page
+  assert.equal(doc.getElementById('pair-strip').hidden, true);
+  // by-runner: one bot, agents on both harnesses; its reply once, above two columns
+  C.handle({ type: 'clear_panes' });
+  C.handle({ type: 'restore', entries: [
+    { speaker: 'user', text: 'go' },
+    { speaker: 'claude', text: 'a\nsummon: [ui] One.\nsummon: [logic] Two.' },
+    { speaker: 'agent', text: 't', agent: { ...agentMeta(1, 'claude'), status: 'done', elapsed_s: 9 } },
+    { speaker: 'agent', text: 't', agent: { ...agentMeta(2, 'claude', { cli: 'codex', label: 'GPT-6 Astra (high)' }), status: 'done', elapsed_s: 9 } },
+  ] });
+  assert.equal(doc.querySelector('.msg.user').dataset.roundLayout, 'paired-by-runner');
+  const box = doc.querySelector('.replies.runner-pair');
+  assert.deepEqual([...box.querySelectorAll('.pair-col')].map(c => [c.dataset.who, c.querySelectorAll('.msg.agent').length]), [['claude', 1], ['codex', 1]]);
+  assert.equal(box.querySelector('.pair-head').textContent, '2 agents finished, all summoned by Claude: 2 done');
+  assert.equal(doc.querySelectorAll('.msg.claude').length, 1, 'the summoning reply is there once');
+  // a second summoner joins the round: columns by summoner replace the runner columns
+  C.handle({ type: 'room', speaker: 'codex', text: 'c\nsummon: Task number 3. More.', stream_id: 'p:codex:1' });
+  C.handle({ type: 'room', speaker: 'agent', text: 'x', stream_id: 'k', agent: agentMeta(3, 'codex') });
+  assert.equal(doc.querySelector('.msg.user').dataset.roundLayout, 'paired-by-summoner');
+  assert.ok(!doc.querySelector('.replies.runner-pair'));
+  assert.equal(doc.querySelectorAll('.round-pair .msg.agent').length, 3);
+});
+
+test('brief rows, the quiet note and the detail card: open, close, focus back, copy keeps the brief (happy-dom)', HARNESS_SKIP, async t => {
+  const { doc, C } = await mkHarness(t);
+  C.handle({ type: 'hello', bridge_id: 'b1' }); C.handle({ type: 'replay_done' });
+  const brief = '[ui] Rebuild the results page so the charts sit beside the table.\nKeep the tokens.\nOutput: site/results/index.html';
+  C.handle({ type: 'room', speaker: 'claude', text: `On it.\n\nsummon: ${brief}\n\n{"status": "continue", "next": "@codex", "summary": "s"}`, stream_id: 'p:claude:1' });
+  const msg = doc.querySelector('.msg.claude');
+  const row = msg.querySelector('.summon-row');
+  assert.ok(row, 'the compact row');
+  assert.equal(row.querySelector('.sr-kind').textContent, 'UI · Claude Opus');
+  assert.equal(row.querySelector('.sr-title').textContent, 'Rebuild the results page so the charts sit beside the table.');
+  assert.ok(!/Keep the tokens/.test(msg.querySelector('.body').textContent), 'the long brief is not in the reply');
+  assert.match(msg.querySelector('.body').textContent, /On it\./, 'the bot\'s prose stays');
+  assert.ok(!/"status"/.test(msg.querySelector('.body').textContent), 'the footer is not shown as JSON');
+  assert.ok(msg.getAttribute('data-raw').includes('Keep the tokens'), 'copy hands back the whole text');
+  // the system note is one quiet line
+  C.handle({ type: 'room', speaker: 'system', text: `[Claude summoned a build agent — Claude Opus 5.5 (high) — with the brief: ${brief}]` });
+  const note = doc.querySelector('.msg.summon-note');
+  assert.equal(note.textContent, 'Claude summoned a build agent · Claude Opus 5.5 (high)');
+  // detail card
+  assert.equal(doc.getElementById('detail').hidden, true);
+  sendAgent(C, agentMeta(1, 'claude', { brief }), 'working');
+  row.focus();
+  row.click();
+  const box = doc.getElementById('detail');
+  assert.equal(box.hidden, false);
+  assert.equal(C.state.detailFor, row);
+  assert.match(box.textContent, /Keep the tokens/);
+  assert.match(box.querySelector('.dt-facts').textContent, /Claude Opus 5\.5 \(high\)/);
+  assert.match(box.querySelector('.dt-facts').textContent, /site\/results\/index\.html/);
+  assert.ok(!box.querySelector('.dt-report'), 'no report while it works');
+  // it finishes: the open card gains the report
+  sendAgent(C, agentMeta(1, 'claude', { brief }), 'done', 'All built.');
+  assert.match(box.querySelector('.dt-report').textContent, /All built\./);
+  // Esc closes and the row has focus again
+  doc.dispatchEvent(new (doc.defaultView.KeyboardEvent)('keydown', { key: 'Escape', bubbles: true }));
+  assert.equal(box.hidden, true);
+  assert.equal(C.state.detailFor, null);
+  assert.equal(doc.activeElement, row);
+  // the card's own title opens the same detail; the close button closes it
+  doc.querySelector('.agent-title').click();
+  assert.equal(box.hidden, false);
+  box.querySelector('.dt-close').click();
+  assert.equal(box.hidden, true);
+  // the setter refuses anything that is not a row or a title
+  assert.equal(C.setDetailFor(doc.body), false);
+});
+
+test('status strip: lanes follow the pair, one named mode, final tally stays until the owner acts (happy-dom)', HARNESS_SKIP, async t => {
+  const { doc, C } = await mkHarness(t);
+  C.handle({ type: 'hello', bridge_id: 'b1' }); C.handle({ type: 'replay_done' });
+  const strip = doc.getElementById('pair-strip');
+  assert.deepEqual([...C.STRIP_MODES], ['hidden', 'expanded', 'collapsed']);
+  assert.equal(C.setStripMode('collapsed'), false, 'a hidden strip never opens collapsed');
+  assert.equal(C.setStripMode('minimised'), false);
+  bothSummon(C);
+  sendAgent(C, agentMeta(1, 'claude'), 'working');
+  sendAgent(C, agentMeta(2, 'claude', { brief: 'Second one. Long.' }), 'working');
+  sendAgent(C, agentMeta(3, 'codex'), 'waiting');
+  assert.equal(strip.hidden, false);
+  assert.equal(strip.dataset.mode, 'expanded');
+  assert.equal(strip.querySelector('.ps-sentence').textContent, '2 agents running: 2 from Claude · 1 waiting');
+  assert.deepEqual([...strip.querySelectorAll('.ps-lane')].map(l => l.dataset.who), ['claude', 'codex']);
+  assert.deepEqual([...strip.querySelectorAll('.ps-lane[data-who="codex"] .ps-pill')].map(p => p.dataset.state), ['waiting']);
+  assert.deepEqual([...strip.querySelectorAll('.ps-lane[data-who="claude"] .ps-pill')].map(p => p.dataset.state), ['running', 'running']);
+  // more than three pills: "+N"
+  for (let n = 4; n <= 6; n++) sendAgent(C, agentMeta(n, 'claude', { brief: `Extra ${n}. Long.` }), 'working');
+  assert.equal(strip.querySelector('.ps-lane[data-who="claude"] .ps-more').textContent, '+2');
+  // the chevron collapses to the one sentence, and opens again
+  strip.querySelector('.ps-chev').click();
+  assert.equal(strip.dataset.mode, 'collapsed');
+  assert.ok(!strip.querySelector('.ps-lanes'));
+  strip.querySelector('.ps-chev').click();
+  assert.equal(strip.dataset.mode, 'expanded');
+  // everything finishes: the tally stays, even through a tap on the strip itself
+  for (const n of [1, 2, 4, 5, 6]) sendAgent(C, agentMeta(n, 'claude', n === 1 ? {} : { brief: n === 2 ? 'Second one. Long.' : `Extra ${n}. Long.` }), 'done', 'ok');
+  sendAgent(C, agentMeta(3, 'codex'), 'cancelled', 'no');
+  assert.equal(strip.hidden, false);
+  assert.equal(strip.querySelector('.ps-sentence').textContent, '6 agents finished: 5 done, 1 cancelled');
+  strip.dispatchEvent(new (doc.defaultView.Event)('pointerdown', { bubbles: true }));
+  assert.equal(strip.hidden, false, 'a tap on the strip is not "away"');
+  // the owner acts elsewhere: it goes
+  doc.dispatchEvent(new (doc.defaultView.Event)('wheel', { bubbles: true }));
+  assert.equal(strip.hidden, true);
+  assert.ok(doc.querySelector('.round-pair'), 'the stacked record stays in the chat');
+});
+
 test('hash routing: opening/switching a chat writes #/chat/<id>; a hashed link restores it; unknown ids fall back',
   { skip: HAPPY ? false : 'happy-dom not installed (cd tests && npm install)' }, async t => {
   const { w, C, wsUrls } = await mkHarness(t);

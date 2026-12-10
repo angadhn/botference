@@ -78,6 +78,9 @@
     <button id="noauth-x" aria-label="dismiss warning">dismiss</button>
   </div>
 
+  <!-- both bots' agents at a glance, pinned over the chat (phones; desktop when the pair is scrolled away) -->
+  <div id="pair-strip" hidden></div>
+
   <div id="chat" tabindex="-1">
     <div id="empty">
       <div class="empty-marks" aria-hidden="true"></div>
@@ -88,6 +91,9 @@
     </div>
     <div id="transcript" class="chat-col" aria-live="polite"></div>
   </div>
+
+  <div id="detail-scrim" hidden></div>
+  <div id="detail" role="dialog" aria-label="build agent brief" tabindex="-1" hidden></div>
 
   <button id="jump" hidden>↓ latest</button>
   <div id="sync" hidden>syncing…</div>

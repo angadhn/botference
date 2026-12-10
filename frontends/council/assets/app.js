@@ -27,6 +27,7 @@
     ptasksSec: $('ptasks-sec'), ptasksBody: $('ptasks-body'),
     ptasksMeta: $('ptasks-meta'), ptasksFold: $('ptasks-fold'),
     presendWarn: $('presend-warn'),
+    strip: $('pair-strip'), detail: $('detail'), detailScrim: $('detail-scrim'),
     avatars: $('avatars'), banner: $('noauth-banner'), bannerX: $('noauth-x'),
     chat: $('chat'), transcript: $('transcript'), empty: $('empty'), jump: $('jump'),
     input: $('input'), send: $('send'), stop: $('stop'), complete: $('complete'),
@@ -315,6 +316,10 @@
     agentMode: { claude: 'idle', codex: 'idle' }, // one of AGENT_MODES per bot; moved only by setAgentMode
     streams: {},           // key "model:stream_id" -> {el, text}
     summonTimer: null,     // the live clock on summoned agents' working cards
+    detailFor: null,       // the brief row / card title whose detail card is open, or null; moved only by setDetailFor
+    stripMode: 'hidden',   // one of STRIP_MODES; moved only by setStripMode
+    stripDismissed: null,  // the paired round whose final tally the owner has put away
+    stripSig: '', stripCols: null, pairObserved: null, pairIO: null, pairInView: true,
     ctx: FALLBACK_CTX,
     models: { claude: null, codex: null },     // current model per agent (from status)
     effort: { claude: null, codex: null },     // current reasoning effort (from status)
@@ -2113,7 +2118,11 @@
     if (bot) prose = prose.replace(TASK_SHOW_ALL, '');
     const body = div.querySelector('.body');
     body.textContent = '';
-    body.appendChild(renderMarkdown(prose));
+    // a bot's `summon:` blocks become one compact row each; the stored and
+    // copied text (data-raw, below) keeps them whole
+    const sview = bot ? summonView(prose) : null;
+    body.appendChild(renderMarkdown(sview ? sview.text : prose));
+    if (sview) placeSummonRows(body, sview, div.classList.contains('codex') ? 'codex' : 'claude');
     // A blockquote in a council message is a handed-over draft ("Suggested
     // reply: > Hi Andrew, …") — render it as its own box with its own copy,
     // like a code block in the native chat apps: one tap takes the draft,
@@ -2184,10 +2193,18 @@
     } else {
       // multi-line system output (/help, /status, resume lists) reads better
       // as a left-aligned block than a centered whisper
-      div.className = `msg system${/\n/.test(text) ? ' block' : ''}`;
-      div.innerHTML = `<div class="body">${sysFmt(text)}</div>`;
+      const sn = SUMMON_NOTE_RE.exec(String(text || ''));
+      if (sn) {
+        // the controller's note carries the whole brief a third time: one quiet line
+        div.className = 'msg system summon-note';
+        div.innerHTML = `<div class="body">${esc(sn[1])} summoned a build agent · ${esc(sn[2])}</div>`;
+      } else {
+        div.className = `msg system${/\n/.test(text) ? ' block' : ''}`;
+        div.innerHTML = `<div class="body">${sysFmt(text)}</div>`;
+      }
     }
     container().appendChild(div);
+    if (who === 'user') layoutRounds();
     noteTasks(div);
     if (!offscreen()) {
       updateEmpty();
@@ -2289,11 +2306,13 @@
     }
     const who = String((meta && meta.summoned_by) || '').toLowerCase();
     if (!AGENTS.includes(who)) return null;
-    // top-level children only: a card nested in `.replies` is never a parent
-    for (let i = root.children.length - 1; i >= 0; i--) {
-      const el = root.children[i];
-      if (el.classList.contains('msg') && el.classList.contains(who) &&
-          !el.classList.contains('tools-msg') && !el.classList.contains('agent')) return el;
+    // top-level messages only (a card nested in `.replies` is never a parent),
+    // including those a paired round moved into its columns
+    const flat = flatMessages(root);
+    for (let i = flat.length - 1; i >= 0; i--) {
+      const el = flat[i];
+      if (el.classList.contains(who) && !el.classList.contains('tools-msg') &&
+          !el.classList.contains('agent')) return el;
     }
     return null;
   }
@@ -2302,6 +2321,7 @@
   }
   function agentStatusText(meta, startMs) {
     const st = String(meta.status || 'working');
+    if (st === 'waiting') return 'waiting to start';
     if (st === 'working') {
       const secs = startMs ? (Date.now() - startMs) / 1000 : 0;
       return `working… ⏱ ${fmtClock(secs)}`;
@@ -2320,14 +2340,20 @@
   // A card moves from working to any end, or repaints where it is; it never
   // goes from one end to another, nor back to working (a late or replayed
   // "working" entry cannot revive a finished card).
-  const AGENT_CARD_STATUSES = ['working', 'done', 'failed', 'timeout', 'cancelled'];
+  //   waiting   — summoned but not started (the controller's gate is full):
+  //               it moves to working, or straight to an end (cancelled);
+  //               never shown as running. (Needs a controller entry with
+  //               status "waiting"; none is sent today.)
+  const AGENT_CARD_STATUSES = ['waiting', 'working', 'done', 'failed', 'timeout', 'cancelled'];
   function setAgentCardStatus(card, to, elapsedS) {
     const from = card.dataset.status || '';
     if (!AGENT_CARD_STATUSES.includes(to)) return false;
-    if (from && from !== 'working' && from !== to) return false;
+    if (from && from !== 'waiting' && from !== 'working' && from !== to) return false;
+    if (from === 'working' && to === 'waiting') return false;
     card.dataset.status = to;
     card.classList.toggle('working', to === 'working');
-    if (to !== 'working') card.dataset.elapsed = String(Number(elapsedS) || 0);
+    card.classList.toggle('waiting', to === 'waiting');
+    if (to !== 'working' && to !== 'waiting') card.dataset.elapsed = String(Number(elapsedS) || 0);
     const el = card.querySelector('.agent-status');
     if (el) {
       el.className = `agent-status ${to}`;
@@ -2335,6 +2361,7 @@
         Number(card.dataset.start) || 0);
     }
     if (to !== 'working') { const act = card.querySelector('.agent-act'); if (act) act.remove(); }
+    layoutRounds();
     return true;
   }
   // A card RESTORED from a saved chat (a /resume) still saying "working" can
@@ -2344,7 +2371,7 @@
   // restore they end as cancelled. A card drawn live is left alone — its end
   // comes from the controller (done, failed, timeout or cancelled).
   function endWorkingAgentCards() {
-    for (const card of container().querySelectorAll('.msg.agent[data-status="working"][data-restored]')) {
+    for (const card of container().querySelectorAll('.msg.agent[data-restored][data-status="working"], .msg.agent[data-restored][data-status="waiting"]')) {
       const start = Number(card.dataset.start) || Date.now();
       setAgentCardStatus(card, 'cancelled', (Date.now() - start) / 1000);
       card.classList.remove('streaming');
@@ -2356,6 +2383,11 @@
     if (!setAgentCardStatus(card, st, meta.elapsed_s)) return false;
     const head = card.querySelector('.agent-head');
     if (!head) return true;
+    if (st === 'working' && Number(meta.started_at) > 0) card.dataset.start = String(Math.round(Number(meta.started_at) * 1000));
+    if (meta.brief) card.dataset.brief = String(meta.brief);
+    card.dataset.label = String(meta.label || meta.model || 'build agent');
+    card.dataset.summoner = String(meta.summoned_by || '');
+    card.dataset.runner = runnerOf(meta);
     const start = Number(card.dataset.start) || 0;
     head.innerHTML =
       '<span class="agent-arrow" aria-hidden="true">↳</span>' +
@@ -2368,8 +2400,9 @@
     if (brief) {
       const b = String(meta.brief || '').replace(/\s+/g, ' ').trim();
       brief.hidden = !b;
-      brief.textContent = b ? `brief: ${b}` : '';
-      brief.title = b;
+      // the card shows the brief's short title; the whole brief is one click away
+      brief.innerHTML = b ? `<button type="button" class="agent-title" aria-haspopup="dialog" ` +
+        `title="show the whole brief">${esc(briefTitle(b))}</button>` : '';
     }
     return true;
   }
@@ -2381,6 +2414,7 @@
       const el = card.querySelector('.agent-status');
       if (el) el.textContent = agentStatusText({ status: 'working' }, Number(card.dataset.start) || 0);
     }
+    tickStrip();
     if (!any && state.summonTimer) { clearInterval(state.summonTimer); state.summonTimer = null; }
   }
   function startAgentClocks() {
@@ -2409,6 +2443,7 @@
       container().appendChild(card);   // no summoner on screen: stand alone
     }
     paintAgentHead(card, meta);
+    layoutRounds();
     if (!offscreen()) { updateEmpty(); follow(wasPinned); }
     return card;
   }
@@ -2436,7 +2471,9 @@
     const wasPinned = pinned();
     // a finished card refuses to be painted back to working, or to another end
     if (!paintAgentHead(card, meta)) return;
-    if (String(meta.status || 'working') === 'working') {
+    if (String(meta.status || 'working') === 'waiting') {
+      card.classList.remove('streaming');
+    } else if (String(meta.status || 'working') === 'working') {
       // the working card: the header says it all, the body waits for the stream
       card.classList.add('streaming');
       startAgentClocks();
@@ -2446,6 +2483,7 @@
       card.classList.remove('streaming');
       paint(card, ev.text);
       tickAgentClocks();
+      refreshDetail();
     }
     if (!offscreen()) follow(wasPinned);
   }
@@ -2474,6 +2512,556 @@
       if (act) act.textContent = '';
     }
   }
+
+  // ── summon briefs: one compact row in the reply, the whole brief on click ──
+  // The brief rule MIRRORS core/summon.py parse_summon_requests (the page and
+  // the controller must agree on what a brief is): a `summon:` line opens a
+  // brief; it continues on the lines that follow up to a blank line, a line
+  // opening with `{` (the JSON footer) or another marker line (summon, watch,
+  // ask gemini, lasso, artifact). A line in a code fence is code, an empty
+  // brief is no brief, and a brief repeated word for word is one brief.
+  const SUMMON_LINE_RE = /^summon\s*:\s*(.*)$/i;
+  const SUMMON_MARKER_RE = /^(summon|watch|ask gemini|lasso|artifact)\s*:/i;
+  const SUMMON_TAG_RE = /^\s*\[(imagegen|ui|logic)\](?:\s|$)/i;
+  const FENCE_SPAN_RE = /```[\s\S]*?(?:```|$)/g;
+  function unwrapLine(raw) {
+    let l = String(raw).trim().replace(/^`+|`+$/g, '').trim();
+    l = l.replace(/^[-*>]\s+/, '').trim();
+    return l.replace(/^\*\*(.*)\*\*$/, '$1').trim();
+  }
+  // every `summon:` block of a reply: its lines [start, end], the controller's
+  // brief (`brief`, lines joined by a space), the same lines kept apart for
+  // display (`md`), and whether the controller would run it (`counted`)
+  function summonBlocks(text) {
+    const raw = String(text == null ? '' : text).replace(/\r\n?/g, '\n');
+    const lines = raw.replace(FENCE_SPAN_RE, m => m.replace(/[^\n]/g, ' ')).split('\n');
+    const out = [], seen = new Set();
+    for (let i = 0; i < lines.length; i++) {
+      const m = SUMMON_LINE_RE.exec(unwrapLine(lines[i]));
+      if (!m) continue;
+      const parts = [m[1].trim()];
+      let end = i;
+      for (let j = i + 1; j < lines.length; j++) {
+        if (!lines[j].trim()) break;
+        const st = unwrapLine(lines[j]);
+        if (st.startsWith('{') || SUMMON_MARKER_RE.test(st)) break;
+        parts.push(st); end = j;
+      }
+      const brief = parts.filter(Boolean).join(' ').trim().replace(/^[`*_]+|[`*_]+$/g, '');
+      if (!brief) continue;
+      const counted = !seen.has(brief);
+      seen.add(brief);
+      const tag = (SUMMON_TAG_RE.exec(brief) || [])[1];
+      out.push({ start: i, end, brief, md: parts.join('\n'), tag: tag ? tag.toLowerCase() : '', counted });
+      i = end;
+    }
+    return out;
+  }
+  const summonBriefs = text => summonBlocks(text).filter(b => b.counted).map(b => b.brief);
+  // what runs each kind (core/summon.py _TASK_DEFAULTS), as the row says it
+  const SUMMON_KINDS = {
+    ui: 'UI · Claude Opus', logic: 'Logic · Codex', imagegen: 'Image · Codex',
+  };
+  const summonKind = (tag, summoner) => SUMMON_KINDS[tag] || `Build · ${capital(summoner || 'claude')}`;
+  // the short title: the brief's first sentence, tag off, one line
+  function briefTitle(brief) {
+    let t = String(brief || '').replace(/\s+/g, ' ').trim().replace(/^\[(imagegen|ui|logic)\]\s*/i, '');
+    const cut = t.search(/[.!?](\s|$)/);
+    if (cut > 0) t = t.slice(0, cut + 1);
+    return t.length > 120 ? t.slice(0, 119).trimEnd() + '…' : t;
+  }
+  const normBrief = s => String(s || '').replace(/\s+/g, ' ').trim().replace(/^[`*_]+|[`*_]+$/g, '');
+  function summonRowEl(b, summoner) {
+    const row = mk('button', 'summon-row');
+    row.type = 'button';
+    row.setAttribute('aria-haspopup', 'dialog');
+    row.dataset.brief = b.md;
+    row.dataset.summoner = summoner;
+    row.title = 'show the whole brief';
+    row.appendChild(mk('span', 'sr-kind')).textContent = summonKind(b.tag, summoner);
+    row.appendChild(mk('span', 'sr-title')).textContent = briefTitle(b.brief);
+    row.appendChild(mk('span', 'sr-chev')).textContent = '›';
+    return row;
+  }
+  const SUMMON_TOKEN = n => `⁣SUMMONROW${n}⁣`;
+  // the prose with every summon block turned into a one-line token (the
+  // stored/copied text is never touched), plus the blocks
+  function summonView(prose) {
+    const blocks = summonBlocks(prose);
+    if (!blocks.length) return null;
+    const lines = String(prose).replace(/\r\n?/g, '\n').split('\n');
+    for (let k = blocks.length - 1; k >= 0; k--) {
+      const b = blocks[k];
+      lines.splice(b.start, b.end - b.start + 1, '', SUMMON_TOKEN(k), '');
+    }
+    return { text: lines.join('\n'), blocks };
+  }
+  function placeSummonRows(body, view, summoner) {
+    view.blocks.forEach((b, k) => {
+      const tok = SUMMON_TOKEN(k);
+      for (const p of body.querySelectorAll('p, li')) {
+        if (p.textContent.trim() === tok) { p.replaceWith(summonRowEl(b, summoner)); return; }
+      }
+    });
+  }
+  // the quiet line for the controller's long system note
+  const SUMMON_NOTE_RE = /^\[(\w+) summoned a build agent — (.+?) — with the brief:[\s\S]*\]\s*$/;
+
+  // ── the detail card: one named field says which one is open ──
+  // state.detailFor is the element that opened it (a compact row, or a card's
+  // title) or null; setDetailFor is its one setter and refuses anything else.
+  function detailCardFor(opener) {
+    if (opener.matches('.agent-title')) return opener.closest('.msg.agent');
+    const brief = normBrief(opener.dataset.brief);
+    const host = opener.closest('.msg');
+    const cards = host ? [...host.querySelectorAll('.replies .msg.agent')] : [];
+    return cards.find(c => normBrief(c.dataset.brief) === brief) || null;
+  }
+  function detailData(opener) {
+    const card = detailCardFor(opener);
+    const md = opener.matches('.agent-title') ? String(card && card.dataset.brief || '') : opener.dataset.brief;
+    const brief = normBrief(md);
+    const tag = (SUMMON_TAG_RE.exec(brief) || [])[1];
+    const summoner = (card && card.dataset.summoner) || opener.dataset.summoner ||
+      (opener.closest('.msg.codex') ? 'codex' : 'claude');
+    const out = /^\s*Output\s*:\s*(.+)$/im.exec(md);
+    const st = card ? (card.dataset.status || 'working') : '';
+    return {
+      title: briefTitle(brief), kind: summonKind(tag && tag.toLowerCase(), summoner),
+      md: md.replace(/^\s*\[(imagegen|ui|logic)\]\s*/i, ''),
+      model: card ? card.dataset.label : '', state: st,
+      stateText: card ? agentStatusText({ status: st, elapsed_s: card.dataset.elapsed }, Number(card.dataset.start) || 0) : 'not started yet',
+      output: out ? out[1].trim() : '',
+      report: card && st !== 'working' && st !== 'waiting' ? String(card.getAttribute('data-raw') || '') : '',
+    };
+  }
+  function renderDetail() {
+    const box = els.detail, opener = state.detailFor;
+    if (!box) return;
+    if (!opener) { box.hidden = true; box.textContent = ''; els.detailScrim.hidden = true; return; }
+    const d = detailData(opener);
+    box.textContent = '';
+    const head = box.appendChild(mk('div', 'dt-head'));
+    head.appendChild(mk('span', 'dt-kind')).textContent = d.kind;
+    const x = head.appendChild(mk('button', 'dt-close'));
+    x.type = 'button'; x.setAttribute('aria-label', 'close'); x.textContent = '×';
+    box.appendChild(mk('h3', 'dt-title')).textContent = d.title;
+    const dl = box.appendChild(mk('dl', 'dt-facts'));
+    const fact = (k, v) => { if (!v) return; dl.appendChild(mk('dt')).textContent = k; dl.appendChild(mk('dd')).textContent = v; };
+    fact('Model', d.model || '');
+    fact('State', d.stateText);
+    fact('Writes to', d.output);
+    box.appendChild(mk('div', 'dt-brief body')).appendChild(renderMarkdown(d.md));
+    if (d.report) {
+      box.appendChild(mk('h4', 'dt-sub')).textContent = 'Report';
+      box.appendChild(mk('div', 'dt-report body')).appendChild(renderMarkdown(d.report));
+    }
+    box.hidden = false;
+    const sheet = window.innerWidth <= 900;
+    box.classList.toggle('sheet', sheet);
+    els.detailScrim.hidden = !sheet;
+    if (sheet) { box.style.cssText = ''; return; }
+    const r = opener.getBoundingClientRect(), w = Math.min(520, window.innerWidth - 16);
+    box.style.width = w + 'px';
+    box.style.left = Math.max(8, Math.min(r.left, window.innerWidth - w - 8)) + 'px';
+    const below = window.innerHeight - r.bottom - 14;
+    if (below >= 240 || below >= r.top) {
+      box.style.top = (r.bottom + 6) + 'px'; box.style.bottom = 'auto';
+      box.style.maxHeight = Math.max(160, below) + 'px';
+    } else {
+      box.style.top = 'auto'; box.style.bottom = (window.innerHeight - r.top + 6) + 'px';
+      box.style.maxHeight = Math.max(160, r.top - 14) + 'px';
+    }
+  }
+  function setDetailFor(opener) {
+    if (opener !== null && !(opener && opener.isConnected && opener.matches &&
+        opener.matches('.summon-row, .agent-title'))) return false;
+    const prev = state.detailFor;
+    state.detailFor = opener;
+    renderDetail();
+    if (opener) els.detail.focus();
+    else if (prev && prev.isConnected) prev.focus();
+    return true;
+  }
+  const refreshDetail = () => {
+    if (!state.detailFor) return;
+    if (state.detailFor.isConnected) renderDetail(); else setDetailFor(null);
+  };
+
+  // ── a round: the replies to one user message, laid out in one of ROUND_LAYOUTS ──
+  // The layout is ONE named mode of the round, kept in one field
+  // (data-round-layout on the round's user message — the transcript itself
+  // for a round with none), derived by ONE function from the round's
+  // messages, changed by ONE setter that refuses an illegal move. Nothing
+  // stored is rewritten: the layout is drawn again from the same messages on
+  // a replay or a restore.
+  //   single             — one column, as ever;
+  //   paired-by-summoner — both bots summoned agents: a column per summoner
+  //                        (its reply, then its agents);
+  //   paired-by-runner   — ONE bot summoned agents that run on BOTH harnesses:
+  //                        its reply once, full width, then a column per
+  //                        harness that runs them (Claude agents | Codex agents).
+  const ROUND_LAYOUTS = ['single', 'paired-by-summoner', 'paired-by-runner'];
+  // the moves a round may make: it only ever grows toward the summoners' pair
+  const ROUND_MOVES = {
+    single: ['paired-by-summoner', 'paired-by-runner'],
+    'paired-by-runner': ['paired-by-summoner'],
+    'paired-by-summoner': [],
+  };
+  // replies: [{who, agents: [runner, …]}] — the bot replies of one round and
+  // the harness (claude | codex) that runs each agent hanging under it
+  function deriveRoundLayout(replies) {
+    const rs = replies || [];
+    const summoners = AGENTS.filter(w => rs.some(r => r.who === w && r.agents.length > 0));
+    if (summoners.length === AGENTS.length) return 'paired-by-summoner';
+    if (summoners.length === 1) {
+      const runners = new Set(rs.filter(r => r.who === summoners[0]).flatMap(r => r.agents));
+      if (AGENTS.every(a => runners.has(a))) return 'paired-by-runner';
+    }
+    return 'single';
+  }
+  function setRoundLayout(anchor, to) {
+    if (!ROUND_LAYOUTS.includes(to)) return false;
+    const from = anchor.dataset.roundLayout || 'single';
+    if (from !== to && !ROUND_MOVES[from].includes(to)) return false;   // a pair stays as the record
+    anchor.dataset.roundLayout = to;
+    return true;
+  }
+  // which harness runs a card: the controller's `cli` field; else the model's
+  // name; else the summoner (never the kind tag)
+  function runnerOf(meta) {
+    const cli = String(meta.cli || '').toLowerCase();
+    if (AGENTS.includes(cli)) return cli;
+    const m = String(meta.label || meta.model || '');
+    if (/claude/i.test(m)) return 'claude';
+    if (/gpt|codex|astra|sol\b/i.test(m)) return 'codex';
+    return AGENTS.includes(String(meta.summoned_by).toLowerCase()) ? String(meta.summoned_by).toLowerCase() : 'claude';
+  }
+  // an agent's state as the pair shows it
+  const PAIR_STATE = { waiting: 'waiting', working: 'running', done: 'done', failed: 'failed',
+    timeout: 'failed', cancelled: 'cancelled' };
+  // THE sentence over a pair (desktop header and phone strip alike).
+  // cols: [{who, states: [waiting|running|done|failed|cancelled]}]. `by` is
+  // how the columns were cut: 'summoner' (a column per summoning bot) or
+  // 'runner' (one bot summoned them all; a column per harness running them).
+  const RUNNER_NAME = { claude: 'Claude Opus', codex: 'Codex' };
+  function pairSentence(cols, by = 'summoner', summoner = '') {
+    const count = (c, s) => c.states.filter(x => x === s).length;
+    const sum = s => cols.reduce((n, c) => n + count(c, s), 0);
+    const from = s => cols.filter(c => count(c, s) > 0).map(c => by === 'runner'
+      ? `${count(c, s)} on ${RUNNER_NAME[c.who] || capital(c.who)}` : `${count(c, s)} from ${capital(c.who)}`).join(', ');
+    const all = by === 'runner' ? `, all summoned by ${capital(summoner)}` : '';
+    const run = sum('running'), wait = sum('waiting');
+    if (run) return `${plural(run, 'agent')} running${all}: ${from('running')}` + (wait ? ` · ${wait} waiting` : '');
+    if (wait) return `${plural(wait, 'agent')} waiting to start${all}: ${from('waiting')}`;
+    const total = cols.reduce((n, c) => n + c.states.length, 0);
+    const tally = ['done', 'failed', 'cancelled'].map(s => [sum(s), s]).filter(([n]) => n).map(([n, s]) => `${n} ${s}`);
+    return `${plural(total, 'agent')} finished${all}` + (tally.length ? ': ' + tally.join(', ') : '');
+  }
+  // the top-level messages of a transcript root, in reading order, with the
+  // ones a paired round moved into its columns
+  function flatMessages(root) {
+    const out = [];
+    for (const el of root.children) {
+      if (el.classList.contains('round-pair')) {
+        for (const col of el.querySelectorAll(':scope > .pair-cols > .pair-col')) out.push(...col.children);
+      } else if (el.classList.contains('msg')) out.push(el);
+    }
+    return out;
+  }
+  const isBotReply = el => (el.classList.contains('claude') || el.classList.contains('codex')) &&
+    !el.classList.contains('tools-msg');
+  const whoOf = el => el.classList.contains('claude') ? 'claude' : 'codex';
+  // a reply's agent cards, wherever its `.replies` box has them (directly, or in runner columns)
+  const agentCardsOf = el => [...el.querySelectorAll(':scope > .replies .msg.agent')];
+  const runnersOf = el => agentCardsOf(el).map(c => c.dataset.runner || runnerOf({ summoned_by: c.dataset.summoner }));
+  // the rounds of a root: {anchor, wrapper, replies:[{el, who, agents}]}
+  function collectRounds(root) {
+    const rounds = [{ anchor: root, wrapper: null, replies: [] }];
+    for (const el of root.children) {
+      if (el.classList.contains('msg') && el.classList.contains('user')) {
+        rounds.push({ anchor: el, wrapper: null, replies: [] });
+        continue;
+      }
+      const round = rounds[rounds.length - 1];
+      if (el.classList.contains('round-pair')) {
+        round.wrapper = el; round.pair = el;
+        for (const m of el.querySelectorAll('.pair-col > .msg')) {
+          if (isBotReply(m)) round.replies.push({ el: m, who: whoOf(m), agents: runnersOf(m) });
+        }
+      } else if (el.classList.contains('msg') && isBotReply(el)) {
+        round.replies.push({ el, who: whoOf(el), agents: runnersOf(el) });
+        const box = el.querySelector(':scope > .replies.runner-pair');
+        if (box) round.pair = box;
+      }
+    }
+    return rounds;
+  }
+  function buildPairWrapper(order) {
+    const wrap = mk('section', 'round-pair');
+    wrap.setAttribute('aria-label', 'two bots building at the same time');
+    wrap.appendChild(mk('div', 'pair-head')).setAttribute('role', 'status');
+    const cols = wrap.appendChild(mk('div', 'pair-cols'));
+    for (const who of order) {
+      const c = cols.appendChild(mk('div', 'pair-col'));
+      c.dataset.who = who;
+      c.setAttribute('role', 'group');
+      c.setAttribute('aria-label', `${capital(who)} and its agents`);
+    }
+    return wrap;
+  }
+  const agentRecord = card => ({
+    id: card.dataset.agentId, el: card,
+    state: PAIR_STATE[card.dataset.status || 'working'] || 'running',
+    title: briefTitle(card.dataset.brief || card.dataset.label || ''),
+    start: Number(card.dataset.start) || 0,
+  });
+  // the columns of a pair container (a `.round-pair`, or a runner-paired `.replies` box)
+  function pairColumnData(wrap) {
+    return [...wrap.querySelectorAll(':scope > .pair-cols > .pair-col')].map(col => {
+      const agents = [...col.querySelectorAll('.msg.agent')].map(agentRecord);
+      return { who: col.dataset.who, agents, states: agents.map(a => a.state) };
+    });
+  }
+  // by-runner: the summoner's `.replies` box becomes a header and two columns
+  function applyRunnerRound(round) {
+    const r = round.replies.find(x => x.agents.length > 0);
+    const box = r.el.querySelector(':scope > .replies');
+    if (!box.classList.contains('runner-pair')) {
+      box.classList.add('runner-pair');
+      box.setAttribute('role', 'group');
+      box.insertBefore(mk('div', 'pair-head'), box.firstChild).setAttribute('role', 'status');
+      const cols = box.appendChild(mk('div', 'pair-cols'));
+      for (const who of AGENTS) {
+        const c = cols.appendChild(mk('div', 'pair-col'));
+        c.dataset.who = who;
+        c.setAttribute('role', 'group');
+        c.setAttribute('aria-label', `${capital(who)} agents`);
+        const h = c.appendChild(mk('div', 'pair-col-head'));
+        h.innerHTML = `${avatarHtml(who)}<span>${capital(who)} agents</span>`;
+      }
+    }
+    for (const card of agentCardsOf(r.el)) {
+      const col = box.querySelector(`:scope > .pair-cols > .pair-col[data-who="${card.dataset.runner}"]`);
+      if (col && card.parentNode !== col) col.appendChild(card);
+    }
+    return box;
+  }
+  // leaving by-runner (a second summoner joined the round): cards go back under their reply
+  function undoRunnerRound(replyEl) {
+    const box = replyEl.querySelector(':scope > .replies.runner-pair');
+    if (!box) return;
+    for (const card of box.querySelectorAll('.msg.agent')) box.appendChild(card);
+    for (const x of box.querySelectorAll(':scope > .pair-head, :scope > .pair-cols')) x.remove();
+    box.classList.remove('runner-pair');
+    box.removeAttribute('role');
+  }
+  function applyPairedRound(round, root) {
+    const summoners = round.replies.filter(r => r.agents.length > 0);
+    let wrap = round.wrapper;
+    if (!wrap) {
+      const order = [];
+      for (const r of summoners) if (!order.includes(r.who)) order.push(r.who);
+      wrap = buildPairWrapper(order);
+      let first = summoners[0].el;
+      while (first.previousElementSibling && first.previousElementSibling.classList.contains('tools-msg') &&
+             first.previousElementSibling.classList.contains(summoners[0].who)) first = first.previousElementSibling;
+      root.insertBefore(wrap, first);
+      round.wrapper = wrap;
+    }
+    for (const r of summoners) {
+      const col = wrap.querySelector(`:scope > .pair-cols > .pair-col[data-who="${r.who}"]`);
+      if (!col || r.el.parentNode === col) continue;
+      // the bot's own tool-run card goes along, ahead of its reply
+      let prev = r.el.previousElementSibling;
+      const tools = [];
+      while (prev && prev.classList.contains('tools-msg') && prev.classList.contains(r.who)) {
+        tools.unshift(prev); prev = prev.previousElementSibling;
+      }
+      for (const t of tools) col.appendChild(t);
+      col.appendChild(r.el);
+    }
+    for (const m of wrap.querySelectorAll('.pair-col > .msg')) {
+      if (isBotReply(m) && !m.querySelector(':scope > .reply-more')) {
+        const b = mk('button', 'reply-more');
+        b.type = 'button'; b.hidden = true; b.dataset.act = 'reply-more'; b.textContent = 'show more';
+        const body = m.querySelector(':scope > .body');
+        if (body) body.insertAdjacentElement('afterend', b);
+      }
+    }
+    return wrap;
+  }
+  function measureClamps(root) {
+    for (const m of root.querySelectorAll('.pair-col > .msg')) {
+      const b = m.querySelector(':scope > .reply-more'), body = m.querySelector(':scope > .body');
+      if (!b || !body) continue;
+      const open = m.classList.contains('expanded');
+      b.hidden = !open && body.scrollHeight <= body.clientHeight + 2;
+      b.textContent = open ? 'show less' : 'show more';
+    }
+  }
+  // the sentence over whichever pair a round has
+  function roundSentence(round) {
+    const mode = round.anchor.dataset.roundLayout;
+    if (mode === 'paired-by-summoner') return pairSentence(pairColumnData(round.pair), 'summoner');
+    const r = round.replies.find(x => x.agents.length > 0);
+    return pairSentence(pairColumnData(round.pair), 'runner', r ? r.who : '');
+  }
+  // draw every round of the transcript from its messages (idempotent)
+  function layoutRounds() {
+    const root = container();
+    if (!root) return;
+    for (const round of collectRounds(root)) {
+      setRoundLayout(round.anchor, deriveRoundLayout(round.replies));
+      const mode = round.anchor.dataset.roundLayout || 'single';
+      if (mode === 'paired-by-summoner') {
+        for (const r of round.replies) undoRunnerRound(r.el);
+        round.pair = applyPairedRound(round, root);
+      } else if (mode === 'paired-by-runner') {
+        round.pair = applyRunnerRound(round);
+      } else continue;
+      const head = round.pair.querySelector(':scope > .pair-head');
+      const txt = roundSentence(round);
+      if (head.textContent !== txt) head.textContent = txt;
+    }
+    if (root === els.transcript) { measureClamps(root); updateStrip(root); refreshDetail(); }
+  }
+
+  // ── the status strip: both bots' agents at a glance, pinned over the chat ──
+  // One field for how it is shown: STRIP_MODES, set only by setStripMode.
+  // 'hidden' → 'expanded' when a live paired round has agents; 'expanded' and
+  // 'collapsed' swap by the chevron; anything may go 'hidden', but a hidden
+  // strip never reappears collapsed (it opens, then the owner collapses it).
+  const STRIP_MODES = ['hidden', 'expanded', 'collapsed'];
+  function setStripMode(to) {
+    if (!STRIP_MODES.includes(to)) return false;
+    if (state.stripMode === 'hidden' && to === 'collapsed') return false;
+    state.stripMode = to;
+    if (els.strip) { els.strip.hidden = to === 'hidden'; els.strip.dataset.mode = to; }
+    return true;
+  }
+  const STRIP_MARK = { running: '', waiting: '', done: '✓', failed: '✕', cancelled: '–' };
+  const STRIP_PILLS = 3;
+  function stripHtml(cols, sentence, mode) {
+    const rank = { running: 0, waiting: 1, done: 2, failed: 2, cancelled: 2 };
+    const lane = c => {
+      const sorted = c.agents.map((a, i) => ({ a, i })).sort((x, y) => rank[x.a.state] - rank[y.a.state] || x.i - y.i).map(x => x.a);
+      return `<div class="ps-lane" data-who="${c.who}"><div class="ps-who">${avatarHtml(c.who)}<span>${capital(c.who)}</span></div>` +
+        sorted.slice(0, STRIP_PILLS).map(a => `<button type="button" class="ps-pill" data-state="${a.state}" data-agent="${esc(a.id)}" title="${esc(a.title)}">` +
+          `<span class="ps-mark" aria-hidden="true">${STRIP_MARK[a.state]}</span><span class="ps-t">${esc(a.title)}</span>` +
+          `<span class="ps-time" data-start="${a.state === 'running' ? a.start : ''}"></span></button>`).join('') +
+        (sorted.length > STRIP_PILLS ? `<span class="ps-more">+${sorted.length - STRIP_PILLS}</span>` : '') + '</div>';
+    };
+    return `<div class="ps-line"><span class="ps-sentence" role="status">${esc(sentence)}</span>` +
+      `<button type="button" class="ps-chev" aria-expanded="${mode === 'expanded'}" aria-label="${mode === 'expanded' ? 'collapse' : 'expand'} agent status">` +
+      '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 15l6-6 6 6"/></svg></button></div>' +
+      (mode === 'expanded' ? `<div class="ps-lanes">${cols.map(lane).join('')}</div>` : '');
+  }
+  function tickStrip() {
+    if (!els.strip || els.strip.hidden) return;
+    for (const t of els.strip.querySelectorAll('.ps-time')) {
+      const st = Number(t.dataset.start);
+      const txt = st ? fmtClock((Date.now() - st) / 1000) : '';
+      if (t.textContent !== txt) t.textContent = txt;
+    }
+  }
+  // what the strip shows: the latest round's lanes — the same columns as the
+  // chat's pair (by summoner, or by runner); a round with several agents and
+  // no pair gets one lane. null when there is nothing to show.
+  function stripSource(root) {
+    const round = collectRounds(root).pop();
+    if (!round) return null;
+    const mode = round.anchor.dataset.roundLayout || 'single';
+    if (mode !== 'single') {
+      const by = mode === 'paired-by-runner' ? 'runner' : 'summoner';
+      const r = round.replies.find(x => x.agents.length > 0);
+      const cols = pairColumnData(round.pair);
+      return { el: round.pair, cols, sentence: pairSentence(cols, by, r ? r.who : '') };
+    }
+    const cards = round.replies.flatMap(r => agentCardsOf(r.el));
+    if (cards.length < 2) return null;
+    const who = round.replies.find(r => r.agents.length > 0).who;
+    const agents = cards.map(agentRecord);
+    const cols = [{ who, agents, states: agents.map(a => a.state) }];
+    return { el: cards[0].parentNode, cols, sentence: pairSentence(cols, 'summoner') };
+  }
+  const stripActive = cols => cols.some(c => c.states.some(s => s === 'running' || s === 'waiting'));
+  function updateStrip(root) {
+    if (!els.strip) return;
+    const src = stripSource(root);
+    const wrap = src ? src.el : null;
+    if (state.pairObserved !== wrap) observePair(wrap);
+    if (!src || state.stripDismissed === wrap) { setStripMode('hidden'); return; }
+    state.stripCols = src.cols;
+    const hideForDesktop = els.chat.clientWidth > 900 && state.pairInView;
+    let want = state.stripMode;
+    if (hideForDesktop) want = 'hidden';
+    else if (want === 'hidden') want = stripActive(src.cols) ? 'expanded' : 'hidden';   // a finished round keeps only a strip that was live
+    if (want !== state.stripMode) setStripMode(want);
+    if (state.stripMode === 'hidden') return;
+    const html = stripHtml(src.cols, src.sentence, state.stripMode);
+    if (html !== state.stripSig) { els.strip.innerHTML = html; state.stripSig = html; }
+    tickStrip();
+  }
+  function observePair(wrap) {
+    state.pairObserved = wrap;
+    if (state.pairIO) { state.pairIO.disconnect(); state.pairIO = null; }
+    state.pairInView = true;
+    if (!wrap || typeof IntersectionObserver === 'undefined') return;
+    state.pairIO = new IntersectionObserver(entries => {
+      const e = entries[entries.length - 1];
+      state.pairInView = !!(e && e.isIntersecting);
+      updateStrip(els.transcript);
+    }, { root: els.chat });
+    state.pairIO.observe(wrap);
+  }
+  // the owner's first touch, wheel or key after the round has finished puts the
+  // final tally away (a tap on the strip itself is not "away")
+  function dismissFinishedStrip(e) {
+    if (state.stripMode === 'hidden' || (e.target && e.target.closest && e.target.closest('#pair-strip'))) return;
+    const wrap = state.pairObserved;
+    if (!wrap || stripActive(state.stripCols || [])) return;
+    state.stripDismissed = wrap;
+    updateStrip(els.transcript);
+  }
+  for (const ev of ['wheel', 'touchstart', 'keydown', 'pointerdown']) {
+    document.addEventListener(ev, dismissFinishedStrip, { passive: true });
+  }
+  window.addEventListener('resize', () => { measureClamps(els.transcript); updateStrip(els.transcript); refreshDetail(); });
+
+  // clicks: the strip's pills and chevron, the brief rows and titles, the
+  // detail card's close, a clamped reply's "show more"
+  document.addEventListener('click', e => {
+    const t = e.target;
+    if (!t || !t.closest) return;
+    const pill = t.closest('.ps-pill');
+    if (pill) {
+      const card = summonCard(pill.dataset.agent);
+      if (card) card.scrollIntoView({ block: 'center', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
+      return;
+    }
+    if (t.closest('.ps-chev')) { setStripMode(state.stripMode === 'expanded' ? 'collapsed' : 'expanded'); updateStrip(els.transcript); return; }
+    const opener = t.closest('.summon-row, .agent-title');
+    if (opener) { setDetailFor(state.detailFor === opener ? null : opener); return; }
+    if (t.closest('.dt-close') || t.closest('#detail-scrim')) { setDetailFor(null); return; }
+    const more = t.closest('[data-act="reply-more"]');
+    if (more) {
+      const m = more.closest('.msg');
+      const before = more.getBoundingClientRect().top;
+      holdFollowUntil = Date.now() + 800;
+      m.classList.toggle('expanded');
+      measureClamps(els.transcript);
+      els.chat.scrollTop += more.getBoundingClientRect().top - before;
+    }
+  });
+  document.addEventListener('keydown', e => {
+    if (e.key === 'Escape' && state.detailFor) { e.preventDefault(); e.stopPropagation(); setDetailFor(null); }
+  }, true);
+  document.addEventListener('pointerdown', e => {
+    if (!state.detailFor || !e.target.closest) return;
+    if (e.target.closest('#detail, .summon-row, .agent-title')) return;
+    setDetailFor(null);
+  });
 
   // ── subagent progress lane ──
   // When the Claude bot spawns Claude Code subagents (the Task/Agent tool),
@@ -3636,6 +4224,7 @@
     const sameAsCached = !!cached && cached.html === buf.innerHTML;
     els.transcript.innerHTML = '';
     while (buf.firstChild) els.transcript.appendChild(buf.firstChild);
+    layoutRounds();
     updateEmpty();
     rescanTasks(); // whole transcript replaced: re-derive the current list
     if (sameAsCached && !cached.atBottom) els.jump.hidden = atBottom();
@@ -4513,6 +5102,7 @@
             if (card) card.dataset.restored = '1';
           } else addMsg(e.speaker, e.text);
         }
+        layoutRounds();
         break;
       case 'video_watch':
         // start / done / error for one Gemini video watch (core/botference.py
@@ -4911,6 +5501,11 @@
     handle, sendInput, computeCompletions, state, els,
     fmt, sysFmt, switchTo, addFiles, submit, sessionCache,
     renderMarkdown, splitEnvelopes, hashText, ticks,
+    // summoners side by side: the round's layout, the pair sentence, the
+    // status strip, the brief rows and the detail card
+    ROUND_LAYOUTS, deriveRoundLayout, setRoundLayout, layoutRounds, pairSentence,
+    STRIP_MODES, setStripMode, updateStrip, summonBlocks, summonBriefs, briefTitle,
+    setDetailFor,
     renderModelSwitcher, refreshPresendWarn, presendExhausted,
     noteAgentTurn, exhaustReason, modelsFor, effortsFor,
     laneEvent, hashSid, syncHash, routeHash, chatParam,
