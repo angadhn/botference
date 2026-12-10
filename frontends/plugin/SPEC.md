@@ -1,5 +1,7 @@
 # Botference Discuss (the web annotator) — build contract
 
+> The dated amendments below are records of what was decided and built at the time. Council features they mention may since have been removed; in particular the plan flow (`implementation-plan.md`, `checkpoint.md`, the plan-writing commands and the lead) and the build thread were removed in 2026-12. The README describes the council as it is now.
+
 Browser extension (Chromium MV3, Brave-first) + local companion server. Highlight text on
 static article pages, comment on it, @-mention bots for inline replies, export everything
 to Obsidian. Bot conversations persist as botference sessions under project "Plugin pages".
@@ -118,11 +120,11 @@ across the extension/server boundary (extension can't import server files).
       // are absent on an open thread: reopening DELETES them rather than
       // writing resolved:false, so a never-resolved thread and a reopened one
       // are the same record. `summary` is the exception — it survives a reopen.
-      "resolved": true, "resolved_at": "ISO", "resolved_by": "angadh",
+      "resolved": true, "resolved_at": "ISO", "resolved_by": "ada",
       "summary": "3-5 sentences: what was asked, what came of it",
       "summary_by": "claude",               // absent ⇒ still the instant placeholder
       "summary_at": "ISO",
-      "msgs": [ { "author": "angadh"|"claude"|"codex", "ts": "ISO", "text": "…" } ] }
+      "msgs": [ { "author": "<author>"|"claude"|"codex", "ts": "ISO", "text": "…" } ] }
   ],
   "page_chat": [ { "author": "…", "ts": "ISO", "text": "…" } ] }
 ```
@@ -273,12 +275,12 @@ tags: [web-annotation]
 
 > <quote>
 
-**angadh:** first comment
+**ada:** first comment
 **claude:** bot reply                   ← multi-msg thread: author-prefixed lines
 
 ## Page chat                            ← only if page_chat non-empty
 
-**angadh:** …
+**ada:** …
 **claude:** …
 ```
 
@@ -2442,13 +2444,13 @@ message — I file the threads myself once I am satisfied.
 
 --- comment 1 of 3 ---
 > the truss, not the hull
-angadh: this mass number looks wrong
+ada: this mass number looks wrong
 claude: it is the dry mass
-angadh: then say so in the caption
+ada: then say so in the caption
 
 --- comment 2 of 3 · page 4 ---
 > the radiator area
-angadh: cite a source for this
+ada: cite a source for this
 ```
 
 **Caps, and never a silent truncation.** 20 threads, ~8000 characters, 300 per
@@ -4105,6 +4107,8 @@ lane picked up by a fresh child after a reap sees the whole transcript.
   what it replaced, not looser.
 
 #### 7. The gap this opened, and how it was closed (2026-08-25)
+
+*(2026-12: the plan and checkpoint files and the plan-writing commands this section mentions no longer exist; the per-session scratch and the stale-write guard remain.)*
 
 Every child in the pool works in the same root and files under the same project
 ("Plugin pages"). The session index and the project index are both `flock`'d
@@ -7384,8 +7388,8 @@ re-anchoring, the confirmation contract.
 
 ```json
 "blog_sites": [{ "serve_origin": "http://localhost:4000",
-                 "root": "/Users/me/sites/angadhn.github.io", "kind": "jekyll" }],
-"blog_roots":  { "/Users/me/sites/angadhn.github.io": true }
+                 "root": "/Users/me/sites/yoursite", "kind": "jekyll" }],
+"blog_roots":  { "/Users/me/sites/yoursite": true }
 ```
 
 - **`blog_sites` is the DECLARATION** — "the site at this address is built from
@@ -9120,9 +9124,9 @@ it, push.
 
 ```json
 "publish": {
-  "repo": "/Users/you/MySiteFromObsidianVault/angadh.com",
-  "dir": "lff",
-  "url": "https://angadh.com/lff/",
+  "repo": "/Users/you/sites/yoursite",
+  "dir": "notes",
+  "url": "https://blog.example.com/notes/",
   "branch": "main",
   "push": true
 }
@@ -9134,7 +9138,7 @@ Jekyll `exclude:` list is what keeps a directory out of the build, and a site
 that is ALSO a council root (this reader's is) excludes `projects`, `work`,
 `sessions` and `.botference` for exactly that reason — publishing into one of
 those would commit a file that never appears on the site. Pick a directory that
-is not on that list (`lff`, say); nothing here edits `_config.yml` to make room,
+is not on that list (`notes`, say); nothing here edits `_config.yml` to make room,
 and a file with no front matter in an ordinary directory is copied through by
 Jekyll unchanged, which is the whole mechanism.
 
@@ -9185,7 +9189,7 @@ the record so the row becomes a receipt rather than the same button again.
 
 A **publish** button in the pinned chat foot, beside send review and make
 artifact, on a confirmed project artifact page and nowhere else. The confirm
-names the ADDRESS — *publish to `https://angadh.com/lff/`? This makes the page
+names the ADDRESS — *publish to `https://blog.example.com/notes/`? This makes the page
 public.* — because "publish" alone is a word about a process while the address
 is the fact the reader is agreeing to. Afterwards the row carries `published ·
 <age>` and the live link; a publish that committed but could not push says so in
@@ -9203,14 +9207,14 @@ pressed.
 
 ### Putting it on a subdomain (one-time, by hand — no code does this)
 
-`https://angadh.com/lff/` works the moment the push lands. If the reader wants
-`https://lff.angadh.com/` instead, that is three settings and no code, and this
+`https://blog.example.com/notes/` works the moment the push lands. If the reader wants
+`https://notes.example.com/` instead, that is three settings and no code, and this
 companion does none of them for them:
 
 1. **Netlify** → the site → *Domain management* → *Add a domain alias* →
-   `lff.angadh.com`. (Netlify then issues the certificate for it.)
-2. **Cloudflare** (the DNS for angadh.com) → *DNS* → add a **CNAME**:
-   name `lff`, target the site's Netlify address (`<site-name>.netlify.app`).
+   `notes.example.com`. (Netlify then issues the certificate for it.)
+2. **Cloudflare** (the DNS for blog.example.com) → *DNS* → add a **CNAME**:
+   name `notes`, target the site's Netlify address (`<site-name>.netlify.app`).
    *DNS only* (grey cloud) is the simplest and is what Netlify's own
    certificate wants; proxied (orange) also works if the reader prefers it.
 3. **The redirect**, so the subdomain serves the same directory rather than the
@@ -9219,15 +9223,15 @@ companion does none of them for them:
    here writes it):
 
    ```
-   https://lff.angadh.com/*  /lff/:splat  200
+   https://notes.example.com/*  /notes/:splat  200
    ```
 
    The `200` is a rewrite rather than a redirect, so the address bar keeps
-   saying `lff.angadh.com`.
+   saying `notes.example.com`.
 
 Nothing in the plugin knows about any of this: `url` in the target is whatever
 address the reader wants the link to say, so once the alias exists they change
-that one line to `https://lff.angadh.com/` and every later publish hands back
+that one line to `https://notes.example.com/` and every later publish hands back
 the subdomain.
 
 ### Two more lines in the make-artifact turn
@@ -9357,7 +9361,7 @@ seams (`contextLost`, `cssUrl:''`) exactly as the context guard already was.
 ## Amendment (2026-09-04, shipped): a site of the reader's own, made by the bots
 
 The publish amendment assumed the site already existed. This one is what
-happens when it does not: the reader says *put this at `lff.angadh.com`* and
+happens when it does not: the reader says *put this at `notes.example.com`* and
 the bots BUILD the site — a folder, a git repo, a private GitHub repo, a
 Netlify site, a deploy — leaving exactly one step for the reader, which is a
 DNS record and is theirs because nothing on this machine has a token for their
@@ -9451,8 +9455,8 @@ A folder with neither has no address yet and is not registered. One that has
 one becomes a publish target under its own name:
 
 ```json
-"lff": { "repo": "<root>/sites/lff", "dir": ".", "file": "index.html",
-         "url": "https://lff.angadh.com/", "branch": "main", "push": true,
+"notes": { "repo": "<root>/sites/notes", "dir": ".", "file": "index.html",
+         "url": "https://notes.example.com/", "branch": "main", "push": true,
          "deploy": ["netlify","deploy","--prod","--dir","."] }
 ```
 
@@ -10479,10 +10483,10 @@ envelope exactly as the old one's first turn did.
 ## Amendment (2026-09-22): a link is not a search
 
 Three failures from one screenshot. The reader typed
-`/lasso https://angadh.com/rockets-1` into a comment thread. What came back was:
+`/lasso https://blog.example.com/rockets-1` into a comment thread. What came back was:
 a chip row offering the FT page they happened to be standing on, a row that said
 **"that is this page"**, and — when they asked the bots to read the link
-instead — a reply telling them to run `/allow-host angadh.com`, which is a
+instead — a reply telling them to run `/allow-host blog.example.com`, which is a
 council slash command that does not exist in this drawer at all. Three dead ends
 for one entirely reasonable request.
 
@@ -10527,7 +10531,7 @@ alone (a refused attach) or against an older companion.
 
 ```
 lasso · 3 matches for “fat tails”
-lasso · fetched “Rockets, part 1” (angadh.com)
+lasso · fetched “Rockets, part 1” (blog.example.com)
 lasso · you have annotated “…” (example.org) already — here is that page, with your comments on it
 lasso · that link is the page you are on — the bots already have it
 lasso · could not fetch: HTTP 403 — ft.com
@@ -10557,7 +10561,7 @@ themselves — fetches the rest, and hands the turn one system line plus the
 digest paths:
 
 ```
-The link angadh.com is not on the bots' allow-list; the companion will fetch it for them.
+The link blog.example.com is not on the bots' allow-list; the companion will fetch it for them.
 [Fetched for THIS message only — the link(s) the reader just pasted, read with your
 file tool, never inlined back:]
 - Rockets, part 1 (web) — /…/attachments/web/web-rockets-part-1.md — A web page the companion fetched…
@@ -12229,6 +12233,8 @@ script that cancels Enter cannot take it. Harness: `?bubbles=new&selftest=1`
 (+4 checks).
 
 ### D. Who answers first on an @all turn
+
+*(2026-12: the controller's `lead` and its command were removed with the plan flow; `first_reply` below is unaffected.)*
 
 Investigated: the controller's `lead` ("auto", `/lead @claude|@codex`) is about
 who WRITES a plan or draft (`_resolve_lead`, `/write`), not reply order.
@@ -15161,7 +15167,7 @@ text holds an agent passage: "Publish now" and "Publish with prompt".
 
 The owner requested web and whole-vault reading for both TK agents, with their only authored output going into the TK boxes.
 Direct edits to Markdown remain forbidden. This is the TK passage path only; Act and ordinary drawer chat are unchanged.
-The configured read root already covers `/Users/angu007/AgenticVault`; no access settings or write permissions were broadened.
+The configured read root already covers `the owner's vault folder`; no access settings or write permissions were broadened.
 
 - `CODEX_NOTES_VERSION` is now `0.172.0`. Other versions still fail closed with the existing diagnostic. The exact-version gate
   remains because the CLI helper shares the CLI's sign-in access; future upgrades require reverification.

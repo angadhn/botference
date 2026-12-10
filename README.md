@@ -1046,13 +1046,13 @@ which page it was made from, with the way back.
 **And publish it to your own website.** One more button on such a page:
 **publish** copies that one file into your site's repo, commits it and
 pushes, and your host rebuilds. It asks first, and the question names the
-address — *publish to `https://angadh.com/lff/`? This makes the page
+address — *publish to `https://blog.example.com/notes/`? This makes the page
 public* — because that is what you are agreeing to. Where it goes is one
 block in `.botference/plugin/config.json` (there is no settings screen):
 
 ```json
-"publish": { "repo": "/Users/you/sites/yoursite", "dir": "lff",
-             "url": "https://angadh.com/lff/", "branch": "main", "push": true }
+"publish": { "repo": "/Users/you/sites/yoursite", "dir": "notes",
+             "url": "https://blog.example.com/notes/", "branch": "main", "push": true }
 ```
 
 Until that is there the button is disabled and says so. Pick a `dir` your
@@ -1065,13 +1065,13 @@ own uncommitted work, which stays uncommitted and out of the commit. Only
 that one file is committed, nothing is rebased or forced, and if the push
 fails you are told the page is committed and given git's own words for why.
 `"push": false` commits and leaves the pushing to you. (Putting it on a
-subdomain like `lff.angadh.com` is three settings in your DNS and host and no
+subdomain like `notes.example.com` is three settings in your DNS and host and no
 code at all — the exact steps are in `frontends/plugin/SPEC.md`, "publish to
 the reader's site".)
 
 **Or ask for a site of its own, and the bots build it.** On a project page
-you can say *put this at `lff.angadh.com`* and they do the whole thing
-themselves, in `<council root>/sites/lff/`: a git repo, a **private** GitHub
+you can say *put this at `notes.example.com`* and they do the whole thing
+themselves, in `<council root>/sites/notes/`: a git repo, a **private** GitHub
 repo, a Netlify site, a deploy — and then they tell you the one step that is
 yours, which is a CNAME record at your DNS provider (the page is already live
 at the host's own address meanwhile). When it is finished the companion
@@ -2228,7 +2228,7 @@ one line saying what each does, so it is not a command you have to already
 know. The `@claude`, `@codex` and `@all` rows carry a line too. The terminal
 `/help`, the council popup and these menus all read one table in the
 controller (`COMMAND_HELP` in `core/botference.py`), so they cannot disagree. One line above the chips says what happened — `lasso · 3 matches
-for "fat tails"`, `lasso · fetched "Rockets, part 1" (angadh.com)`, or
+for "fat tails"`, `lasso · fetched "Rockets, part 1" (blog.example.com)`, or
 `lasso · nothing matched "…" — try other words, or paste a link or a file path`.
 
 - **`/lasso https://…` in the drawer fetches the page** rather than searching
