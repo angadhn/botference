@@ -52,10 +52,10 @@ export function needsMessageCleanup(text) {
   return (value.match(/\S+/gu) || []).length > MESSAGE_WORD_LIMIT || Array.from(value).length > MESSAGE_CHARACTER_LIMIT;
 }
 const CLEANUP_LABELS = Object.freeze({haiku:'Claude Haiku', 'codex-luna':'Codex GPT-6-Luna', not_needed:'not needed (short message)', unavailable:'unavailable (original transcript)', unknown:'model not reported'});
-// The runner supplies provenance. Never ask generated text to identify its model.
+// The runner supplies provenance, in its own field. The text itself is the message and nothing else: no model name is added to it.
 function withCleanupLabel(result) {
   const label=CLEANUP_LABELS[result.body.cleanup] || CLEANUP_LABELS.unknown;
-  return {...result,body:{...result.body,cleanup_label:label,text:result.body.text.trimEnd()+'\n\nCleanup: '+label}};
+  return {...result,body:{...result.body,cleanup_label:label,text:result.body.text.trimEnd()}};
 }
 export async function formatDictation(data,result,{signal,run=runCleanup}={}) {
   const format=cleanupFormat(data);
