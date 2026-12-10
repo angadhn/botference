@@ -61,7 +61,8 @@ from ui_types import (
     StatusSnapshot,
 )
 from room_prompts import (
-    ROOM_ROLE_SUFFIX,
+    RESUME_NOTE_MARK,
+    WRITING_STYLE_RULE,
     adopt_room_note,
     deliverables_note,
     free_form_protocol,
@@ -772,6 +773,27 @@ class DisplayRecord:
 # prompt as large as the session that triggered it — the failure that wedged long
 # sessions, where recovery itself overflowed.
 _BACKFILL_MAX_CHARS = 60_000
+#: What a turn carries when nothing in the room is new to the bot.
+_NOTHING_NEW = "[Nothing new in the room since your last reply.]"
+
+# -- capabilities that decide which notes the bots get ------------------------
+
+#: A Google Doc link, as the user pastes it.
+_GDOC_LINK_RE = re.compile(r"https?://docs\.google\.com/document/d/[\w-]+")
+
+
+def _video_watch_ready() -> bool:
+    """A Gemini key is set, so a `watch:` line can be acted on."""
+    return video_watch.gemini_key() is not None
+
+
+def _mail_granted() -> bool:
+    """The saved Google sign-in carries the read-only mail permission."""
+    try:
+        import gdoc_client
+        return gdoc_client.GMAIL_SCOPE in gdoc_client.GoogleSession().granted_scopes()
+    except Exception:  # no key, no sign-in, unreadable file: no mail
+        return False
 
 # On resume, only this many room-history entries are replayed into the UI.
 # The Ink side keeps a bounded display log anyway (older entries would be
@@ -920,7 +942,6 @@ class Transcript:
             parts.append("[User says:]")
             parts.append(user_message)
 
-        parts.append(ROOM_ROLE_SUFFIX)
         return "\n".join(parts)
 
     def context_after(self, after_turn: int,
@@ -947,7 +968,6 @@ class Transcript:
         if tasks:
             parts.append(tasks)
 
-        parts.append(ROOM_ROLE_SUFFIX)
         return "\n".join(parts)
 
 
@@ -962,6 +982,7 @@ _VISUAL_VERIFICATION_SUMMARY_TOKENS = (
     "tectonic",
     "view_pdf_page",
     "visual_check_html",
+    "botference see",
 )
 
 
@@ -1133,6 +1154,7 @@ _SHELL_VISUAL_WRITE_TOKENS = (
     "write_image",
 )
 _HTML_VERIFY_TOKENS = (
+    "botference see",  # the room's screenshot command (README "Agent Eyes")
     "visual_check_html",
     "page.screenshot",
     "playwright",
@@ -1150,6 +1172,7 @@ _PDF_VISUAL_TOKENS = (
     "screenshot",
 )
 _STATIC_VISUAL_TOKENS = (
+    "botference see",
     "check_figure",
     "page.screenshot",
     "playwright",
@@ -1271,16 +1294,16 @@ def _visual_verification_warning(model: str, resp: AdapterResponse) -> str:
 
     missing: list[str] = []
     if html_artifacts and not any(token in lower_tool_text for token in _HTML_VERIFY_TOKENS):
-        missing.append("HTML/browser render check (`visual_check_html` or Playwright screenshot)")
+        missing.append("HTML/browser render check (`botference see` or a Playwright screenshot)")
     if latex_artifacts:
         compiled = any(token in lower_tool_text for token in _LATEX_COMPILE_TOKENS)
         inspected = any(token in lower_tool_text for token in _PDF_VISUAL_TOKENS)
         if not compiled or not inspected:
             missing.append(
-                "LaTeX PDF verification (`compile_latex`/pdflatex plus `view_pdf_page` or screenshot)"
+                "LaTeX PDF verification (compile with pdflatex or latexmk, then render a page with pdftoppm and look at it)"
             )
     if static_artifacts and not any(token in lower_tool_text for token in _STATIC_VISUAL_TOKENS):
-        missing.append("static figure/PDF visual inspection (`check_figure`, `view_pdf_page`, or screenshot)")
+        missing.append("static figure/PDF visual inspection (`botference see <file>` or a screenshot)")
     if "playwright-missing" in lower_tool_text:
         missing.append("working browser dependency; Playwright was reported missing")
 
@@ -1893,6 +1916,9 @@ class Botference:
         self._base_plan_write_roots = normalize_write_roots(list(roots))
         self._granted_plan_write_roots: list[Path] = []
         self._pending_write_reminders: set[str] = set()  # models due a "you may already write" note
+        # models whose session has been given the Google Doc note (it goes
+        # only once a Doc link is in the chat, once per session)
+        self._gdoc_note_given: set[str] = set()
         self._apply_planner_write_config()
         self._persist_session()
 
@@ -2856,7 +2882,7 @@ class Botference:
             # free-form section of the initial prompt — teach them via the
             # shared transcript instead (once per session).
             if self._models_initialized and not any(
-                "Free-form mode is active" in e.text
+                RESUME_NOTE_MARK in e.text
                 for e in self.transcript.entries
                 if e.speaker == "system"
             ):
@@ -3759,8 +3785,7 @@ class Botference:
         shown = ", ".join(Path(f).name for f in files[:4])
         more = f" (+{len(files) - 4} more)" if len(files) > 4 else ""
         note = (f"{self.IN_CHAT_BUILD_STAMP}: {model.capitalize()} wrote "
-                f"{shown}{more} in this chat. Deliverables go to a summoned "
-                "build agent (`summon: <brief>`).")
+                f"{shown}{more} in this chat.")
         self._add_room_entry(ui, "system", note)
         self.transcript.add("system", note)
 
@@ -4085,20 +4110,21 @@ class Botference:
         """Give the floor back to the bot whose agents just reported — once,
         however many there were. Returns its reply and what it summons again
         (claimed, not run) so the round can run both bots' together."""
-        more = ("If the reports show more is needed — a fix, the next piece, "
-                "the next stage — summon it now, in this reply; you do not "
-                "need to ask. Otherwise tell the user what to open and what "
-                "is still missing.")
+        other = "Codex" if model == "claude" else "Claude"
+        more = ("If more is needed (a fix, the next piece), summon it in this "
+                f"reply. If {other} should look or take over, hand it the "
+                "floor. Otherwise tell the user what to open and what is "
+                "still missing.")
         if len(reports) == 1:
             label, status = reports[0]
             nudge = (f"[The build agent {model.capitalize()} summoned ({label}) "
                      f"has {status} — its report is above. {model.capitalize()}, "
-                     f"look at what it made if you can. {more}]")
+                     f"check what it made against the goal. {more}]")
         else:
             what = "; ".join(f"{lb} {st}" for lb, st in reports)
             nudge = (f"[The {len(reports)} build agents {model.capitalize()} summoned "
                      f"have finished ({what}) — their reports are above. "
-                     f"{model.capitalize()}, look at what each made if you can, and "
+                     f"{model.capitalize()}, check what each made against the goal, and "
                      f"say which pieces are done and which are not. {more}]")
         self.transcript.add("system", nudge)
         resp = await self._send_to_model(model, "", ui)
@@ -6632,7 +6658,10 @@ class Botference:
             # Resume — the user entry is already in the transcript (added
             # by _send_message before dispatch), so context_since picks it
             # up.  Passing "" avoids injecting the user message twice.
-            context = self.transcript.context_since(model, "")
+            context = self.transcript.context_since(model, "") or _NOTHING_NEW
+            gdoc_note = self._gdoc_note_due(model)
+            if gdoc_note:
+                context = f"{gdoc_note}\n\n{context}"
             if model in self._pending_write_reminders:
                 self._pending_write_reminders.discard(model)
                 context = f"[System: {self._write_access_reminder(model)}]\n{context}"
@@ -6757,29 +6786,40 @@ class Botference:
         """
         name = model.capitalize()
         other = "Codex" if model == "claude" else "Claude"
+        home = self.paths.botference_home
         parts = [room_preamble(
             name, other, self._plan_write_roots_display(),
             whole_project=self._is_write_root_allowed(self.paths.project_root),
+            scratch_dir=self._scratch_dir_display(),
+            style=not self._style_in_system_prompt(model),
         )]
-        parts.append(free_form_protocol(name, other, self._thread_limits()))
+        parts.append(free_form_protocol(
+            name, other, self._thread_limits(),
+            visual_spec=str(home / "specs" / "visual-verification.md"),
+            see_cmd=f"{home / 'botference'} see",
+        ))
         web_note = web_access_note(model)
         if web_note:
             parts.append(web_note)
-        agents_note = subagents_note(model)
-        if agents_note:
-            parts.append(agents_note)
+        if self._claude_subagents_enabled():
+            agents_note = subagents_note(model)
+            if agents_note:
+                parts.append(agents_note)
         parts.append(deliverables_note(
             _artifacts_override(),
             os.environ.get("BOTFERENCE_PLAN_ARTIFACTS_LINK", "").strip(),
         ))
         parts.append(recommendations_note())
-        parts.append(video_watch_note())
-        gdoc_note = google_doc_review_note(model)
+        if _video_watch_ready():
+            parts.append(video_watch_note())
+        self._gdoc_note_given.discard(model)  # a new session has seen nothing
+        gdoc_note = self._gdoc_note_due(model)
         if gdoc_note:
             parts.append(gdoc_note)
-        mail_note = google_mail_note(model)
-        if mail_note:
-            parts.append(mail_note)
+        if _mail_granted():
+            mail_note = google_mail_note(model)
+            if mail_note:
+                parts.append(mail_note)
         parts.append(lasso_note())
         parts.append(quote_check_note())
         tasks_note = self._project_tasks_note()
@@ -6811,6 +6851,34 @@ class Botference:
             parts.append(block)
         parts.extend(["--- Room History ---", backfill])
         return "\n\n".join(parts)
+
+    def _style_in_system_prompt(self, model: str) -> bool:
+        """The bot's adapter already carries the house style in its real
+        system prompt (Claude's --append-system-prompt), so the initial
+        prompt leaves it out and the rule is said once."""
+        adapter = self.claude if model == "claude" else self.codex
+        return WRITING_STYLE_RULE in str(getattr(adapter, "append_system_prompt", "") or "")
+
+    def _scratch_dir_display(self) -> str:
+        """This chat's scratch folder, relative to the project when inside it."""
+        scratch = self.paths.session_scratch_dir(self.session_id)
+        try:
+            return str(scratch.relative_to(self.paths.project_root)) + "/"
+        except ValueError:
+            return str(scratch) + "/"
+
+    def _gdoc_note_due(self, model: str) -> str:
+        """The Google Doc review note, once per session, as soon as a Google
+        Doc link is in the chat. Before that it is not sent: most chats never
+        touch a Doc."""
+        if model in self._gdoc_note_given:
+            return ""
+        if not any(_GDOC_LINK_RE.search(e.text or "") for e in self.transcript.entries):
+            return ""
+        note = google_doc_review_note(model)
+        if note:
+            self._gdoc_note_given.add(model)
+        return note
 
     def _write_access_reminder(self, model: str) -> str:
         """A note for a bot that asked for write access in plain words."""
@@ -7259,6 +7327,7 @@ class Botference:
             "_auto_relay_modes": {},
             "_granted_plan_write_roots": [],
             "_pending_write_reminders": set(),
+            "_gdoc_note_given": set(),
         }
 
     _NOT_PER_CHAT_FIELDS = frozenset({

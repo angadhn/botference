@@ -30,7 +30,7 @@ Jekyll site, and replying from a feed with an agent on your own subscription.
 
 | Product | What it does | Start with | State |
 |---------|--------------|------------|-------|
-| [Council](#1-council-claude-and-codex-in-one-room) | You, Claude and Codex plan and argue in one chat | `./botference` | Planning is ready to use |
+| [Council](#1-council-claude-and-codex-in-one-room) | You, Claude and Codex work in one chat: writing, research, analysis, building | `./botference` | Ready to use |
 | [Discuss](#2-discuss-comment-on-any-web-page-and-ask-the-bots) | Comment on any web page and ask the bots about it | `./botference discuss` | In daily use; changes often |
 | [Document review](#3-document-review-margin-comments-on-your-latex-or-markdown) | Margin comments on your LaTeX or Markdown, with bot replies | `botference review` | Works; needs pandoc |
 | [Blygger publishing](#4-blygger-publishing-read-follow-and-publish-blyg-posts) | Read, follow and publish posts on Blygger blogs | [docs/blygger.md](docs/blygger.md) | Experimental |
@@ -49,10 +49,10 @@ bots start build agents, several at once, and check the result. The same council
 (`botference plan --share`).
 
 **Useful for:** people who use both Claude Code and Codex and want two models
-to check each other's plans and designs.
+to check each other's work.
 
-**State:** the most mature product. Planning is ready to use. Builds from the
-council are newer. The `research-plan` mode and the `build` loop are
+**State:** the most mature product. The chat is ready to use; summoned build
+agents are newer. The `research-plan` mode and the `build` loop are
 experimental (see [Overview](#overview)).
 
 **Start:** `cd ink-ui && npm install` once, then `./botference`.
@@ -1994,7 +1994,7 @@ Tool activity in the council is shown as a short folded summary under the
 model response rather than a raw command/output transcript. Deliberate code
 excerpts still render as code blocks.
 
-### Free-form planning
+### Free-form chat
 
 The council behaves like a real group chat: you send a message, the addressed
 model(s) reply, and a bot's reply can hand the floor to the other bot, who
@@ -2729,16 +2729,19 @@ The council has two main modes: **planning** and **building**.
 
 There are two options for planning:
 
-**Plan mode** (`./botference plan`) — Freeform planning room. Multi-agent mode
-(Claude + Codex TUI) is the default; use `--claude` for solo Claude. No
-structured prompts or system instructions are injected.
+**Plan mode** (`./botference plan`) — the council chat. Multi-agent mode
+(Claude + Codex TUI) is the default; use `--claude` for solo Claude. The bots
+get only the room notes from `core/room_prompts.py` (who is in the room, the
+footer, write scope, what "done" means, and notes for the capabilities this
+chat has, such as video or a Google Doc), not a task prompt. The user sets
+the goal in the chat.
 
 In the council, the models may create and edit any file in the project, and
 run git and commit when you ask (see [Protected write approvals](#protected-write-approvals)).
 A `project.json` with `write_roots` narrows this. Notes and scratch files go in
-the Botference work directory (`botference/` in project-local mode, `work/` in
-the self-hosted layout). Ask in the chat for a plan, and the bots write it
-where you say.
+the chat's own scratch folder, `scratch/<chat id>/` under the Botference work
+directory (`botference/` in project-local mode, `work/` in the self-hosted
+layout).
 
 **Research-plan mode** (`./botference research-plan`) — ⚠️ *Experimental.*
 Structured planning with `prompts/plan.md` and `.claude/agents/plan.md`,

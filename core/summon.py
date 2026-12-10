@@ -78,7 +78,7 @@ def summon_budget(botference_home: Path | None = None) -> int:
 #: decides the builder whoever summoned it: `[ui]` (anything a person sees)
 #: goes to Claude Code on Opus, `[logic]` (behaviour: controller code,
 #: adapters, parsing, protocols, shell) to Codex. That is how the two
-#: subscriptions share a long build. No tag keeps the summoner's own default.
+#: subscriptions share the work. No tag keeps the summoner's own default.
 _TASK_TAGS = ("imagegen", "ui", "logic")
 _TASK_TAG_RE = re.compile(r"^\s*\[(imagegen|ui|logic)\](?:\s|$)", re.I)
 

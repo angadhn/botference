@@ -288,7 +288,7 @@ class TestSiteArtifactsOverride:
         site = deliverables_note("/r/book/.botference/plugin/artifacts", "/files/site-artifacts/k")
         assert "/r/book/.botference/plugin/artifacts/" in site
         assert "projects/<project-id>/artifacts/" not in site
-        assert "never left for the reader to copy" in site
+        assert "the user has nothing to copy" in site
         assert "/files/site-artifacts/k/<name>" in site
         assert "tunnels" in site
 
@@ -1201,7 +1201,7 @@ class TestBothBotsSummonTogether:
         # (the shared room history carries Claude's nudge too; Codex's own is
         # the one that names Codex and lists only Codex's agents)
         own = cx.resume_calls[0].split("[The 2 build agents Codex summoned")[1].split("Otherwise tell the user")[0]
-        assert "label-[ui]" not in own and "Codex, look at" in own
+        assert "label-[ui]" not in own and "Codex, check what each made" in own
         assert "2 build agents Claude summoned" in cl.resume_calls[0]
         assert "2 build agents Codex summoned" in cx.resume_calls[0]
 
