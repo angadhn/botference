@@ -9,7 +9,7 @@ Python modules that power the botference framework. These are the runtime compon
 
 | Module | Purpose |
 |--------|---------|
-| `botference.py` | Botference mode controller — input parsing, routing, free-form handoffs, draft/review/write pipeline |
+| `botference.py` | The council's controller — input parsing, routing, free-form hand-offs, summoning, relays, sessions |
 | `botference_ink_bridge.py` | JSON-lines bridge between the Ink TUI (`ink-ui/`) and the controller |
 | `ui_types.py` | UI-facing dataclasses (status snapshot, project panel state) shared by controller and bridge |
 | `cli_adapters.py` | Subprocess wrappers for Claude CLI and Codex CLI — session management, output parsing |
@@ -17,7 +17,7 @@ Python modules that power the botference framework. These are the runtime compon
 | `fallback_agent_mcp.py` | MCP fallback agent runner — exposes per-agent tools to `claude -p` when no API key is available (Python ≥ 3.10) |
 | `model_catalog.py` | The one model list: built-in ids, context windows and prices, plus models read from the claude/codex CLIs' own lists, and the "new model on offer" record |
 | `providers.py` | LLM provider abstraction — Anthropic and OpenAI API clients, model detection, context windows |
-| `room_prompts.py` | Prompt templates for botference mode — room preamble, free-form protocol, writer/reviewer/write phases |
+| `room_prompts.py` | The bots' standing instructions — room preamble, free-form protocol, summon rules, shared task list |
 | `handoff.py` | Handoff schema, validation, serialization, and relay generation. Manages tier selection (self-authored, cross-authored, mechanical) and session teardown |
 | `paths.py` | Centralized path resolution for all botference file locations (work dir, build dir, handoff paths, templates) |
 

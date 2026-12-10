@@ -1,7 +1,7 @@
 > [!NOTE]
 > This README was AI-generated. I (Angadh) have not manually authored this nor checked it.
 
-TypeScript/React terminal UI for the dual-model botference plan mode, built with Ink 6.8.
+TypeScript/React terminal UI for the council (`botference`), built with Ink 6.8.
 
 ## Architecture
 
