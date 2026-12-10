@@ -42,6 +42,16 @@ class TestFreeFormProtocol:
 
 
 class TestBuildRules:
+    def test_protocol_states_the_backstops_once_and_the_goal_check(self):
+        from room_prompts import thread_limits_rule
+        limits = thread_limits_rule(bot_turns=40, hours=8.0, rounds=4,
+                                    agents=24, at_once=6)
+        text = free_form_protocol("Claude", "Codex", limits)
+        assert text.count("40 bot turns or 8 hours") == 1
+        assert "budget" not in text.lower()
+        assert "check it against what the user asked for" in text
+        assert "no assigned reviewer" in text.lower()
+
     def test_protocol_carries_tags_and_test_rule(self):
         text = free_form_protocol("Claude", "Codex")
         assert "summon: [ui]" in text and "summon: [logic]" in text

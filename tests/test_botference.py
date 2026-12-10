@@ -5883,11 +5883,9 @@ class TestBootstrapFromHandoff:
 
 
 def _ff(text: str, status: str = "continuing", nxt: str = "",
-        summary: str = "state", writer: str = "") -> AdapterResponse:
+        summary: str = "state") -> AdapterResponse:
     """AdapterResponse ending in a free-form room footer."""
     payload = {"status": status, "next": nxt, "summary": summary}
-    if writer:
-        payload["writer"] = writer
     footer = json.dumps(payload)
     return _ok(f"{text}\n\n{footer}")
 
@@ -6024,6 +6022,38 @@ class TestFreeFormThread:
         # no countdown or length cap reaches the bots on the way
         notes = "\n".join(e.text for e in c.transcript.entries if e.speaker == "system")
         assert "bot turn 1 of" not in notes and "output tokens" not in notes
+
+    async def test_the_clock_backstop_stops_a_thread(self, monkeypatch):
+        import botference
+        monkeypatch.setattr(botference, "THREAD_MAX_HOURS", 0)
+        c, claude, codex, ui = _make_free_form_botference(
+            [_ff("over to you", nxt="@codex")], [_ok("never")])
+        await c.handle_input("@claude kick off", ui)
+        assert codex.send_calls == []
+        assert any("0 hours) — the floor returns to you" in t
+                   for s, t in ui.room_entries if s == "system")
+
+    async def test_a_relay_queued_mid_thread_runs_before_the_next_bots_turn(self):
+        c, claude, codex, ui = _make_free_form_botference(
+            [_ff("over to you", nxt="@codex")], [_ff("done", nxt="@user")])
+        update = c._update_pct
+
+        def update_and_queue(model, resp, ui_):
+            update(model, resp, ui_)
+            if model == "claude":  # codex crosses the threshold mid-thread
+                c._auto_relay_modes["codex"] = "queued"
+        c._update_pct = update_and_queue  # type: ignore[method-assign]
+        relayed = []
+
+        async def fake_relay(model, ui_):
+            relayed.append((model, len(codex.send_calls)))
+            c._move_auto_relay(model, "relaying")
+            c._move_auto_relay(model, "spent")
+        c._run_queued_auto_relay = fake_relay  # type: ignore[method-assign]
+
+        await c.handle_input("@claude kick off", ui)
+        assert relayed == [("codex", 0)]
+        assert len(codex.send_calls) == 1
 
     async def test_pending_input_pauses_thread(self):
         ping = [_ff(f"claude turn {i}", nxt="@codex") for i in range(5)]
@@ -8067,3 +8097,34 @@ class TestNewChatStartsClean:
         assert c._pending_write_reminders == set()
 
 
+# ── what the removed build thread and plan flow leave behind ──
+
+
+@pytest.mark.asyncio
+class TestRemovedPlanFlow:
+    @pytest.mark.parametrize("raw", [
+        "/lead @claude", "/draft 2", "/finalize", "/activate-build",
+        "/project activate-build"])
+    async def test_a_removed_command_answers_in_one_plain_sentence(self, raw):
+        c, claude, codex, ui = _make_botference()
+        await c.handle_input(raw, ui)
+        said = [t for s, t in ui.room_entries if s == "system"]
+        assert len(said) == 1 and " is gone: " in said[0]
+        assert said[0].count(". ") == 0 and said[0].endswith(".")
+        assert claude.send_calls == [] and codex.send_calls == []
+
+    async def test_an_old_chat_with_plan_and_build_fields_loads(self, tmp_path):
+        old, _, _, _ = _make_botference(tmp_path=tmp_path)
+        old.transcript.add("user", "an old question")
+        payload = old._session_payload()
+        payload.update({"mode": "draft", "lead": "@codex",
+                        "writer_votes": {"claude": "codex", "codex": "codex"}})
+        old.session_store.save(old.session_id, payload)
+
+        c, _, _, ui = _make_botference(tmp_path=tmp_path)
+        await c.handle_input(f"/resume {old.session_id[:8]}", ui)
+
+        assert c.session_id == old.session_id
+        assert any(t.startswith("Resumed session") for s, t in ui.room_entries)
+        saved = c._session_payload()
+        assert not {"mode", "lead", "writer_votes"} & set(saved)

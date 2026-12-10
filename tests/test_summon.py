@@ -1301,3 +1301,37 @@ class TestBothBotsSummonTogether:
         with pytest.raises(asyncio.CancelledError):
             await turn
         assert log["cancelled"] == 4 and log["live"] == 0
+
+
+# ── a long job in an ordinary chat (no build thread) ──────
+
+
+def _footer(nxt: str, status: str = "continuing") -> str:
+    return "\n\n" + json.dumps({"status": status, "next": nxt, "summary": "s"})
+
+
+@pytest.mark.asyncio
+class TestLongJobInAnOrdinaryChat:
+    async def test_reply_summon_together_wake_summon_again_hand_over_done(self, tmp_path):
+        # one message: both bots summon (together), both are woken, Claude
+        # summons a fix, is woken again and hands the floor to Codex, who
+        # checks it and gives the floor back — all in an ordinary chat
+        c, ui, log = _two_summoners(
+            tmp_path,
+            claude=["Splitting it.\nsummon: [ui] page one\n",
+                    "Page is up; the header is wrong.\nsummon: [ui] fix header\n",
+                    "Fixed." + _footer("@codex")],
+            codex=["Taking the parser.\nsummon: [logic] parser one\n",
+                   "Parser done." + _footer(""),
+                   "Checked the page against the brief: done." + _footer("@user")],
+            hold=_barrier(2))
+        await c.handle_input("@all build the site", ui)
+
+        starts = [b for k, b in log["events"] if k == "start"]
+        assert starts == ["[ui] page one", "[logic] parser one", "[ui] fix header"]
+        assert _all_started_before_any_end(log, 2), "both bots' agents ran together"
+        speakers = [e.speaker for e in c.transcript.entries if e.speaker in ("claude", "codex")]
+        assert speakers == ["claude", "codex", "claude", "codex", "claude", "codex"]
+        notes = [t for sp, t in ui.room_entries if sp == "system"]
+        assert not any("limit" in t or "Stopping here" in t for t in notes)
+        assert not hasattr(c, "_build")
