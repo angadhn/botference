@@ -3,12 +3,9 @@
 botference \- run Claude and Codex together: a council, a web annotator, document review and Blygger publishing
 .SH SYNOPSIS
 .B botference
-[\fIoptions\fR] [\fBinit\fR|\fBplan\fR|\fBresearch-plan\fR|\fBarchive\fR]
+[\fIoptions\fR] [\fBinit\fR|\fBresearch-plan\fR|\fBarchive\fR]
 .br
 .B botference
-[\fIoptions\fR] \fBbuild\fR [\fIiterations\fR]
-.br
-.B botference plan
 [\fB\-\-web\fR|\fB\-\-share\fR [\fB\-\-no-auth\fR]] [\fB\-\-port\fR \fIN\fR]
 .br
 .B botference review
@@ -55,16 +52,18 @@ botference \- run Claude and Codex together: a council, a web annotator, documen
 .SH DESCRIPTION
 .B botference
 runs Claude Code and Codex side by side through their own command-line
-tools. It holds five products: the council (\fBplan\fR, the default), a
+tools. It holds five products: the council (\fBbotference\fR with no mode word), a
 browser annotator called Discuss (\fBdiscuss\fR), document review
 (\fBreview\fR), Blygger publishing through Discuss, and tools for agents
 (\fBsee\fR, \fBservice\fR).
 .PP
-The council puts you, Claude Code, and Codex in one terminal room. The bots debate
-each other in free-form exchanges \- handing the floor back and forth \- while
-you steer, until the council converges or the work is done.
+The council puts you, Claude Code, and Codex in one room, in the terminal or
+the browser. You set the goal each time: writing, research, analysis or
+building. The bots answer, hand each other the floor and summon agents for
+larger pieces of work, while you steer, until the work is done or they need
+you.
 .PP
-Planning sessions are persistent: chats are saved, resumable, and can be
+Chats are persistent: chats are saved, resumable, and can be
 filed under projects. Pre-existing native Claude Code chats can be adopted
 into the council with
 .BR /adopt .
@@ -101,18 +100,18 @@ whether the running companion sees them (plus any sites declared by hand in
 the companion's \fIblog_sites\fR). \fB\-\-remove\fR \fIdir\fR takes one
 out of the registry and sets \fBenabled: false\fR in its marker.
 .TP
-.B plan
-Free-form planning council: you + Claude + Codex in one room; the bots can
-hand each other the floor until the conversation returns to you, or a
-backstop stops a runaway: 40 bot turns or 8 hours after one message, four
-rounds of summon-and-wake in a row, 24 build agents per bot per message.
-This is the default: \fBbotference\fR with no mode word opens the same room.
-Ask for something to be built and the bots summon build agents:
+.B (no mode word)
+The council: you + Claude + Codex in one room. An ordinary chat can carry a
+long job: after one message the bots reply, hand each other the floor,
+summon agents, are woken with the reports and summon again, until the work
+is done, a bot is blocked, you type, or a backstop stops a runaway: 40 bot
+turns or 8 hours after one message, four rounds of summon-and-wake in a
+row, 24 agents per bot per message.
 \fBsummon: [ui]\fR runs Claude Code on Opus 5.5, \fBsummon: [logic]\fR runs
-Codex. Several
-\fBsummon:\fR lines in one reply run as several agents at the same time, six at
-a time (\fBbuilder.parallel\fR in context-budgets.json), and a bot may summon
-again after their reports without asking.
+Codex, \fBsummon: [imagegen]\fR runs Codex with its image tool. Several
+\fBsummon:\fR lines run as several agents at the same time, six at a time
+(\fBbuilder.parallel\fR in context-budgets.json); when both bots summon in
+the same round, all their agents start together.
 With \fB\-\-web\fR the council serves as a chat web app in the browser
 instead of the Ink TUI (sidebar where every project expands to its recent
 chats and tapping any chat opens it \- no "make active project" step \-
@@ -140,12 +139,6 @@ Structured planning with prompts/plan.md.
 .TP
 .B archive
 Archive the current thread and restore blank templates.
-.TP
-.B build
-Build loop, optionally capped at \fIiterations\fR. It used to be the
-default; it now needs its word, except that \fB\-p\fR with no mode word
-still runs it headless, so scripts keep working. A bare number with no mode
-word is an error that points at \fBbotference build\fR \fIN\fR.
 .TP
 .B review \fR[\fIdir\fR]
 Set up and serve the document-review interface (Google-Docs-style
@@ -363,10 +356,6 @@ the DIR column.
 lines).
 .SH OPTIONS
 .TP
-.B \-p
-Non-interactive (pipe) mode. With no mode word it means the headless build
-loop.
-.TP
 .BI \-\-anthropic-model= name
 Override the Anthropic model (Claude participant).
 .TP
@@ -378,23 +367,23 @@ Experimental: mirror a real interactive Claude Code session through tmux;
 botference becomes the steering layer over an attachable session.
 .TP
 .BI \-\-claude-transport= programmatic|tmux
-Select the Claude transport for planning mode.
+Select the Claude transport for the council.
 .TP
 .B \-\-web
-Plan mode only: serve the council chat web app locally instead of the
+Council only: serve the council chat web app locally instead of the
 Ink TUI and print the URL (nothing opens automatically).
 .TP
 .B \-\-share
-Plan mode only: \fB\-\-web\fR plus the password gate and a cloudflared
+Council only: \fB\-\-web\fR plus the password gate and a cloudflared
 tunnel; prints "share this: <url>   password: <pw>".
 .TP
 .B \-\-service
-With \fB\-\-share\fR (both \fBplan\fR and \fBreview\fR): run the
+With \fB\-\-share\fR (both the council and \fBreview\fR): run the
 whole share (server + tunnel) under the managed service lifecycle
 instead of in the foreground \- the launcher waits (bounded) for the
 canonical "share this: <url>   password: <pw>" line to appear in the
 service log, prints it, and returns control with the share still up.
-Service names: \fBcouncil-share\fR (plan) and \fBreview-share\fR
+Service names: \fBcouncil-share\fR (the council) and \fBreview-share\fR
 (review); stop with \fBbotference service stop\fR \fIname\fR.
 Re-running while the service is up reprints its last share line. This
 is the flag agents should use to stand up a share that outlives their
@@ -403,14 +392,14 @@ hosted server as a service \- see \fB\-\-service-name\fR \- which is
 how the review hub's on/off toggles publish a paper.
 .TP
 .B \-\-no-auth
-With \fBplan \-\-share\fR only: skip the password gate. Never the
+With the council's \fB\-\-share\fR only: skip the password gate. Never the
 default. Prints a prominent warning at launch and shows a dismissible
 warning banner in the served page: no password means anyone with the
 URL can drive your agents, which can read and write files on this
 machine; URLs leak. Prefer the default password.
 .TP
 .BI \-\-port " N"
-Port for \fBplan \-\-web\fR/\fB\-\-share\fR (default: 4187).
+Port for the council's \fB\-\-web\fR/\fB\-\-share\fR (default: 4187).
 .TP
 .BI \-\-project-dir= slug
 Project-local state directory slug (default: botference).
@@ -494,7 +483,7 @@ defaults to \fBHEAD~1..HEAD\fR. The report goes to standard output and to
 It is deliberately not wired into a git hook: a check nobody chose to run
 is a check nobody reads.
 .SH IN-SESSION COMMANDS
-Inside a planning session, commands start with a slash. Run
+Inside a council chat, commands start with a slash. Run
 .B /help
 in the room for the authoritative list. In the browser (council page or
 plugin drawer), \fB/help\fR opens a popup listing each command with one
@@ -569,10 +558,6 @@ each chat's session file are removed. Deleting the project you are in
 rolls into a fresh Inbox chat. With no picker to confirm, only the exact
 id is accepted. Alias: \fB/delete-project\fR. The web council sidebar
 offers it as "delete project..." in each project block.
-.TP
-.B /lead /draft /finalize /activate-build
-Removed in 2026-12. Typing one says so; ask the bots in the chat for a plan
-or a build instead.
 .PP
 Bots can delegate generative artwork with \fBsummon: [imagegen] <brief>\fR.
 This selects a Codex builder with native image generation, using the room's
@@ -717,7 +702,7 @@ Esc interrupts the current turn.
 .SH FILES
 .TP
 .I <project>/botference/
-Project-local state: sessions, projects, plans, logs.
+Project-local state: sessions, projects, handoffs, logs.
 .TP
 .I <project>/.botference/site.json, ~/.botference/sites.json
 A project's Discuss marker (written by \fBinit\fR / \fBsite\fR) and the
@@ -743,9 +728,9 @@ exceptions land in <work>/sessions/crash.log. Fresh evidence is
 surfaced at the next launch.
 .SH NAMED TUNNELS
 Both
-.B plan --share
+.B botference --share
 and
-.B review --share
+.B botference review --share
 use a cloudflared quick tunnel by default \- a fresh random
 trycloudflare.com URL each session. For a stable URL, create a named
 tunnel once:
@@ -875,19 +860,15 @@ Put this Jupyter Book, served at localhost:8000, in Discuss's scope.
 Which projects Discuss treats as yours.
 .TP
 .B botference
-Open the council (the same as \fBbotference plan\fR).
+Open the council in the terminal.
 .TP
-.B botference build 10
-The build loop, capped at 10 iterations (\fBbotference -p\fR runs it
-headless).
-.TP
-.B botference plan --claude-interactive
+.B botference --claude-interactive
 Council with a real, tmux-attachable Claude Code session.
 .TP
-.B botference plan --web
+.B botference --web
 The same council as a chat web app in your browser.
 .TP
-.B botference plan --share
+.B botference --share
 Browser council tunneled to your phone: one https URL + password.
 .TP
 .B botference review ~/papers/acta
@@ -905,7 +886,7 @@ line, then returns control with server and tunnel still up.
 Keep a throwaway server alive past the current shell (and past an
 agent's turn); stop it later with \fBbotference service stop docs\fR.
 .TP
-.B botference --anthropic-model=claude-sonnet-4-6 plan
+.B botference --anthropic-model=claude-sonnet-4-6
 Override the Claude participant model.
 .SH SEE ALSO
 Full documentation: README.md in the repository, and

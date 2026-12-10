@@ -9,7 +9,7 @@ The desired UX is:
 
 ```bash
 botference init
-botference plan --ink
+botference
 ```
 
 with `botference` available on `PATH` from a package manager or installer.

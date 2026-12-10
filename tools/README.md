@@ -30,7 +30,7 @@ Based on [ghuntley's agent architecture](https://ghuntley.com/agent) ([repo](htt
 | `_paths.py` | *(internal)* | `_scripts_dir()` path resolution |
 | `redact.py` | *(utility)* | Secret redaction + preview truncation for logs |
 | `fmt.py` | *(utility)* | Rich formatted output for botference_agent.py headless mode |
-| `interact.py` | ask_choice, ask_question, scan_workspace | Interactive intake tools (unused — plan mode uses claude CLI) |
+| `interact.py` | ask_choice, ask_question, scan_workspace | Interactive intake tools (unused — the council uses the claude CLI) |
 | `github.py` | gh | GitHub CLI wrapper for PRs, issues, releases |
 | `cli.py` | *(dispatcher)* | CLI entry point — invoke any tool from Bash (`cli.py <tool> '<json>'`) |
 
