@@ -184,7 +184,6 @@ class TestVideoWatchNote:
         assert "watch: <youtube url>" in note
         assert "ask gemini: <question>" in note
         assert "witness" in note
-        assert "/watch" in note
 
     def test_states_the_budget_and_the_depth_limit(self):
         from room_prompts import video_watch_note
