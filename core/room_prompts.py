@@ -124,15 +124,11 @@ def thread_limits_rule(*, bot_turns: int, hours: float, rounds: int,
     counts them down turn by turn.
     """
     return (
-        "Limits: after one user message, keep going (reply, summon, read the "
-        "reports, summon again, hand the floor over) until the work is done "
-        "or you need the user. Backstops stop a runaway thread: "
-        f"{bot_turns} bot turns or {hours:g} hours per user message, {rounds} "
-        f"summon-and-wake rounds in a row, {agents} summoned agents per bot "
-        f"per user message, {at_once} running at once. When one stops you, the "
-        'user is told and can say "carry on". If the environment is broken '
-        '(a sign-in, the sandbox, a missing tool), say "blocked" and name '
-        "what is broken.\n"
+        "Keep going without the user until the work is done or you need them. "
+        f"Limits per user message: {bot_turns} bot turns, {hours:g} hours, "
+        f"{agents} summoned agents per bot ({at_once} at once), {rounds} "
+        "summon-and-wake rounds in a row. If a sign-in, the sandbox or a tool "
+        'is broken, say "blocked" and name what is broken.\n'
     )
 
 
@@ -148,18 +144,15 @@ def free_form_protocol(name: str, other: str, limits: str = "", *,
     """
     return (
         "--- How the room works ---\n"
-        f"You and {other} can talk to each other without waiting for the "
-        "user. End every reply with this JSON footer on its own line; the "
-        "controller reads it to choose who speaks next:\n"
+        "End every reply with this footer on its own line; it picks who "
+        "speaks next:\n"
         f"{FREE_FORM_FOOTER_SCHEMA}\n"
-        f'- "next": "@{other.lower()}" gives {other} the floor at once. Use it '
-        "when their view or their tools would help.\n"
-        '- "next": "@user", or no footer, gives the floor back to the user. '
-        "Use it when you need the user's decision or the work is done.\n"
-        '- "status": "converged" when you both agree, "blocked" when only the '
-        'user can unblock you, otherwise "continuing".\n'
-        f"When you answer {other}, add something new. If you agree and have "
-        'nothing to add, mark "converged" and hand to @user.\n'
+        f'"@{other.lower()}" gives {other} the floor at once; "@user", or no '
+        'footer, gives it back to the user. "converged" means you both agree; '
+        '"blocked" means only the user can unblock you.\n'
+        f"Speaking after {other}, add only what is new or wrong; do not "
+        "restate it or open by agreeing. With nothing to add, say so, mark "
+        '"converged" and hand to @user.\n'
         f"{limits}"
         f"{done_rule(visual_spec, see_cmd)}"
     )
@@ -167,8 +160,8 @@ def free_form_protocol(name: str, other: str, limits: str = "", *,
 
 # -- Done, tests, state -------------------------------------------------------
 
-#: The one test rule, word for word in the room protocol and in every
-#: builder's prompt, so the bots and their builders work from the same text.
+#: The one test rule, word for word in every builder's prompt
+#: (core/summon.py).
 PROPORTIONATE_TESTS_RULE = (
     "Write a test only for behaviour that is a stated contract or that you "
     "just saw fail. One test per behaviour, no snapshot tests, no tests of "
@@ -190,20 +183,15 @@ EXPLICIT_STATE_RULE = (
 def done_rule(visual_spec: str = "specs/visual-verification.md",
               see_cmd: str = "botference see") -> str:
     """What "done" means in the room, said once: checked against the user's
-    goal, rendered and looked at when people will look at it, and the code
-    rules for any code that changes."""
+    goal, and rendered and looked at when people will look at it. The room
+    does every kind of work, so the code rules (tests, state) are not here:
+    they go word for word to every summoned builder (core/summon.py)."""
     return (
-        "Done means it meets what the user asked for. Before you say so, "
-        "check it: open it, run it, run the tests. A summoned agent's report "
-        "says what it did, not whether it meets the goal. For anything a "
-        "person looks at (a page, a plot, a PDF, a UI), render it and look "
-        f"at the result before you call it done: `{visual_spec}` lists the "
-        f"checks, and `{see_cmd} <file or url>` takes screenshots. When a "
-        "second view would help, either bot may ask the other to look, with "
-        '"next" and what to look at.\n'
-        "When you or a summoned agent change code:\n"
-        f"- Tests: {PROPORTIONATE_TESTS_RULE}\n"
-        f"- State: {EXPLICIT_STATE_RULE}\n"
+        "Done means it meets what the user asked for, checked by you (an "
+        "agent's report is not the check), with a link or path the user can "
+        "open. Render anything a person looks at and look before you call it "
+        f"done: `{see_cmd} <file or url>` (checks: `{visual_spec}`). If you "
+        'could not check, say "not checked".\n'
     )
 
 
@@ -216,14 +204,12 @@ def adopt_room_note(name: str, other: str, writable_roots: str, *,
     that briefs the other participant.
     """
     return (
-        f"[This conversation is now part of a botference chat. You are "
-        f"{name}; the chat also has {other}, another AI, and the user you "
-        f"have been talking to.\n"
+        f"[This conversation is now part of a botference chat: you are {name}, with "
+        f"{other}, another AI, and the user.\n"
         f"{free_form_protocol(name, other, limits)}"
         f"{write_scope_rule(writable_roots, whole_project=whole_project)}"
-        f"First, write a short handoff so {other} can join mid-stream: the "
-        "goal, decisions made, the current state and open questions. Then "
-        "hand the floor back to @user.]"
+        f"First write {other} a short handoff (goal, decisions, current "
+        "state, open questions), then hand the floor to @user.]"
     )
 
 
@@ -240,11 +226,10 @@ def free_form_resume_note() -> str:
     shared transcript instead.
     """
     return (
-        f"[{RESUME_NOTE_MARK}. You and the other AI may hand each other the "
-        "floor. End every reply with the JSON footer "
-        f"{FREE_FORM_FOOTER_SCHEMA}. "
-        '"next": "@claude" or "@codex" gives that bot the floor at once; '
-        '"@user", or no footer, gives it back to the user.]'
+        f"[{RESUME_NOTE_MARK}. End every reply with the JSON footer "
+        f"{FREE_FORM_FOOTER_SCHEMA}; "
+        '"@claude" or "@codex" gives that bot the floor, "@user" or no footer '
+        "gives it to the user.]"
     )
 
 
@@ -270,17 +255,13 @@ def web_access_note(model: str) -> str:
         return ""
     note = (
         "--- Web access fallback ---\n"
-        "If WebFetch is refused on a URL (a 403, an anti-bot block, a domain "
-        "check), fetch it with Bash instead: "
-        '`curl -sL -A "botference/1.0" <url>` '
-        "(cut long pages, e.g. `| head -c 20000`). "
-        "Use WebSearch to find sources."
+        "If WebFetch is refused (a 403, an anti-bot block), use "
+        '`curl -sL -A "botference/1.0" <url> | head -c 20000`.'
     )
     if plan_network_mode() == "allowlist":
         note += (
-            " If the sandbox blocks the host, do not work around it: ask the "
-            "user to grant it with `/allow-host <domain>`. The grant applies "
-            "from your next turn."
+            " If the sandbox blocks a host, ask the user to grant it with "
+            "`/allow-host <domain>` (it applies from your next turn)."
         )
     return note
 
@@ -432,9 +413,8 @@ def subagents_note(model: str) -> str:
         return ""
     return (
         "--- Subagents ---\n"
-        "You have the Task tool for parallel work inside your own turn: "
-        "reading many files or papers at once, checking several things. Use "
-        "it when that is faster than doing them one by one."
+        "You have the Task tool for parallel reading and checks inside your "
+        "turn."
     )
 
 
@@ -451,39 +431,21 @@ def deliverables_note(artifacts_dir: str = "", artifacts_link: str = "") -> str:
     """
     return (
         "--- Summoning agents ---\n"
-        "You can hand work to a fresh agent. End your reply with a brief on a "
-        "line of its own; it may continue on the lines that follow:\n"
-        "  summon: <what to make, for whom, the sources, where it goes, what "
-        "done looks like>\n"
-        "The agent starts with the brief and the chat's recent turns. Its "
-        "report appears under your message, and you are woken with it.\n"
-        "Summon when it is worthwhile: the work splits into independent "
-        "pieces that can run at the same time (one letter per student, one "
-        "figure each), or it would fill this chat's context with files and "
-        "drafts. Otherwise do the work yourself. For independent pieces, "
-        "write one `summon:` line per piece in the same reply; they run as "
-        "separate agents at once. Each brief must stand alone and name its "
-        "own output files, because the agents cannot see each other. Pieces "
-        "that depend on each other go one agent at a time. You decide how "
-        "many and in what order, and when the reports show more is needed, "
-        "you summon again.\n"
-        "A kind tag at the start of a brief chooses which subscription does "
-        "the work: `summon: [ui] <brief>` runs Claude Code on Opus 5.5 (what "
-        "a person sees: layout, styling, copy, pages, charts); "
-        "`summon: [logic] <brief>` runs Codex (behaviour: controller code, "
-        "parsing, protocols, shell). No tag runs your own default.\n"
-        "`summon: [imagegen] <brief>` runs a Codex agent with image "
-        "generation, for raster artwork: illustrations, photos, textures, "
-        "creative edits. Give the use, references, visual requirements and "
-        "destination. Do not use it for data plots, SVG or code-drawn "
-        "figures, or labels on an existing chart, because those must stay "
-        "faithful to the data. It has this chat's write access and no more.\n"
+        "To hand work to a fresh agent, end your reply with\n"
+        "  summon: <a brief that stands alone>\n"
+        "You are woken with its report. Summon when it is worthwhile: independent pieces that can run at "
+        "once (one `summon:` line each, each naming its own output files), "
+        "or work that would flood this chat's context. Otherwise do the work "
+        "yourself.\n"
+        "A tag picks the subscription: `summon: [ui]` Claude Code on Opus "
+        "5.5, for what people see; `summon: [logic]` Codex, for behaviour and "
+        "code; `summon: [imagegen]` Codex with image generation, for raster "
+        "artwork, not data figures.\n"
         + (where_override(artifacts_dir, artifacts_link) if artifacts_dir else
-           "Deliverables go in the project's folder "
-           "(`projects/<project-id>/artifacts/`), or in `work/artifacts/` "
-           "when this chat has no project, and reach the user as the link "
-           "`/files/<path relative to the workspace root>`. ")
-        + "Do not start ad-hoc HTTP servers or tunnels for a deliverable."
+           "Deliverables go in `projects/<project-id>/artifacts/` (or "
+           "`work/artifacts/` with no project) and reach the user as "
+           "`/files/<path from the workspace root>`. ")
+        + "No ad-hoc HTTP servers or tunnels."
     )
 
 
@@ -499,12 +461,11 @@ def where_override(artifacts_dir: str, artifacts_link: str = "") -> str:
     link = (f" They reach the user as the link `{artifacts_link}/<name>`."
             if artifacts_link else "")
     return (
-        "In this chat the work belongs to the user's own site. Put scratch "
-        f"and intermediate files in `{artifacts_dir}/`.{link} A finished "
-        "picture for a page goes straight into that page's image folder, "
-        "which the turn's context names; place it there yourself or have the "
-        "agent do it, so the user has nothing to copy. Write nothing for "
-        "this site under this workspace's `projects/` or `work/`. "
+        "This chat's work belongs to the user's own site. Scratch goes in "
+        f"`{artifacts_dir}/`.{link} A finished picture goes straight into the "
+        "page's image folder that the turn's context names, so the user has "
+        "nothing to copy. Write nothing "
+        "for this site under this workspace's `projects/` or `work/`. "
     )
 
 
@@ -526,22 +487,12 @@ def recommendations_note() -> str:
     """
     return (
         "--- Shared task list ---\n"
-        "This chat has one task list, shared by both bots and shown to the "
-        "user in the tasks panel. The turn's context carries the current "
-        "list; do not keep a separate one.\n"
-        "Most replies need no list. Write it only when tasks change: the "
-        "reply adds things the user should do or decide, or an item is "
-        "finished or dropped. Then write the complete list once as a "
-        "markdown task list, one `- [ ] ` imperative sentence per item, open "
-        "and finished items together. Reuse existing wording, because items "
-        "match by text (ignoring case, spacing and a final full stop). Tick "
-        "`- [x]` what the chat shows is done. Drop only items you added that "
-        "no longer matter, and say why. The chat moves the list into the "
-        "panel and leaves a chip, so put explanations in prose. Your own "
-        "next steps and plain facts are not tasks.\n"
-        "When the user asks to see the list, reply with the complete list "
-        f"and put `{TASKS_SHOW_MARKER}` on its own line directly before it, "
-        "so the chat shows it in your message too. Use that line only then."
+        "The tasks panel holds this chat's one task list; the turn's context "
+        "carries it. Most replies need no list. When the user's tasks change, "
+        "write the complete list once (`- [ ] ` items, `- [x]` when done, "
+        "wording kept: items match by text).\n"
+        f"When the user asks to see the list, put `{TASKS_SHOW_MARKER}` on its "
+        "own line directly before it. Use that line only then.\n"
     )
 
 
@@ -655,11 +606,9 @@ def quote_check_note() -> str:
     """
     return (
         "--- Quotes are checked ---\n"
-        "A passage of six words or more in quotation marks is looked up in "
-        "the source it claims to come from (the page, the attached file, the "
-        "artifact). A quote that is not there is flagged to the user beside "
-        "your message; nothing blocks the reply. Quote exactly, or "
-        "paraphrase without quotation marks."
+        "Quotes of six words or more are checked against their source and "
+        "misses flagged to the user: quote exactly or paraphrase without "
+        "quotation marks."
     )
 
 
@@ -774,22 +723,15 @@ def write_scope_rule(writable_roots: str = "(unspecified)", *,
     One place, so the initial prompt and the adopted-chat note say the same
     thing."""
     if whole_project:
-        scope = (
-            "You may create and edit any file in this project; you need no "
-            "permission for that. "
-        )
+        scope = "You may edit any file in this project; you need no permission. "
     else:
-        scope = (
-            f"You may create and edit files in these folders: {writable_roots}; "
-            "you need no permission for that. "
-        )
+        scope = (f"You may edit files in {writable_roots}; you need no "
+                 "permission. ")
     return (
         scope
         + "Commit or push only when the user asks. Codex's sandbox keeps "
         ".git read-only, so Claude makes every commit: Codex hands the floor "
-        "to @claude with the commit message.\n"
-        "A folder outside the project needs the user's permission. To ask, "
-        "put this tag in your reply and the user gets a prompt: "
+        "to @claude with the commit message. To write elsewhere, ask with "
         "<write-access-request path=\"/absolute/path\" reason=\"short reason\" />\n"
     )
 
@@ -802,10 +744,15 @@ def room_preamble(name: str, other: str, writable_roots: str = "(unspecified)",
     it in its system prompt."""
     where = f"`{scratch_dir}`" if scratch_dir else "the Botference work directory"
     return (
-        f"You are {name}. You share this chat with {other}, another AI, and "
-        "the user, a human. The user sets the goal each time: writing, "
-        "research, analysis or building.\n"
-        f"Put notes and scratch files in {where}.\n"
+        f"You are {name}, in a chat with {other} (another AI) and the user. "
+        "The user sets the goal each time, often by dictation: read misheard "
+        "words for the intent. When the user names a bot "
+        "or assigns roles, follow that exactly. A new user message that "
+        "interrupts you wins.\n"
+        "Act rather than offer: pick sensible defaults, say them in a clause "
+        "and go ahead, at the size asked. "
+        "Ask first only before a step that cannot be undone, costs money or "
+        f"sends something in the user's name. Scratch files go in {where}.\n"
         + write_scope_rule(writable_roots, whole_project=whole_project)
         + ("\n" + room_style_note() if style else "")
     )

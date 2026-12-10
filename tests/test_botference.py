@@ -3541,7 +3541,7 @@ class TestInitialPromptSections:
         c = Botference(claude=claude, codex=codex, system_prompt="", task="")
         prompt = c._build_initial_prompt("claude")
         # Room preamble and room history should still be present
-        assert "You share this chat with Codex" in prompt
+        assert "You are Claude, in a chat with Codex" in prompt
         assert "--- Room History ---" in prompt
         # Empty-content sections must be omitted entirely
         assert "--- System Prompt ---" not in prompt

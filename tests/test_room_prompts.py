@@ -46,16 +46,25 @@ class TestBuildRules:
         limits = thread_limits_rule(bot_turns=40, hours=8.0, rounds=4,
                                     agents=24, at_once=6)
         text = free_form_protocol("Claude", "Codex", limits)
-        assert text.count("40 bot turns or 8 hours") == 1
+        assert text.count("40 bot turns, 8 hours") == 1
         assert "budget" not in text.lower()
         assert "Done means it meets what the user asked for" in text
         assert 'say "blocked" and name what is broken' in text
 
-    def test_protocol_carries_test_and_state_rules_and_the_visual_check(self):
+    def test_protocol_carries_the_visual_check_but_no_code_rules(self):
+        # The room does every kind of work: the code rules go to builders
+        # (core/summon.py), not to the always-on protocol.
         text = free_form_protocol("Claude", "Codex", see_cmd="/h/botference see")
-        assert PROPORTIONATE_TESTS_RULE in text
-        assert EXPLICIT_STATE_RULE in text
-        assert "render it and look" in text and "/h/botference see" in text
+        assert PROPORTIONATE_TESTS_RULE not in text
+        assert EXPLICIT_STATE_RULE not in text
+        assert "Render anything a person looks at and look" in text
+        assert "/h/botference see" in text
+        assert '"not checked"' in text
+
+    def test_protocol_forbids_echo_for_both_bots(self):
+        for name, other in (("Claude", "Codex"), ("Codex", "Claude")):
+            text = free_form_protocol(name, other)
+            assert f"Speaking after {other}, add only what is new or wrong" in text
 
     def test_summon_note_carries_the_kind_tags_and_is_not_mandatory(self):
         from room_prompts import deliverables_note
@@ -149,7 +158,6 @@ class TestWebAccessNote:
         assert "403" in result
         assert "curl -sL" in result
         assert "botference/1.0" in result
-        assert "WebSearch" in result
 
     def test_model_name_is_case_insensitive(self):
         assert web_access_note("Claude") == web_access_note("claude")
@@ -212,9 +220,7 @@ class TestSharedTaskList:
         assert TASKS_SHOW_MARKER == "<!-- tasks:show -->"
         assert "one task list" in note
         assert "tasks panel" in note
-        assert "do not keep a separate one" in note
         assert "complete list once" in note              # when tasks change
-        assert "chip" in note                             # the chat moves it
         assert "Most replies need no list" in note
         assert "`- [ ] `" in note                        # the item format
         # asked for: the complete list, with the one greppable marker before it
@@ -275,6 +281,20 @@ class TestSharedTaskList:
         # no list in the room: no block
         assert "[Current shared task list" not in Transcript().context_since("claude", "hi")
         assert "- [ ] Pull the dataset" in t.context_after(-1)
+
+
+class TestCodeRulesGoToBuilders:
+    """The room protocol no longer carries the code rules (the room does every
+    kind of work), so every code-writing builder must still get them whole."""
+
+    def test_ui_and_logic_builders_get_both_rules_word_for_word(self):
+        import summon
+        for task in ("ui", "logic", "build"):
+            p = summon.builder_prompt(brief="make it", summoner="claude",
+                                      history="", artifacts_dir="work/artifacts",
+                                      project_root="/p", task=task)
+            assert PROPORTIONATE_TESTS_RULE in p
+            assert EXPLICIT_STATE_RULE in p
 
 
 class TestSkillBlurb:
