@@ -64,6 +64,25 @@ HELP
 }
 
 # Chrome discovery: env override, the macOS app bundle, then PATH names.
+# Run a command, and stop it (TERM, then KILL) if it is still running after
+# <seconds>. macOS ships no `timeout`, so this is a watchdog in plain bash.
+see_with_limit() {
+  local limit="$1"; shift
+  "$@" &
+  local pid=$! waited=0
+  while kill -0 "$pid" 2>/dev/null; do
+    if [ "$waited" -ge "$limit" ]; then
+      echo "see: stopped a render that ran past ${limit}s" >&2
+      kill -TERM "$pid" 2>/dev/null; sleep 1; kill -KILL "$pid" 2>/dev/null
+      pkill -KILL -P "$pid" 2>/dev/null
+      wait "$pid" 2>/dev/null
+      return 124
+    fi
+    sleep 1; waited=$((waited + 1))
+  done
+  wait "$pid"
+}
+
 see_find_chrome() {
   if [ -n "${BOTFERENCE_CHROME:-}" ] && [ -x "${BOTFERENCE_CHROME}" ]; then
     echo "$BOTFERENCE_CHROME"
@@ -438,7 +457,10 @@ run_see_mode() {
     # UIs (charts!) finish rendering before the shot is taken
     # `|| true`: the launcher runs `set -e`, and a sandbox-killed Chrome
     # must fall through to the broker lane, not abort the script
-    "$chrome" --headless --disable-gpu --hide-scrollbars \
+    # Hard limit: a page that never settles (an endless animation, a 3D
+    # scene) must not hold Chrome, and so the broker's one lane, for ever.
+    see_with_limit "${BOTFERENCE_SEE_SHOT_LIMIT_S:-60}" \
+      "$chrome" --headless --disable-gpu --hide-scrollbars \
       --run-all-compositor-stages-before-draw --virtual-time-budget=8000 \
       --window-size="$size" --screenshot="$file" "$url" >/dev/null 2>&1 || true
     if [ -s "$file" ]; then
