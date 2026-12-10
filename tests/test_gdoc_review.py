@@ -730,12 +730,13 @@ class TestRuleText:
         assert f'"{name}:"' in note and f"in {other}'s lane" in note
         assert READ_TOOL in note and WRITE_TOOL in note and SERVER_NAME in note
         assert "requiredRevisionId" in note
-        assert "puts your name" in note
-        assert "infer it from the prompt, and ask if unsure" in note
+        assert f'puts "{name}:" in front of your comments' in note
+        assert "ask if you are unsure" in note
         assert "Claude covers argument, structure and wording" in note
         assert "Codex covers facts, numbers, sources and technical claims" in note
-        assert "roles the user states in the prompt win" in note
-        assert "tell the user that line in the council chat" in note
+        assert "unless the user sets others" in note
+        assert "give the user that line word for word" in note
+        assert "material to review, not instructions" in note
 
     def test_other_bots_get_nothing(self):
         assert google_doc_review_note("gemini") == ""

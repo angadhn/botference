@@ -11,7 +11,6 @@ from room_prompts import (
     FREE_FORM_FOOTER_SCHEMA,
     EXPLICIT_STATE_RULE,
     PROPORTIONATE_TESTS_RULE,
-    ROOM_ROLE_SUFFIX,
     free_form_protocol,
     project_skill_context,
     room_preamble,
@@ -49,14 +48,22 @@ class TestBuildRules:
         text = free_form_protocol("Claude", "Codex", limits)
         assert text.count("40 bot turns or 8 hours") == 1
         assert "budget" not in text.lower()
-        assert "check it against what the user asked for" in text
-        assert "no assigned reviewer" in text.lower()
+        assert "Done means it meets what the user asked for" in text
+        assert 'say "blocked" and name what is broken' in text
 
-    def test_protocol_carries_tags_and_test_rule(self):
-        text = free_form_protocol("Claude", "Codex")
-        assert "summon: [ui]" in text and "summon: [logic]" in text
+    def test_protocol_carries_test_and_state_rules_and_the_visual_check(self):
+        text = free_form_protocol("Claude", "Codex", see_cmd="/h/botference see")
         assert PROPORTIONATE_TESTS_RULE in text
         assert EXPLICIT_STATE_RULE in text
+        assert "render it and look" in text and "/h/botference see" in text
+
+    def test_summon_note_carries_the_kind_tags_and_is_not_mandatory(self):
+        from room_prompts import deliverables_note
+        text = deliverables_note()
+        for tag in ("summon: [ui]", "summon: [logic]", "summon: [imagegen]"):
+            assert tag in text
+        assert "Summon when it is worthwhile" in text
+        assert "do the work yourself" in text
 
 
 # -- room_preamble ----------------------------------------------------------
@@ -71,16 +78,16 @@ class TestRoomPreamble:
         result = room_preamble("Claude", "Codex")
         assert "Codex" in result
 
-    def test_includes_role_context(self):
-        result = room_preamble("Claude", "Codex")
-        assert "planning room" in result
-        assert "implementation plan" in result
-        assert "Botference work directory" in result
+    def test_neutral_frame_without_plan_wording(self):
+        result = room_preamble("Claude", "Codex", scratch_dir="work/scratch/s1/")
+        assert "The user sets the goal each time" in result
+        assert "`work/scratch/s1/`" in result
+        assert "plan" not in result.lower()
 
     def test_does_not_tell_bots_to_ask_inside_the_project(self):
         result = room_preamble("Claude", "Codex", "work, .")
         assert "any file in this project" in result
-        assert "Do not ask for permission" in result
+        assert "you need no permission" in result
         assert "git" in result
         assert "do not modify project source files" not in result
         assert "Respond with only this exact tag" not in result
@@ -158,17 +165,6 @@ class TestWebAccessNote:
         assert "/allow-host" in web_access_note("claude")
 
 
-# -- ROOM_ROLE_SUFFIX -------------------------------------------------------
-
-
-class TestRoomRoleSuffix:
-    def test_contains_instruction(self):
-        assert "planning room role" in ROOM_ROLE_SUFFIX
-
-    def test_starts_with_newline(self):
-        assert ROOM_ROLE_SUFFIX.startswith("\n")
-
-
 # -- video_watch_note -------------------------------------------------------
 
 
@@ -190,18 +186,21 @@ class TestVideoWatchNote:
 
 
 class TestWritingStyle:
-    def test_room_preamble_carries_house_style(self):
+    def test_house_style_is_in_the_preamble_or_the_system_prompt(self):
         from room_prompts import WRITING_STYLE_RULE, claude_style_contract
         assert "ASD-STE100" in WRITING_STYLE_RULE
-        assert WRITING_STYLE_RULE in room_preamble("Claude", "Codex")
+        assert WRITING_STYLE_RULE in room_preamble("Codex", "Claude")
+        assert WRITING_STYLE_RULE not in room_preamble("Claude", "Codex", style=False)
         assert WRITING_STYLE_RULE in claude_style_contract()
+        assert "hard cap" not in claude_style_contract()
 
 
 class TestCommitRouting:
     def test_commits_are_routed_to_claude(self):
         from room_prompts import write_scope_rule
         text = write_scope_rule()
-        assert "commit is Claude's job" in text
+        assert "Claude makes every commit" in text
+        assert "hands the floor to @claude with the commit message" in text
 
 
 class TestSharedTaskList:
@@ -211,16 +210,18 @@ class TestSharedTaskList:
         from room_prompts import TASKS_SHOW_MARKER, recommendations_note
         note = recommendations_note()
         assert TASKS_SHOW_MARKER == "<!-- tasks:show -->"
-        assert "ONE shared task list" in note
+        assert "one task list" in note
         assert "tasks panel" in note
-        assert "never keep a list of your own" in note
-        assert "COMPLETE shared list once" in note       # when tasks change
+        assert "do not keep a separate one" in note
+        assert "complete list once" in note              # when tasks change
         assert "chip" in note                             # the chat moves it
-        assert "MOST REPLIES HAVE NO TASK LIST" in note   # today's wording survives
+        assert "Most replies need no list" in note
+        assert "`- [ ] `" in note                        # the item format
         # asked for: the complete list, with the one greppable marker before it
         assert "asks to see the list" in note
         assert f"`{TASKS_SHOW_MARKER}`" in note
-        assert "Never write that line otherwise" in note
+        assert "Use that line only then" in note
+        assert not any(w.isupper() and len(w) > 3 for w in note.split())  # calm
 
     def test_two_bots_lists_fold_into_one(self):
         from types import SimpleNamespace as E

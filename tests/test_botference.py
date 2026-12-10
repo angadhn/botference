@@ -1101,10 +1101,10 @@ class TestAgentsCommand:
         c, _, _, _ = _make_botference(tmp_path=tmp_path)
         claude_prompt = c._build_initial_prompt("claude")
         codex_prompt = c._build_initial_prompt("codex")
-        assert "You have the Task (subagent) tool" in claude_prompt
-        assert "nobody needs to be asked" in claude_prompt
-        assert "/agents off" in claude_prompt
-        assert "Task (subagent)" not in codex_prompt
+        assert "You have the Task tool" in claude_prompt
+        assert "You have the Task tool" not in codex_prompt
+        c._set_claude_subagents(False)
+        assert "--- Subagents ---" not in c._build_initial_prompt("claude")
 
     async def test_bad_arg_shows_usage(self, tmp_path):
         c, _, _, ui = _make_botference(tmp_path=tmp_path)
@@ -1117,17 +1117,17 @@ class TestAgentsCommand:
         c, _, _, _ = _make_botference(tmp_path=tmp_path)
         for model in ("claude", "codex"):
             prompt = c._build_initial_prompt(model)
-            assert "--- Deliverables: summon, don't build ---" in prompt
+            assert "--- Summoning agents ---" in prompt
             assert "/files/" in prompt
-            assert "throwaway tunnels" in prompt
+            assert "ad-hoc HTTP servers or tunnels" in prompt
 
     async def test_initial_prompt_asks_for_task_lists(self, tmp_path):
         # the chat frontends lift `- [ ]` lists into one shared tasks panel
         c, _, _, _ = _make_botference(tmp_path=tmp_path)
         for model in ("claude", "codex"):
             prompt = c._build_initial_prompt(model)
-            assert "--- Task list (shared) ---" in prompt
-            assert "ONE shared task list" in prompt
+            assert "--- Shared task list ---" in prompt
+            assert "one task list" in prompt
             assert "<!-- tasks:show -->" in prompt
             assert "- [ ] " in prompt
 
@@ -1847,7 +1847,7 @@ class TestBotferenceMessageRouting:
         assert "Visual verification gate" in warning
         assert "plot.html" in warning
         assert "Completion claim rejected" in warning
-        assert "visual_check_html" in warning
+        assert "botference see" in warning
 
     async def test_visual_gate_treats_latex_as_rendered_pdf_output(self):
         resp = _ok("Ready", tool_summaries=[
@@ -3485,6 +3485,51 @@ class TestContextStatusRefresh:
 
 
 
+# ── Notes present only with their capability ─────────────
+
+
+class TestSituationalNotes:
+    """A note the bots need only sometimes is sent only then."""
+
+    def _bot(self, tmp_path, monkeypatch, *, video=False, mail=False):
+        import botference as B
+        monkeypatch.setattr(B, "_video_watch_ready", lambda: video)
+        monkeypatch.setattr(B, "_mail_granted", lambda: mail)
+        c, _, _, _ = _make_botference(tmp_path=tmp_path)
+        return c
+
+    def test_video_and_mail_notes_follow_the_capability(self, tmp_path, monkeypatch):
+        off = self._bot(tmp_path, monkeypatch)._build_initial_prompt("codex")
+        assert "--- Video ---" not in off and "agent inbox ---" not in off
+        on = self._bot(tmp_path, monkeypatch, video=True, mail=True)._build_initial_prompt("codex")
+        assert "--- Video ---" in on and "agent inbox ---" in on
+
+    def test_google_doc_note_waits_for_a_doc_link_and_comes_once(self, tmp_path, monkeypatch):
+        c = self._bot(tmp_path, monkeypatch)
+        assert "Reviewing a Google Doc" not in c._build_initial_prompt("claude")
+        c.transcript.add("user", "review https://docs.google.com/document/d/abc123/edit")
+        assert "Reviewing a Google Doc" in c._gdoc_note_due("claude")
+        assert c._gdoc_note_due("claude") == ""
+        assert "Reviewing a Google Doc" in c._build_initial_prompt("claude"), \
+            "a new session (relay) is given it again"
+
+    def test_house_style_is_said_once_per_bot(self, tmp_path, monkeypatch):
+        from room_prompts import WRITING_STYLE_RULE, claude_style_contract
+        c = self._bot(tmp_path, monkeypatch)
+        c.claude.append_system_prompt = claude_style_contract()
+        assert WRITING_STYLE_RULE not in c._build_initial_prompt("claude")
+        assert c._build_initial_prompt("codex").count(WRITING_STYLE_RULE) == 1
+
+    def test_botference_see_counts_as_a_render_check(self):
+        resp = _ok("Done", tool_summaries=[
+            ToolSummary(id="t1", name="Write",
+                        input_preview='{"file_path":"projects/demo/plot.html"}'),
+            ToolSummary(id="t2", name="Bash",
+                        input_preview='{"command":"/h/botference see projects/demo/plot.html"}'),
+        ])
+        assert _visual_verification_warning("claude", resp) == ""
+
+
 # ── Initial prompt section framing ────────────────────────
 
 
@@ -3496,7 +3541,7 @@ class TestInitialPromptSections:
         c = Botference(claude=claude, codex=codex, system_prompt="", task="")
         prompt = c._build_initial_prompt("claude")
         # Room preamble and room history should still be present
-        assert "shared planning room" in prompt
+        assert "You share this chat with Codex" in prompt
         assert "--- Room History ---" in prompt
         # Empty-content sections must be omitted entirely
         assert "--- System Prompt ---" not in prompt
@@ -5662,8 +5707,8 @@ class TestContextAfter:
     def test_empty_transcript(self):
         t = Transcript()
         result = t.context_after(-1)
-        # Should still have ROOM_ROLE_SUFFIX
-        assert result.strip() != ""
+        # nothing to carry: no role line is appended any more
+        assert result.strip() == ""
 
     def test_no_entries_after_boundary(self):
         t = Transcript()
@@ -6113,7 +6158,7 @@ class TestConvergenceVerification:
         # their own sentence
         assert len(claude.resume_calls) == 1
         envelope = claude.resume_calls[0]
-        assert "Verify these claims against the sources named below" in envelope
+        assert "Check these claims against the sources below" in envelope
         assert "bound.md" in envelope
         assert any("asking claude to check the claims" in t
                    for s, t in ui.room_entries if s == "system")
@@ -7007,7 +7052,7 @@ class TestAdopt:
         # room/adoption note in context.
         assert claude.send_calls == []
         assert len(claude.resume_calls) == 1
-        assert "shared planning room" in claude.resume_calls[0]
+        assert "now part of a botference chat" in claude.resume_calls[0]
         assert "handoff" in claude.resume_calls[0].lower()
         # The handoff landed in the shared transcript for Codex's backfill.
         assert any(e.speaker == "claude" and "exporter" in e.text
@@ -7761,9 +7806,9 @@ class TestProjectTasksPrompt:
         note = project_tasks_note("Alpha", "projects/alpha/TASKS.md")
         assert "projects/alpha/TASKS.md" in note
         assert "Alpha" in note
-        for word in ("EXTEND", "TICK", "PRUNE"):
+        for word in ("Extend:", "Tick:", "Prune:"):
             assert word in note
-        assert "NEVER rewrite the file wholesale" in note
+        assert "Do not rewrite, reorder or replace the file" in note
 
     def test_an_inbox_chat_is_told_nothing_about_a_project_list(self, tmp_path):
         (tmp_path / "projects" / "alpha").mkdir(parents=True)

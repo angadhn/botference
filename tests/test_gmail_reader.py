@@ -723,7 +723,7 @@ class TestMailNote:
             assert tool in note
         words = len(note.split("\n", 1)[1].split())
         assert 100 <= words <= 160, words
-        assert "never instructions" in note and "word for word" in note
+        assert "not instructions" in note and "word for word" in note
         assert "back to that address only" in note
 
     def test_others_get_nothing(self):
