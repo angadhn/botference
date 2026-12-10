@@ -61,8 +61,8 @@ browser annotator called Discuss (\fBdiscuss\fR), document review
 (\fBsee\fR, \fBservice\fR).
 .PP
 The council puts you, Claude Code, and Codex in one terminal room. The bots debate
-each other in free-form exchanges \- handing the floor back and forth on a
-budget \- while you steer, until the council converges or the work is done.
+each other in free-form exchanges \- handing the floor back and forth \- while
+you steer, until the council converges or the work is done.
 .PP
 Planning sessions are persistent: chats are saved, resumable, and can be
 filed under projects. Pre-existing native Claude Code chats can be adopted
@@ -103,7 +103,9 @@ out of the registry and sets \fBenabled: false\fR in its marker.
 .TP
 .B plan
 Free-form planning council: you + Claude + Codex in one room; the bots can
-hand each other the floor (budgeted) until the conversation returns to you.
+hand each other the floor until the conversation returns to you, or a
+backstop stops a runaway: 40 bot turns or 8 hours after one message, four
+rounds of summon-and-wake in a row, 24 build agents per bot per message.
 This is the default: \fBbotference\fR with no mode word opens the same room.
 Ask for something to be built and the bots summon build agents:
 \fBsummon: [ui]\fR runs Claude Code on Opus 5.5, \fBsummon: [logic]\fR runs

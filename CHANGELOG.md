@@ -1,5 +1,9 @@
 # CHANGELOG
 
+## 2026-12-10
+
+- **The build thread and the plan flow are gone; an ordinary chat does both jobs.** The long-running build mode (the footer's `"build"` stages, the forced review by the other bot, the done check with the project's `"test"` command, `BOTFERENCE_BUILD_HOURS` / `"build_hours"`) and the plan flow (`/lead`, `/draft`, `/finalize`, `/activate-build`, the footer's `writer` vote, the draft/review room modes, reviewer comment files) are removed. Typing a removed command answers in one sentence with what to do instead. An ordinary chat now carries a long job: the per-turn countdown, the 6 + 3 turn and 8K + 4K token budget and the "cap this one at ~N tokens" nudge are gone; the backstops are 40 bot turns or 8 hours per message, plus the summon limits (4 rounds of summon-and-wake, 24 agents per bot per message, 6 at once), told to the bots once. A woken summoner's own reply now decides who speaks next, so it can hand the floor to the other bot. An auto-relay that falls due during a thread runs before that bot's next turn. The bots are told once to check work against your goal before calling it done, and that either may ask the other to look; there is no assigned reviewer. The terminal status line and the Council's facts no longer show Mode or Lead. Old chats load as before (their `mode`, `lead` and `writer_votes` are ignored); old handoffs still validate.
+
 ## 2026-12-07
 
 - **Council: Cohere live dictation.** A "Cohere live" choice beside the mic: words appear in the composer while you speak (grey while they may change, solid once committed), correct themselves, and stay editable; never sent on its own; Esc cancels. Runs on the same single local Cohere worker as batch clips (a batch clip waits at most for one live request; live partials yield to it). The owner's Hub can use it through the companion with a short-lived single-use ticket (`/hub-link/live`). See docs/council-cohere-dictation.md.

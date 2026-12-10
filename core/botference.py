@@ -67,6 +67,7 @@ from room_prompts import (
     free_form_protocol,
     free_form_resume_note,
     free_form_turn_status,
+    thread_limits_rule,
     project_tasks_note,
     recommendations_note,
     shared_task_list_block,
@@ -1648,13 +1649,16 @@ def _codex_worktree_diff_blocks(
 # ── Botference controller ────────────────────────────────────
 
 
-# Free-form mode: bot-to-bot thread budgets. Exhaustion never kills the
-# thread — it forces the floor back to the user, who can say "continue".
-_FREE_FORM_MAX_BOT_TURNS = 6          # bot turns per thread before handoff
-_FREE_FORM_OUTPUT_TOKEN_BUDGET = 8_000  # output tokens per thread
-_FREE_FORM_EXTENSION_TURNS = 3        # one automatic extension, then handoff
-_FREE_FORM_EXTENSION_TOKENS = 4_000
-_FREE_FORM_TURN_NUDGE_TOKENS = 400    # per-turn size above which we nudge
+# The backstops of a bot-to-bot thread (the bots handing each other the
+# floor after one of the user's messages). The thread runs until a bot hands
+# the floor back (the work is done, or it needs the user), the user types,
+# or one of these stops a runaway. They are said to the bots once, in the
+# protocol (room_prompts.thread_limits_rule), never counted down per turn;
+# the summon backstops beside them live in summon.py. A stopped thread pauses
+# rather than dies: any reply ("carry on") starts a fresh one.
+THREAD_MAX_BOT_TURNS = 40
+THREAD_MAX_HOURS = 8.0
+
 
 @dataclass(frozen=True)
 class SummonBatch:
@@ -1690,8 +1694,9 @@ _MECHANICAL_TAIL_ENTRIES = 20
 
 # Auto-relay: occupancy (% of the raw context window) at which a model is
 # automatically relayed with a handoff. Same machinery as manual /relay, but
-# triggered on crossing this threshold rather than by command. Deferred until
-# the current round/thread completes so a relay never lands mid-turn.
+# triggered on crossing this threshold rather than by command. Deferred to the
+# next boundary between turns (inside a thread, before the bot's next turn) so
+# a relay never lands mid-turn.
 AUTO_RELAY_THRESHOLD_PCT = 50
 
 # Auto-relay, per bot, as a named lifecycle (kept in _auto_relay_modes, moved
@@ -1760,7 +1765,6 @@ class Botference:
         # Optional callback set by the UI layer: returns True when the user
         # has queued input, so a free-form thread yields the floor early.
         self.pending_input_check: Optional[Callable[[], bool]] = None
-        self._ff_last_output_tokens: dict[str, int] = {}
         self.system_prompt = system_prompt
         self.task = task
         self.paths = paths or BotferencePaths.resolve()
@@ -3841,16 +3845,18 @@ class Botference:
 
     async def _maybe_summon_for_bot(
         self, resp: AdapterResponse, ui: UIPort, model: str, *, depth: int = 0,
-    ) -> None:
+    ) -> Optional[tuple[str, AdapterResponse]]:
         """Honour the `summon:` briefs one bot ended its reply with, now.
+        Returns the last woken reply (see `_run_summon_batches`), if any.
 
         Callers that have a second bot's reply still to come in the same
         round (an @all turn, /parallel) use `_claim_summons` and
         `_run_summon_batches` themselves, so both bots' agents start together.
         """
         batch = self._claim_summons(resp, ui, model, depth=depth)
-        if batch is not None:
-            await self._run_summon_batches([batch], ui)
+        if batch is None:
+            return None
+        return await self._run_summon_batches([batch], ui)
 
     def _claim_summons(
         self, resp: AdapterResponse, ui: UIPort, model: str, *, depth: int = 0,
@@ -3878,7 +3884,7 @@ class Botference:
 
     async def _run_summon_batches(
         self, batches: list[SummonBatch], ui: UIPort,
-    ) -> None:
+    ) -> Optional[tuple[str, AdapterResponse]]:
         """Run the pending summons of a round: every agent of every batch AT
         THE SAME TIME, sharing ONE width limit (summon.summon_budget) across
         both bots, each card nested under the reply that summoned it
@@ -3889,18 +3895,26 @@ class Botference:
         run together too (`depth` counts the rounds): the bots decide how the
         work splits and when it is done, not the reader. The only stops are
         the runaway ones, SUMMON_ROUNDS and SUMMON_TURN_CAP per user turn.
+
+        Returns (model, reply) for the LAST woken reply, or None when no bot
+        was woken: that reply is the newest word in the room, so its footer
+        decides who speaks next (a woken bot may hand the floor over).
         """
+        last: Optional[tuple[str, AdapterResponse]] = None
         while batches:
             reports = await self._run_summons_together(batches, ui)
             # wake each summoner in turn (it sees only its own reports); what
             # they summon again is collected and runs together next round
             following: list[SummonBatch] = []
             for batch, rep in zip(batches, reports):
-                nxt = await self._wake_after_summon(
+                woken, nxt = await self._wake_after_summon(
                     batch.model, rep, ui, depth=batch.depth + 1)
+                if woken is not None:
+                    last = (batch.model, woken)
                 if nxt is not None:
                     following.append(nxt)
             batches = following
+        return last
 
     async def _run_summons_together(
         self, batches: list[SummonBatch], ui: UIPort,
@@ -4067,10 +4081,10 @@ class Botference:
     async def _wake_after_summon(
         self, model: str, reports: list[tuple[str, str]], ui: UIPort,
         *, depth: int = 1,
-    ) -> Optional[SummonBatch]:
+    ) -> tuple[Optional[AdapterResponse], Optional[SummonBatch]]:
         """Give the floor back to the bot whose agents just reported — once,
-        however many there were. It may summon again from here: that is
-        returned (claimed, not run) so the round can run both bots' together."""
+        however many there were. Returns its reply and what it summons again
+        (claimed, not run) so the round can run both bots' together."""
         more = ("If the reports show more is needed — a fix, the next piece, "
                 "the next stage — summon it now, in this reply; you do not "
                 "need to ask. Otherwise tell the user what to open and what "
@@ -4089,14 +4103,14 @@ class Botference:
         self.transcript.add("system", nudge)
         resp = await self._send_to_model(model, "", ui)
         if resp is None:
-            return None
+            return None, None
         self.transcript.add(model, resp.text, resp.tool_summaries)
         self.transcript.mark_seen(model)
         self._update_pct(model, resp, ui)
         ui.set_status(self.status_snapshot())
         self._persist_session()
         await self._maybe_watch_for_bot(resp.text, ui, model, depth=1)
-        return self._claim_summons(resp, ui, model, depth=depth)
+        return resp, self._claim_summons(resp, ui, model, depth=depth)
 
     # ── /parallel ─────────────────────────────────────────
 
@@ -6119,6 +6133,7 @@ class Botference:
         *, attachments: list | None = None, watch_links: bool = True,
         watch_text: Optional[str] = None, first: Optional[str] = None,
     ) -> None:
+        started = time.monotonic()
         route = self.router.resolve(parsed)
         # each user turn buys each bot a fresh (small) allowance of questions
         # to Gemini, and of build agents — the budget is per turn, not per chat
@@ -6222,20 +6237,25 @@ class Botference:
                 batch = self._claim_summons(resp, ui, model)
                 if batch is not None:
                     held.append(batch)
+                last_speaker, last_resp = model, resp
                 partner_due = index < len(targets) - 1
                 if held and not partner_due:
                     pending, held = held, []
-                    await self._run_summon_batches(pending, ui)
-                last_speaker, last_resp = model, resp
+                    woken = await self._run_summon_batches(pending, ui)
+                    if woken is not None:
+                        last_speaker, last_resp = woken
         if held:  # the partner never spoke (startup failure): run what waits
             pending, held = held, []
-            await self._run_summon_batches(pending, ui)
+            woken = await self._run_summon_batches(pending, ui)
+            if woken is not None:
+                last_speaker, last_resp = woken
 
         if (
             last_speaker is not None
             and last_resp is not None
         ):
-            await self._run_free_form_thread(last_speaker, last_resp, ui)
+            await self._run_free_form_thread(
+                last_speaker, last_resp, ui, started=started)
 
         # Thread/round is complete — safe to drain anything that crossed the
         # threshold during it, so the relay lands before the next turn.
@@ -6243,34 +6263,28 @@ class Botference:
         # …and the chat can be named now that it is about something
         self._kick_auto_title(ui)
 
-    @staticmethod
-    def _response_output_tokens(resp: AdapterResponse) -> int:
-        """Best-available output-token count for budget accounting."""
-        return (
-            resp.turn_output_tokens
-            or resp.output_tokens
-            or max(1, len(resp.text) // 4)
-        )
-
     async def _run_free_form_thread(
         self, speaker: str, resp: AdapterResponse, ui: UIPort,
+        *, started: Optional[float] = None,
     ) -> None:
         """Bot-to-bot floor control after a user-initiated turn.
 
         Each bot reply may hand the floor to the other bot (footer `next`
         or a prose @mention). The thread runs until a bot hands back to
-        @user, stops mentioning anyone, or the budget runs out. Budget
-        exhaustion grants one automatic extension, then forces the floor
-        back to the user with the last footer summary — the thread pauses
-        rather than dies, and any user reply starts a fresh budget.
+        @user or stops mentioning anyone, the user types, or a backstop
+        stops a runaway: THREAD_MAX_BOT_TURNS bot turns, or THREAD_MAX_HOURS
+        since *started* (the user's message). A stopped thread pauses rather
+        than dies: any reply starts a fresh one.
         """
+        deadline = (started or time.monotonic()) + THREAD_MAX_HOURS * 3600
         turns = 0
-        tokens_used = self._response_output_tokens(resp)
-        max_turns = _FREE_FORM_MAX_BOT_TURNS
-        token_budget = _FREE_FORM_OUTPUT_TOKEN_BUDGET
-        extended = False
         current_speaker, current_resp = speaker, resp
         handed_back = False
+
+        def stop(notice: str) -> None:
+            self._add_room_entry(ui, "system", notice)
+            self.transcript.add("system", f"[{notice}]")
+            self._persist_session()
 
         while True:
             target = free_form_next_target(current_speaker, current_resp.text)
@@ -6279,47 +6293,28 @@ class Botference:
                 break
 
             if self.pending_input_check is not None and self.pending_input_check():
-                notice = ("Free-form thread paused — you have queued "
-                          "messages; the floor is yours.")
-                self._add_room_entry(ui, "system", notice)
-                self.transcript.add("system", f"[{notice}]")
-                self._persist_session()
+                stop("Free-form thread paused — you have queued messages; "
+                     "the floor is yours.")
                 break
 
-            if turns >= max_turns or tokens_used >= token_budget:
-                if not extended:
-                    extended = True
-                    max_turns += _FREE_FORM_EXTENSION_TURNS
-                    token_budget += _FREE_FORM_EXTENSION_TOKENS
-                    notice = (
-                        f"Free-form budget reached — granting one extension "
-                        f"(+{_FREE_FORM_EXTENSION_TURNS} turns, "
-                        f"+{_FREE_FORM_EXTENSION_TOKENS} tokens)."
-                    )
-                    self._add_room_entry(ui, "system", notice)
-                    self.transcript.add("system", f"[{notice}]")
-                else:
-                    footer = RoomFooter.parse(current_resp.text)
-                    summary = footer.summary if footer else ""
-                    notice = "Free-form budget exhausted — the floor returns to you."
-                    if summary:
-                        notice += f" Last status: {summary}"
-                    notice += ' Reply (e.g. "continue") to let them keep going.'
-                    self._add_room_entry(ui, "system", notice)
-                    self.transcript.add("system", f"[{notice}]")
-                    self._persist_session()
-                    break
+            if turns >= THREAD_MAX_BOT_TURNS or time.monotonic() >= deadline:
+                footer = RoomFooter.parse(current_resp.text)
+                summary = footer.summary if footer else ""
+                notice = (f"The bots reached the limit for one message "
+                          f"({THREAD_MAX_BOT_TURNS} bot turns or "
+                          f"{THREAD_MAX_HOURS:g} hours) — the floor returns to you.")
+                if summary:
+                    notice += f" Last status: {summary}"
+                notice += ' Reply (e.g. "carry on") to let them keep going.'
+                stop(notice)
+                break
 
             turns += 1
-            status_note = free_form_turn_status(
-                turns,
-                max_turns,
-                tokens_used,
-                token_budget,
-                last_turn_tokens=self._ff_last_output_tokens.get(target, 0),
-                nudge_threshold=_FREE_FORM_TURN_NUDGE_TOKENS,
-            )
-            self.transcript.add("system", status_note)
+            # an auto-relay queued during the thread runs before the bot's
+            # next turn, so a long thread never runs a bot out of context
+            if self._auto_relay_mode(target) == "queued":
+                await self._run_queued_auto_relay(target, ui)
+            self.transcript.add("system", free_form_turn_status())
 
             next_resp = await self._send_to_model(target, "", ui)
             if next_resp is None:
@@ -6336,17 +6331,23 @@ class Botference:
             self._persist_session()
             await self._maybe_watch_for_bot(next_resp.text, ui, target)
             self._maybe_lasso_for_bot(next_resp.text, ui)
-            await self._maybe_summon_for_bot(next_resp, ui, target)
-
-            tokens_used += self._response_output_tokens(next_resp)
-            current_speaker, current_resp = target, next_resp
+            woken = await self._maybe_summon_for_bot(next_resp, ui, target)
+            current_speaker, current_resp = woken or (target, next_resp)
 
         # The floor is going back to the user. If the room said it had
         # CONVERGED, one turn runs first (see _run_verification_turn) — the
-        # thread paused by a budget, a queued message or an error is not
+        # thread paused by a backstop, a queued message or an error is not
         # agreement and gets no check.
         if handed_back:
             await self._run_verification_turn(current_speaker, current_resp, ui)
+
+    def _thread_limits(self) -> str:
+        """The thread's backstops, as the protocol states them once."""
+        return thread_limits_rule(
+            bot_turns=THREAD_MAX_BOT_TURNS, hours=THREAD_MAX_HOURS,
+            rounds=summon.SUMMON_ROUNDS, agents=summon.SUMMON_TURN_CAP,
+            at_once=summon.summon_budget(self.paths.botference_home),
+        )
 
     # ── the verification turn ─────────────────────────────
 
@@ -6721,7 +6722,6 @@ class Botference:
         display_text = RoomFooter.strip_footer(resp.text)
         if display_text:
             self._add_room_entry(ui, model, display_text, stream_id=resp.stream_id)
-        self._ff_last_output_tokens[model] = self._response_output_tokens(resp)
         if resp.exit_code == -1:
             self._add_room_entry(
                 ui,
@@ -6761,7 +6761,7 @@ class Botference:
             name, other, self._plan_write_roots_display(),
             whole_project=self._is_write_root_allowed(self.paths.project_root),
         )]
-        parts.append(free_form_protocol(name, other))
+        parts.append(free_form_protocol(name, other, self._thread_limits()))
         web_note = web_access_note(model)
         if web_note:
             parts.append(web_note)
@@ -7152,6 +7152,7 @@ class Botference:
             adopt_room_note(
                 name, other, self._plan_write_roots_display(),
                 whole_project=self._is_write_root_allowed(self.paths.project_root),
+                limits=self._thread_limits(),
             ),
         )
         self._add_room_entry(
@@ -7234,7 +7235,6 @@ class Botference:
             "router": AutoRouter(),
             "verify_enabled": True,
             "_room_history": [],
-            "_ff_last_output_tokens": {},
             "_video_no_key_told": False,
             "_last_watched_url": "",
             "_gemini_asks": {},

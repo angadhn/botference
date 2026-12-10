@@ -95,12 +95,31 @@ FREE_FORM_FOOTER_SCHEMA = (
 )
 
 
-def free_form_protocol(name: str, other: str) -> str:
+def thread_limits_rule(*, bot_turns: int, hours: float, rounds: int,
+                       agents: int, at_once: int) -> str:
+    """The backstops of a bot-to-bot thread, said once in the protocol.
+
+    They stop a runaway; they are not a budget to pace against, so nothing
+    counts them down turn by turn.
+    """
+    return (
+        "Limits: after one user message, keep working — reply, summon, read "
+        "the reports, summon again, hand the floor to the other bot — until "
+        "the work is done or you need the user. Backstops stop a runaway: "
+        f"{bot_turns} bot turns or {hours:g} hours per user message, {rounds} "
+        f"rounds of summon-and-wake in a row, {agents} build agents per bot "
+        f"per user message, {at_once} running at once. When one stops you, the "
+        'user is told and can say "carry on".\n'
+    )
+
+
+def free_form_protocol(name: str, other: str, limits: str = "") -> str:
     """Room-preamble extension for free-form (mention-driven) mode.
 
     In free-form mode a bot's reply can hand the floor to the other bot,
     who then replies in the same room, recursively, until someone hands
-    the floor back to the user or the thread budget runs out.
+    the floor back to the user or a backstop (*limits*, from
+    thread_limits_rule) stops the thread.
     """
     return (
         "--- Free-form room protocol ---\n"
@@ -122,8 +141,7 @@ def free_form_protocol(name: str, other: str) -> str:
         f"- Before accepting {other}'s proposal, name its weakest point.\n"
         "- Keep each turn terse and precise: your position, the reason, and "
         "one open question. No restating what was already said.\n"
-        "- The bot-to-bot thread has a turn and token budget shown to you "
-        "each turn; pace the discussion so it converges within it.\n"
+        f"{limits}"
         f"{build_rules()}"
     )
 
@@ -164,6 +182,12 @@ def build_rules() -> str:
         "time: one `summon:` line per piece, in the same reply, and they run "
         "as several agents at once. Pieces that depend on one another go in "
         "turn, one build at a time.\n"
+        "- Before you tell the user that work is done, check it against what "
+        "the user asked for: open it, run it, run the tests. A builder's "
+        "report says what it did, not whether it meets the goal. When a "
+        "second view is worthwhile, either bot may ask the other to look at "
+        'something, with "next" and what to look at. There is no assigned '
+        "reviewer.\n"
         f"- Tests: {PROPORTIONATE_TESTS_RULE}\n"
         f"- State: {EXPLICIT_STATE_RULE}\n"
         "- Never commit or push unless the user asked for it."
@@ -171,7 +195,7 @@ def build_rules() -> str:
 
 
 def adopt_room_note(name: str, other: str, writable_roots: str, *,
-                    whole_project: bool = True) -> str:
+                    whole_project: bool = True, limits: str = "") -> str:
     """Transcript note for a native CLI chat adopted into the council.
 
     The adopted session never saw the botference initial prompt, so this
@@ -182,7 +206,7 @@ def adopt_room_note(name: str, other: str, writable_roots: str, *,
         f"[This conversation has been connected to a shared planning room "
         f"(botference). You are {name}; the room also has {other} (another "
         f"AI) and the human user you have been talking to.\n"
-        f"{free_form_protocol(name, other)}\n"
+        f"{free_form_protocol(name, other, limits)}\n"
         f"Room write rules now apply. "
         f"{write_scope_rule(writable_roots, whole_project=whole_project)}"
         f"First task: write a concise handoff so {other} can join this "
@@ -208,44 +232,18 @@ def free_form_resume_note() -> str:
     )
 
 
-def free_form_turn_status(
-    turns_used: int,
-    max_turns: int,
-    tokens_used: int,
-    token_budget: int,
-    *,
-    last_turn_tokens: int = 0,
-    nudge_threshold: int = 0,
-) -> str:
-    """Per-turn budget countdown injected before each bot-to-bot dispatch."""
-    lines = [
-        f"[Free-form thread: bot turn {turns_used} of {max_turns}, "
-        f"~{tokens_used} of {token_budget} output tokens used. "
-        "When the budget is exhausted the floor returns to the user.]"
-    ]
-    # exactly one length instruction per turn: the overage cap when the last
-    # reply blew past the threshold, the standing terse line otherwise —
-    # models drift verbose when the only "keep it terse" lives in the initial
-    # prompt, turns ago
-    if nudge_threshold and last_turn_tokens > nudge_threshold:
-        lines.append(
-            f"[Your last reply was ~{last_turn_tokens} output tokens; "
-            f"cap this one at ~{int(nudge_threshold * 0.75)}.]"
-        )
-    else:
-        lines.append(
-            "[Reply tersely: your position, the reason, one open question. "
-            "A few short sentences unless you are drafting a deliverable.]"
-        )
-    lines.append(
+def free_form_turn_status() -> str:
+    """The standing lines put before each bot-to-bot dispatch: the reply
+    style, the image builder, and the footer. No countdown and no length
+    cap: a long job must not be talked short."""
+    return "\n".join([
+        "[Reply tersely: your position, the reason, one open question. "
+        "A few short sentences unless you are drafting a deliverable.]",
         "[For generative raster artwork, use summon: [imagegen] <brief> to "
         "request the Codex image builder. Accurate plots and faithful "
-        "annotations use the ordinary builder and the original data/image.]"
-    )
-    lines.append(
-        f"[End your reply with the room footer: {FREE_FORM_FOOTER_SCHEMA}]"
-    )
-    return "\n".join(lines)
+        "annotations use the ordinary builder and the original data/image.]",
+        f"[End your reply with the room footer: {FREE_FORM_FOOTER_SCHEMA}]",
+    ])
 
 
 # -- Web access fallback ------------------------------------------------------

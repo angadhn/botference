@@ -222,9 +222,9 @@ expand them in `botference/project.json`.
 The council is built around one metaphor — an open room where
 you and the AIs all talk, like a three-person group chat. You steer the
 conversation, ask questions, push back, and direct who speaks; the bots can
-also hand each other the floor and debate directly (budgeted, and you can
-always interrupt) until they bring you a coherent proposal instead of
-conflicting opinions.
+also hand each other the floor and debate or work directly (with hard limits
+against a runaway, and you can always interrupt) until they bring you a
+coherent proposal or finished work instead of conflicting opinions.
 
 ## Quick Start
 
@@ -2000,8 +2000,8 @@ The council behaves like a real group chat: you send a message, the addressed
 model(s) reply, and a bot's reply can hand the floor to the other bot, who
 replies immediately, recursively, until someone hands the floor back to you.
 Every bot-to-bot thread is seeded by one of your messages — the bots never
-start talking while the room is idle — but within a thread they exchange as
-many turns as the budget allows without any prompting from you.
+start talking while the room is idle — but within a thread they keep going
+without any prompting from you until the work is done or they need you.
 
 Mechanics:
 
@@ -2011,18 +2011,21 @@ Mechanics:
   gives Codex the floor; `next: "@user"` — or no footer and no mention —
   returns it to you. A prose `@mention` of the other bot works as a fallback
   if a model forgets the footer.
-- **Budgets, not hard stops.** A bot-to-bot thread gets 6 bot turns and ~8K
-  output tokens; each turn prompt shows the countdown so the models pace
-  themselves. On exhaustion the controller grants one automatic extension
-  (+3 turns / +4K tokens), then forces the floor back to you with the last
-  footer summary. The thread pauses rather than dies — reply (even just
-  "continue") and they pick up with a fresh budget.
+- **Backstops, not budgets.** There is no turn countdown and no per-reply
+  length cap, so a long job can run in an ordinary chat: the bots reply,
+  summon agents, read their reports, summon again and hand each other the
+  floor. Hard limits stop a runaway: 40 bot turns or 8 hours after one of
+  your messages (`THREAD_MAX_BOT_TURNS`, `THREAD_MAX_HOURS` in
+  `core/botference.py`), plus the summon limits below. The bots are told these
+  once, in the room protocol. When one is hit, the floor comes back to you
+  with the last footer summary; reply (even just "carry on") and they pick up
+  with a fresh allowance.
+- **Long threads stay fresh.** An auto-relay that falls due during a thread
+  runs before that bot's next turn, not only at the end of your message.
 - **You always preempt.** Typing while Claude is speaking steers its current
   turn in place (see [Steering](#steering--typing-while-the-bots-work));
   anything else you type pauses the thread at the next turn boundary and
   the floor is yours.
-- **Conciseness is enforced by measurement.** If a bot's turn exceeds ~400
-  output tokens, its next prompt carries a cap nudge.
 
 Turn-based behavior is the degenerate case of free-form: a reply with no
 handoff (no footer, no mention) simply returns the floor to you.
@@ -2043,6 +2046,11 @@ until the work is done.
   `summon:` line each — and run as several agents at once, six at a time;
   after the reports a bot may summon again (a fix, the next stage) without
   asking.
+- **Checked against your goal.** Before the bots tell you work is done, they
+  check it against what you asked for: open it, run it, run the tests. A
+  builder's report says what it did, not whether it met the goal. Either bot
+  may ask the other to look at something when a second view is worthwhile;
+  there is no assigned reviewer and no forced review.
 - **Tests stay proportionate.** The room and every builder carry one rule:
   a test only for a stated contract or something just seen failing, one test
   per behaviour, no snapshot tests, and a reason for more than three.
@@ -2323,7 +2331,8 @@ after the last of them, with all the reports — and may summon again from
 there, a fix or the next stage, without asking you. How many, and whether at
 once or in turn, is the bots' call: six run at a time (`builder.parallel` in
 `context-budgets.json`), the rest in waves. The only stops are runaway ones
-(four rounds or 24 agents in one turn), after which the floor comes back to
+(four rounds of summon-and-wake in a row, or 24 agents per bot for one of
+your messages), after which the floor comes back to
 you and "carry on" continues. Pieces that depend on one another still go one
 build at a time.
 

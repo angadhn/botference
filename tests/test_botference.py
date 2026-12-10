@@ -35,8 +35,7 @@ from botference import (
     RoomFooter,
     Transcript,
     VERIFICATION_BADGE,
-    _FREE_FORM_EXTENSION_TURNS,
-    _FREE_FORM_MAX_BOT_TURNS,
+    THREAD_MAX_BOT_TURNS,
     _visual_artifacts_from_tool_summaries,
     _visual_verification_warning,
     free_form_next_target,
@@ -6009,22 +6008,22 @@ class TestFreeFormThread:
         await c.handle_input("@claude kick off", ui)
         assert codex.send_calls == []
 
-    async def test_budget_exhaustion_forces_handoff(self):
-        # Both bots always hand off to each other; only the budget stops them.
-        ping = [_ff(f"claude turn {i}", nxt="@codex") for i in range(20)]
-        pong = [_ff(f"codex turn {i}", nxt="@claude") for i in range(20)]
+    async def test_the_turn_backstop_stops_a_runaway(self):
+        # Both bots always hand off to each other; only the backstop stops them.
+        n = THREAD_MAX_BOT_TURNS
+        ping = [_ff(f"claude turn {i}", nxt="@codex") for i in range(n)]
+        pong = [_ff(f"codex turn {i}", nxt="@claude") for i in range(n)]
         c, claude, codex, ui = _make_free_form_botference(ping, pong)
         await c.handle_input("@claude kick off", ui)
 
         system_msgs = [t for s, t in ui.room_entries if s == "system"]
-        assert any("granting one extension" in m for m in system_msgs)
-        assert any("budget exhausted" in m for m in system_msgs)
-        # Cascade turns (excluding the seeding claude reply) are capped at
-        # base + extension.
+        assert any(f"limit for one message ({n} bot turns" in m for m in system_msgs)
+        # cascade turns (excluding the seeding claude reply) stop at the cap
         bot_entries = [s for s, _ in ui.room_entries if s in ("claude", "codex")]
-        assert len(bot_entries) - 1 == (
-            _FREE_FORM_MAX_BOT_TURNS + _FREE_FORM_EXTENSION_TURNS
-        )
+        assert len(bot_entries) - 1 == n
+        # no countdown or length cap reaches the bots on the way
+        notes = "\n".join(e.text for e in c.transcript.entries if e.speaker == "system")
+        assert "bot turn 1 of" not in notes and "output tokens" not in notes
 
     async def test_pending_input_pauses_thread(self):
         ping = [_ff(f"claude turn {i}", nxt="@codex") for i in range(5)]
