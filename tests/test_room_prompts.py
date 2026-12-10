@@ -304,3 +304,75 @@ class TestCommitRouting:
         from room_prompts import write_scope_rule
         text = write_scope_rule()
         assert "commit is Claude's job" in text
+
+
+class TestSharedTaskList:
+    """One task list per conversation: the prompt, the fold, the marker."""
+
+    def test_the_note_names_one_shared_list_the_panel_and_the_marker(self):
+        from room_prompts import TASKS_SHOW_MARKER, recommendations_note
+        note = recommendations_note()
+        assert TASKS_SHOW_MARKER == "<!-- tasks:show -->"
+        assert "ONE shared task list" in note
+        assert "tasks panel" in note
+        assert "never keep a list of your own" in note
+        assert "COMPLETE shared list once" in note       # when tasks change
+        assert "chip" in note                             # the chat moves it
+        assert "MOST REPLIES HAVE NO TASK LIST" in note   # today's wording survives
+        # asked for: the complete list, with the one greppable marker before it
+        assert "asks to see the list" in note
+        assert f"`{TASKS_SHOW_MARKER}`" in note
+        assert "Never write that line otherwise" in note
+
+    def test_two_bots_lists_fold_into_one(self):
+        from types import SimpleNamespace as E
+        from room_prompts import shared_task_list
+        entries = [
+            E(speaker="user", text="what now?"),
+            E(speaker="claude", text="- [ ] Pull the dataset\n- [ ] Rebuild the deflator"),
+            E(speaker="codex", text="- [x] pull the dataset.\n- [ ] Redraw figure 3"),
+            # codex's later, complete list omits claude's item: not codex's to drop
+            E(speaker="codex", text="- [ ] Redraw figure 3\n- [ ] Re-run the regression"),
+            # a stale [ ] never re-opens finished work
+            E(speaker="claude", text="- [ ] Pull the dataset\n- [ ] Rebuild the deflator"),
+        ]
+        got = [(i["text"], i["done"]) for i in shared_task_list(entries)]
+        assert got == [
+            ("Pull the dataset", True), ("Rebuild the deflator", False),
+            ("Redraw figure 3", False), ("Re-run the regression", False),
+        ]
+
+    def test_an_item_is_dropped_only_by_the_bot_that_added_it(self):
+        from types import SimpleNamespace as E
+        from room_prompts import shared_task_list
+        entries = [
+            E(speaker="claude", text="- [ ] A\n- [ ] B"),
+            E(speaker="codex", text="- [ ] C"),
+            E(speaker="claude", text="- [ ] A"),     # B was claude's: gone
+        ]
+        assert [i["text"] for i in shared_task_list(entries)] == ["A", "C"]
+
+    def test_the_owners_tick_note_counts(self):
+        from types import SimpleNamespace as E
+        from room_prompts import shared_task_list
+        entries = [
+            E(speaker="claude", text="- [ ] Book the MRI"),
+            E(speaker="system", text="[User ticked: Book the MRI]"),
+            E(speaker="codex", text="- [ ] Book the MRI"),
+        ]
+        assert shared_task_list(entries)[0]["done"] is True
+
+    def test_every_turn_carries_the_current_list(self):
+        from botference import Transcript
+        t = Transcript()
+        t.add("claude", "Plan:\n- [ ] Pull the dataset")
+        t.add("codex", "Also:\n- [ ] Redraw figure 3")
+        # claude has seen nothing of codex yet; codex has seen claude's
+        t.mark_seen("codex")
+        t.add("user", "show me the list")
+        ctx = t.context_since("codex", "show me the list")
+        assert "[Current shared task list" in ctx
+        assert "- [ ] Pull the dataset" in ctx and "- [ ] Redraw figure 3" in ctx
+        # no list in the room: no block
+        assert "[Current shared task list" not in Transcript().context_since("claude", "hi")
+        assert "- [ ] Pull the dataset" in t.context_after(-1)

@@ -23,7 +23,7 @@
     apFacts: $('ap-facts'), relayBoth: $('relay-both'), autoRelay: $('autorelay-toggle'),
     billing: $('billing'),
     tasksSec: $('tasks-sec'), tasksBody: $('tasks-body'),
-    tasksMeta: $('tasks-meta'), tasksFold: $('tasks-fold'), tasksJump: $('tasks-jump'),
+    tasksMeta: $('tasks-meta'), tasksFold: $('tasks-fold'), 
     ptasksSec: $('ptasks-sec'), ptasksBody: $('ptasks-body'),
     ptasksMeta: $('ptasks-meta'), ptasksFold: $('ptasks-fold'),
     presendWarn: $('presend-warn'),
@@ -336,6 +336,8 @@
     // on every attach, so a reload does not forget the conversation.
     routePick: new Map(),                      // sid -> 'claude'|'codex'|'all'
     routeSticky: '',                           // derived from the transcript
+    taskAttention: 'seen', // one of TASK_ATTENTION; moved only by setTaskAttention
+    taskChanged: 0,        // items changed since the panel was last open (meaningful in 'changed')
     presend: 'guarded',                        // one of PRESEND_MODES; moved only by setPresend
     projects: null,
     // The left panel. Three named modes, each moved only by its own setter
@@ -648,6 +650,7 @@
     document.body.classList.add('agents-open');
     els.backdrop.hidden = false;
     if (els.agentsToggle) els.agentsToggle.setAttribute('aria-expanded', 'true');
+    refreshTaskAttention(); // the panel is in view now: on the tasks, that is "seen"
   }
   function closeAgents() {
     if (!document.body.classList.contains('agents-open')) return;
@@ -661,6 +664,8 @@
     });
   }
   els.backdrop.addEventListener('click', closeAgents);
+  const agentsClose = document.getElementById('agents-close');
+  if (agentsClose) agentsClose.addEventListener('click', closeAgents);
   setInterval(renderAgentsPanel, 60000);  // keep "memory reset Xm ago" honest
   renderAgentsPanel();
 
@@ -1444,7 +1449,7 @@
       }
       return;
     }
-    if (e.target.closest('.md-tick, .env-row')) return; // their own controls
+    if (e.target.closest('.md-tick, .task-box, .task-chip, .task-mirror-head, .env-row')) return; // their own controls
     const sel = window.getSelection && window.getSelection();
     if (sel && String(sel).length) return; // user is selecting, not tapping
     const chip = e.target.closest('.copy-chip');
@@ -1569,62 +1574,171 @@
     }).observe(els.transcript);
   }
 
-  // ── tasks panel: the current checklist, always in view ───────────────────
-  // The bots re-issue their task list as the plan moves, and the reader loses
-  // the live one as the transcript scrolls. This panel shows the checklist from
-  // the NEWEST message that carries one, whoever wrote it — derived from the
-  // transcript, never stored: no server state, no protocol change. A revised
-  // list REPLACES what is here, so there is only ever one, and it is current.
+  // ── tasks panel: ONE shared list per conversation ────────────────────────
+  // Both bots issue task lists as the plan moves. A list never stays in the
+  // message that carried it (paint() lifts it out and leaves a quiet chip, or
+  // — when the owner asked to see it — a read-only mirror); every issued list
+  // is MERGED into the one list the panel shows. Like everything here it is
+  // derived from the transcript (each bot message keeps the items it issued in
+  // its `data-tasks` attribute, so a transcript restored from the cache or a
+  // replay folds the same way), plus the owner's own choices, which are kept
+  // per conversation in localStorage (TASK_CONV_KEY).
   //
-  // Tracking is incremental: every paint() offers its message as the candidate
-  // (the newest paint wins), and a full rescan happens only at the boundaries
-  // where the transcript is rebuilt wholesale — replay swap, chat switch,
-  // clear. No polling, no per-message walk of the whole transcript.
-  //
-  // Honest limit: ticks are keyed by message hash (see the tick store), so a
-  // revised list starts from what its own [x] marks say. The bots re-issue with
-  // the completed items already ticked, which is the right source of truth
-  // anyway — nothing here guesses which old item became which new one.
+  // THE MERGE RULE (mergeTaskLists; the controller's shared_task_list in
+  // core/room_prompts.py states the same rule for the bots' prompt):
+  //   • same item = same text after lower-casing, collapsing whitespace and
+  //     dropping trailing punctuation (taskKey);
+  //   • issues are folded in transcript order; an item keeps the place where
+  //     it was first seen;
+  //   • a bot's `[x]` ticks the item; a bot's `[ ]` never un-ticks it (a stale
+  //     list from the other bot must not re-open finished work);
+  //   • an item leaves the list only when a LATER issue by the SAME bot that
+  //     introduced it omits it (a list is taken as that bot's complete list),
+  //     or when the owner removes it — so one bot's list can never delete
+  //     what the other bot added;
+  //   • the owner's tick is an event at a point in the order: it holds until a
+  //     bot's later `[x]`; a removed item stays removed (a tombstone).
   const TASK_FOLD_KEY = 'council-tasks-fold';
-  let taskSrc = null;   // the message element the panel is showing
-  let taskAt = 0;       // when we first saw it live (0 = replayed, age unknown)
+  const TASK_CONV_KEY = 'council-task-conv';
+  const TASK_CONV_MAX = 80;
+  const TASK_TAIL = /[\s.,;:!?…]+$/;
+  const TASK_SHOW_RE = /^[ \t]*<!--\s*tasks:show\s*-->[ \t]*(?:\n|$)/im;
+  const TASK_SHOW_ALL = /^[ \t]*<!--\s*tasks:show\s*-->[ \t]*(?:\n|$)/gim;
   const taskLists = body =>
     body ? body.querySelectorAll('ul.md-tasklist, ol.md-tasklist') : [];
-  // is `a` the same as, or later than, `b` in the transcript? A repaint of an
-  // OLDER message (an edit, a late finalize) must not steal the panel.
-  function atOrAfter(a, b) {
-    if (!b || !b.parentNode) return true;
-    if (a === b) return true;
-    if (a.parentNode !== b.parentNode) return true; // different containers: can't tell, take it
-    const kids = a.parentNode.children;
-    for (let i = 0; i < kids.length; i++) {
-      if (kids[i] === a) return false;              // a comes first: it is older
-      if (kids[i] === b) return true;
+  function taskKey(text) {
+    return String(text == null ? '' : text).replace(/[`*_]/g, '').replace(/\s+/g, ' ')
+      .trim().replace(TASK_TAIL, '').toLowerCase();
+  }
+  // issues: [{by, items:[{text, done}]}] in transcript order.
+  // own: {ev: {key: {done, after}}, gone: {key: 1}} — `after` is how many
+  // issues had been folded when the owner acted.
+  // → {items:[{key, text, done, by, rev}], deltas:[{added, ticked, dropped, open}], n}
+  function mergeTaskLists(issues, own) {
+    const ev = (own && own.ev) || {};
+    const gone = (own && own.gone) || {};
+    const items = new Map();
+    const deltas = [];
+    const ownerAt = at => {
+      for (const k of Object.keys(ev)) {
+        const it = items.get(k);
+        if (it && ev[k].after === at) it.done = !!ev[k].done;
+      }
+    };
+    issues.forEach((iss, i) => {
+      ownerAt(i);
+      const d = { added: 0, ticked: 0, dropped: 0, open: 0 };
+      const listed = new Set();
+      for (const raw of iss.items || []) {
+        const key = taskKey(raw.text);
+        if (!key || listed.has(key) || gone[key]) continue;
+        listed.add(key);
+        const cur = items.get(key);
+        if (!cur) {
+          items.set(key, { key, text: String(raw.text).trim(), done: !!raw.done, by: iss.by, rev: i });
+          d.added++;
+        } else if (raw.done && !cur.done) {
+          cur.done = true; cur.rev = i; d.ticked++;
+        }
+      }
+      for (const [key, it] of [...items]) {
+        if (it.by === iss.by && !listed.has(key)) { items.delete(key); d.dropped++; }
+      }
+      d.open = [...items.values()].filter(x => !x.done).length;
+      deltas.push(d);
+    });
+    ownerAt(issues.length);
+    return { items: [...items.values()], deltas, n: issues.length };
+  }
+  const taskChipText = d => [
+    'Tasks updated',
+    d.added ? `${d.added} new` : '',
+    d.ticked ? `${d.ticked} done` : '',
+    d.dropped ? `${d.dropped} dropped` : '',
+    d.open ? `${d.open} open` : 'none open',
+  ].filter(Boolean).join(' · ');
+
+  // the owner's side of each conversation: {ev, gone, seen, at}. `seen` is
+  // what the list looked like (key → 1 done | 0 open) the last time the panel
+  // was open on it; null until the conversation is first seen.
+  let taskStore = null;
+  const taskConv = () => switchTarget() || state.currentSid || '';
+  function taskRec() {
+    if (!taskStore) {
+      try { taskStore = JSON.parse(localStorage.getItem(TASK_CONV_KEY)) || {}; } catch { taskStore = {}; }
+    }
+    const id = taskConv();
+    return taskStore[id] || (taskStore[id] = { ev: {}, gone: {}, seen: null, at: 0 });
+  }
+  function saveTaskRec(rec) {
+    rec.at = Date.now();
+    const keys = Object.keys(taskStore);
+    if (keys.length > TASK_CONV_MAX) {
+      keys.sort((a, b) => (taskStore[a].at || 0) - (taskStore[b].at || 0));
+      for (const k of keys.slice(0, keys.length - TASK_CONV_MAX)) {
+        if (taskStore[k] !== rec) delete taskStore[k];
+      }
+    }
+    // a conversation nobody touched leaves nothing behind
+    const out = {};
+    for (const [k, r] of Object.entries(taskStore)) if (r.at) out[k] = r;
+    try { localStorage.setItem(TASK_CONV_KEY, JSON.stringify(out)); } catch { }
+  }
+
+  // ── the panel's attention: one of TASK_ATTENTION ──
+  // Kept in state.taskAttention (with the count in state.taskChanged) and moved
+  // only by setTaskAttention:
+  //   seen    — nothing has changed since the owner last had the panel open
+  //             (or the panel is open on the tasks now); no dot anywhere;
+  //   changed — items were added or changed while the panel was not in view;
+  //             the red dot shows how many.
+  // 'changed' needs a count above zero and is refused while the tasks are in
+  // view — looking at them is what "seen" means.
+  const TASK_ATTENTION = ['seen', 'changed'];
+  function tasksInView() {
+    const body = document.getElementById('agents-body');
+    if (!body || body.getAttribute('data-view') !== 'tasks') return false;
+    const wide = typeof window.matchMedia === 'function'
+      && window.matchMedia('(min-width: 1101px)').matches;
+    return wide || document.body.classList.contains('agents-open');
+  }
+  function setTaskAttention(to, count = 0) {
+    if (!TASK_ATTENTION.includes(to)) return false;
+    if (to === 'changed' && (!(count > 0) || tasksInView())) return false;
+    state.taskAttention = to;
+    state.taskChanged = to === 'changed' ? count : 0;
+    const on = to === 'changed';
+    for (const dot of document.querySelectorAll('.task-dot')) {
+      dot.hidden = !on;
+      dot.textContent = on ? (count > 9 ? '9+' : String(count)) : '';
+    }
+    if (els.agentsToggle) {
+      els.agentsToggle.setAttribute('aria-label',
+        'open agents panel' + (on ? `, ${count} task change${count === 1 ? '' : 's'}` : ''));
     }
     return true;
   }
-  // offered by paint() for every markdown message, live and replayed alike
-  function noteTasks(div, body) {
-    if (offscreen()) return;                // offscreen build: the flush rescans
-    if (taskLists(body).length) {
-      if (!atOrAfter(div, taskSrc)) return;
-      if (div !== taskSrc) { taskSrc = div; taskAt = replayActive() ? 0 : Date.now(); }
-      renderTasks();
-    } else if (div === taskSrc) {
-      rescanTasks();                        // a rewrite dropped the list
+  // compare the consolidated list with what the owner last saw; only ever
+  // judged on a live transcript (a replay in progress has half a list)
+  let lastMerge = null;
+  function refreshTaskAttention() {
+    if (!lastMerge || state.transcriptMode !== 'live') return;
+    const rec = taskRec();
+    const cur = {};
+    for (const it of lastMerge.items) cur[it.key] = it.done ? 1 : 0;
+    if (!rec.seen || tasksInView()) {
+      rec.seen = cur;
+      saveTaskRec(rec);
+      setTaskAttention('seen');
+      return;
     }
+    let n = 0;
+    for (const k of Object.keys(cur)) if (rec.seen[k] !== cur[k]) n++;
+    if (!setTaskAttention(n > 0 ? 'changed' : 'seen', n)) setTaskAttention('seen');
   }
-  // boundary rescan: newest message with a checklist wins, backwards from the end
-  function rescanTasks() {
-    taskSrc = null;
-    taskAt = 0;
-    const msgs = els.transcript.children;
-    for (let i = msgs.length - 1; i >= 0; i--) {
-      const m = msgs[i];
-      if (m.querySelector && taskLists(m.querySelector('.body')).length) { taskSrc = m; break; }
-    }
-    renderTasks();
-  }
+
+  let taskAt = 0;       // when the list last changed live (0 = replayed, age unknown)
+  let taskSig = '';
   const taskAge = at => {
     const d = (Date.now() - at) / 1000;
     if (d < 45) return 'just now';
@@ -1632,18 +1746,12 @@
     if (d < 86400) return `${Math.round(d / 3600)}h ago`;
     return `${Math.round(d / 86400)}d ago`;
   };
-  function taskAuthor() {
-    if (!taskSrc || !taskSrc.classList) return '';
-    if (taskSrc.classList.contains('user')) return 'you';
-    return AGENTS.find(a => taskSrc.classList.contains(a)) || '';
-  }
   function updateTasksMeta() {
     if (!els.tasksMeta) return;
-    const boxes = els.tasksBody.querySelectorAll('input.md-tick');
-    const done = [...boxes].filter(b => b.checked).length;
-    const who = taskAuthor();
+    const items = lastMerge ? lastMerge.items : [];
+    const done = items.filter(i => i.done).length;
     els.tasksMeta.textContent = [
-      who ? 'from ' + who : '', `${done}/${boxes.length} done`, taskAt ? taskAge(taskAt) : '',
+      `${done}/${items.length} done`, taskAt ? 'updated ' + taskAge(taskAt) : '',
     ].filter(Boolean).join(' · ');
   }
   function applyTaskFold() {
@@ -1655,10 +1763,6 @@
     els.tasksBody.hidden = !open;
     els.tasksMeta.hidden = !open;
   }
-  // clone the source lists into the panel. The clone keeps the data-tick
-  // ordinals, so the panel's boxes address exactly the same tick records; the
-  // checked state is copied from the (already tick-applied) source and then the
-  // store is laid over it, so both agree by construction.
   // ── the project's own list: projects/<id>/TASKS.md ───────────────────────
   // Everything above this line is derived from the transcript and belongs to
   // ONE chat. This is the other kind of list: a file on disk that outlives
@@ -1759,55 +1863,176 @@
     b.addEventListener('click', () => {
       try { localStorage.setItem(AP_VIEW_KEY, b.dataset.apview); } catch { }
       syncApView();
+      refreshTaskAttention();
     }));
   syncApView();
 
+  // ── one list, drawn three ways: the panel, the quiet chip in a message, and
+  // the mirror inside a message the owner asked to see ──
+  function buildTaskList(items, removable) {
+    const ul = mk('ul', 'md-list md-tasklist');
+    for (const it of items) {
+      const li = ul.appendChild(mk('li', 'md-task' + (it.done ? ' done' : '')));
+      li.setAttribute('data-key', it.key);
+      const box = li.appendChild(mk('input', 'task-box'));
+      box.type = 'checkbox';
+      box.checked = it.done;
+      box.setAttribute('data-key', it.key);
+      box.setAttribute('aria-label', it.text);
+      mdInline(it.text, li.appendChild(mk('span', 'md-tasktext')));
+      if (removable) {
+        const x = li.appendChild(mk('button', 'task-x'));
+        x.type = 'button';
+        x.setAttribute('data-key', it.key);
+        x.setAttribute('aria-label', 'remove from the list');
+        x.title = 'remove from the list';
+        x.textContent = '×';
+      }
+    }
+    return ul;
+  }
+  // after a fold, bring one bot message's chip / mirror up to date
+  function paintTaskMsg(m, d, res) {
+    const body = m.querySelector('.body');
+    const chip = m.querySelector('.task-chip');
+    if (chip) {
+      const quiet = !d || (!d.added && !d.ticked && !d.dropped);
+      chip.hidden = quiet;
+      chip.textContent = quiet ? '' : taskChipText(d);
+    }
+    const mirror = m.querySelector('.task-mirror');
+    if (mirror) {
+      mirror.textContent = '';
+      const open = res.items.filter(i => !i.done).length;
+      const head = mirror.appendChild(mk('button', 'task-mirror-head'));
+      head.type = 'button';
+      head.textContent = `Task list · ${open} open · show in panel`;
+      mirror.appendChild(res.items.length
+        ? buildTaskList(res.items, false) : mk('p', 'task-mirror-none'));
+      if (!res.items.length) mirror.lastChild.textContent = 'The list is empty.';
+    }
+    // a message that was only a list nobody needs told about is not a bubble
+    const rest = body && [...body.childNodes].some(n => n !== chip && (n.textContent || '').trim());
+    m.classList.toggle('task-void',
+      !!body && !rest && !mirror && (!chip || chip.hidden) && !m.querySelector('.env-row'));
+  }
+  // Lift the task lists out of a bot's message body. The items go on the
+  // message (data-tasks) for the fold; one chip (or the mirror, when the owner
+  // asked for the list) stands where the first list was. Returns whether the
+  // message carried, or just stopped carrying, a list.
+  function liftTaskLists(div, body, show, streaming) {
+    const had = div.hasAttribute('data-tasks');
+    const lists = [...taskLists(body)];
+    if (!lists.length) { div.removeAttribute('data-tasks'); return had; }
+    const items = [];
+    for (const l of lists) {
+      for (const box of l.querySelectorAll('input.md-tick')) {
+        items.push({ t: box.getAttribute('aria-label') || '', d: box.checked });
+      }
+    }
+    let node;
+    if (show) {
+      node = mk('div', 'task-mirror');
+    } else {
+      node = mk('button', 'task-chip');
+      node.type = 'button';
+      node.hidden = true;
+      node.title = 'show the task list';
+    }
+    lists[0].replaceWith(node);
+    for (const l of lists.slice(1)) l.remove();
+    // a half-streamed list is not an issue yet: it counts when the answer ends
+    if (streaming) div.removeAttribute('data-tasks');
+    else div.setAttribute('data-tasks', JSON.stringify(items));
+    return true;
+  }
+  // a message was painted: if it carries (or carried) a list, fold again
+  function noteTasks(div) {
+    if (offscreen()) return;                // offscreen build: the flush rescans
+    if (div.hasAttribute('data-tasks')) renderTasks();
+  }
+  function rescanTasks() { renderTasks(); }  // boundary: the transcript was replaced
+
   function renderTasks() {
     if (!els.tasksSec) return;
-    const body = taskSrc && taskSrc.parentNode ? taskSrc.querySelector('.body') : null;
-    const lists = taskLists(body);
-    if (!lists.length) {
-      taskSrc = null;
+    const rec = taskRec();
+    const issues = [];
+    const msgs = [...els.transcript.querySelectorAll('.msg[data-tasks]')];
+    for (const m of msgs) {
+      let items = [];
+      try { items = JSON.parse(m.getAttribute('data-tasks')) || []; } catch { }
+      issues.push({
+        by: AGENTS.find(a => m.classList.contains(a)) || 'agent',
+        items: items.map(x => ({ text: String(x.t || ''), done: !!x.d })),
+      });
+    }
+    const res = mergeTaskLists(issues, rec);
+    const sig = JSON.stringify(res.items.map(i => [i.key, i.done]));
+    if (sig !== taskSig) { taskSig = sig; taskAt = replayActive() ? 0 : Date.now(); }
+    lastMerge = res;
+    msgs.forEach((m, i) => paintTaskMsg(m, res.deltas[i], res));
+    for (const m of els.transcript.querySelectorAll('.msg.claude, .msg.codex')) {
+      if (!m.hasAttribute('data-tasks')) {       // a rewrite dropped its list
+        const chip = m.querySelector('.task-chip');
+        if (chip) chip.hidden = true;
+      }
+    }
+    if (!res.items.length) {
       els.tasksSec.hidden = true;
       els.tasksBody.textContent = '';
-      els.tasksBody.removeAttribute('data-ticks');
       syncApView();
-      return;
-    }
-    els.tasksBody.textContent = '';
-    for (const l of lists) els.tasksBody.appendChild(l.cloneNode(true));
-    const state0 = new Map([...body.querySelectorAll('input.md-tick')]
-      .map(b => [b.getAttribute('data-tick'), b.checked]));
-    for (const box of els.tasksBody.querySelectorAll('input.md-tick')) {
-      const on = !!state0.get(box.getAttribute('data-tick'));
-      box.checked = on;
-      if (box.parentNode && box.parentNode.classList) box.parentNode.classList.toggle('done', on);
-    }
-    const key = body.getAttribute('data-ticks') || hashText(taskSrc.getAttribute('data-raw') || '');
-    els.tasksBody.setAttribute('data-ticks', key);
-    applyTicks(els.tasksBody, key);
-    els.tasksSec.hidden = false;
-    updateTasksMeta();
-    applyTaskFold();
-    syncApView();
-  }
-  // a tick in the panel is a tick in the message: record it against the same
-  // key, then push the store back over the transcript's copy
-  if (els.tasksBody) {
-    els.tasksBody.addEventListener('change', e => {
-      const box = e.target.closest('input.md-tick');
-      if (!box) return;
-      const key = els.tasksBody.getAttribute('data-ticks');
-      if (!key) return;
-      if (box.parentNode && box.parentNode.classList) {
-        box.parentNode.classList.toggle('done', box.checked);
-      }
-      recordTicks(key, els.tasksBody);
-      const body = taskSrc && taskSrc.querySelector('.body');
-      if (body) applyTicks(body, key);
+    } else {
+      els.tasksBody.textContent = '';
+      els.tasksBody.appendChild(buildTaskList(res.items, true));
+      els.tasksSec.hidden = false;
       updateTasksMeta();
+      applyTaskFold();
+      syncApView();
+    }
+    refreshTaskAttention();
+  }
+  // the owner ticks (panel or mirror): kept, shown everywhere, and told to the
+  // bots (the controller flips the item in the shared transcript)
+  function ownerTicked(key, done, text) {
+    const rec = taskRec();
+    rec.ev[key] = { done, after: lastMerge ? lastMerge.n : 0 };
+    rec.seen = rec.seen || {};
+    rec.seen[key] = done ? 1 : 0;           // your own tick is not news to you
+    saveTaskRec(rec);
+    renderTasks();
+    post('/tick', { text, checked: done });
+  }
+  function ownerRemoved(key) {
+    const rec = taskRec();
+    rec.gone[key] = 1;
+    delete rec.ev[key];
+    if (rec.seen) delete rec.seen[key];
+    saveTaskRec(rec);
+    renderTasks();
+  }
+  const onTaskBox = e => {
+    const box = e.target.closest && e.target.closest('input.task-box');
+    if (!box) return false;
+    ownerTicked(box.getAttribute('data-key'), box.checked, box.getAttribute('aria-label') || '');
+    return true;
+  };
+  if (els.tasksBody) {
+    els.tasksBody.addEventListener('change', onTaskBox);
+    els.tasksBody.addEventListener('click', e => {
+      const x = e.target.closest && e.target.closest('.task-x');
+      if (x) ownerRemoved(x.getAttribute('data-key'));
     });
   }
+  els.chat.addEventListener('change', onTaskBox);
+  // the chip (and the mirror's heading) open the panel on the tasks: on a
+  // wide screen it is already beside the chat, on a phone it slides over it
+  els.chat.addEventListener('click', e => {
+    if (!e.target.closest || !e.target.closest('.task-chip, .task-mirror-head')) return;
+    try { localStorage.setItem(AP_VIEW_KEY, 'tasks'); } catch { }
+    syncApView();
+    openAgents();
+    refreshTaskAttention();
+  });
   if (els.tasksFold) {
     els.tasksFold.addEventListener('click', () => {
       const open = localStorage.getItem(TASK_FOLD_KEY) !== 'closed';
@@ -1815,22 +2040,6 @@
       applyTaskFold();
     });
   }
-  // jump: bring the source message into view (and mark it, so the eye finds it
-  // among neighbours) without yanking anything else about the scroll state
-  function jumpToTaskSrc() {
-    const src = taskSrc;
-    if (!src || !src.parentNode) return;
-    closeAgents();
-    if (typeof src.scrollIntoView === 'function') {
-      src.scrollIntoView({ block: 'start', behavior: 'smooth' });
-    } else {
-      els.chat.scrollTop = Math.max(0, (src.offsetTop || 0) - 12);
-    }
-    els.jump.hidden = atBottom();
-    src.classList.add('task-src');
-    setTimeout(() => src.classList.remove('task-src'), 1600);
-  }
-  if (els.tasksJump) els.tasksJump.addEventListener('click', jumpToTaskSrc);
 
   // Anything that is not an image is a chip: its kind in capitals and the
   // name the reader gave it (the stored id only when no name survived), a
@@ -1895,7 +2104,13 @@
           `<span class="vbadge" title="${esc(v.title)}">verification</span>`);
       }
     }
-    const { text: prose, envs } = splitEnvelopes(text);
+    let { text: prose, envs } = splitEnvelopes(text);
+    // a bot's task list goes to the panel, not the message. The one exception:
+    // the owner asked for the list, and the bot said so on the line before it
+    // (`<!-- tasks:show -->`) — then the list is also readable in the message.
+    const bot = div.classList.contains('claude') || div.classList.contains('codex');
+    const showTasks = bot && TASK_SHOW_RE.test(prose);
+    if (bot) prose = prose.replace(TASK_SHOW_ALL, '');
     const body = div.querySelector('.body');
     body.textContent = '';
     body.appendChild(renderMarkdown(prose));
@@ -1910,14 +2125,15 @@
         '<button class="bq-copy" title="copy this draft" aria-label="copy this draft">⧉ copy</button>');
     }
     applyTicks(body, hashText(prose));
+    const tasked = bot ? liftTaskLists(div, body, showTasks, div.classList.contains('streaming')) : false;
     div.setAttribute('data-raw', prose);
     const old = div.querySelector('.env-row');
     if (old) old.remove();
     if (envs.length) body.insertAdjacentElement('afterend', envRow(envs));
-    // newest checklist in the room → the tasks panel. A first paint happens
-    // BEFORE the message is in the transcript; addMsg offers it again once it
-    // is there, so only re-paints (streaming, finalize) are handled here.
-    if (div.parentNode) noteTasks(div, body);
+    // the lists this message issued → the one shared list. A first paint
+    // happens BEFORE the message is in the transcript; addMsg offers it again
+    // once it is there, so only re-paints (streaming, finalize) are handled here.
+    if (tasked && div.parentNode) noteTasks(div);
     return div;
   }
   const copyBtnHtml =
@@ -1972,7 +2188,7 @@
       div.innerHTML = `<div class="body">${sysFmt(text)}</div>`;
     }
     container().appendChild(div);
-    noteTasks(div, div.querySelector('.body'));
+    noteTasks(div);
     if (!offscreen()) {
       updateEmpty();
       follow(wasPinned);
@@ -4393,6 +4609,7 @@
         // currentSid null for unfiled chats (phantom "chat not found")
         for (const s of ev.inbox_sessions || []) if (s.active) active = s.session_id;
         state.currentSid = active;
+        renderTasks(); // the owner's side of the list is kept per conversation
         noteProjectTasks(ev);
         panelOnSnapshot();
         // honor a deep-linked #/chat/<id> once, when the session list first
@@ -4416,7 +4633,7 @@
         if (!serverReplay()) {
           if (offscreen()) endSwitch();
           else if (switchTarget()) { dropSwitch(); setSyncing(false); }
-          if (state.transcriptMode === 'redrawing') { setTranscriptMode('live'); settleBottom(); }
+          if (state.transcriptMode === 'redrawing') { setTranscriptMode('live'); settleBottom(); renderTasks(); }
         }
         // a watch always ends inside the turn it started in; if its 'done'
         // was lost (history trimmed, tab joined mid-watch) the idle boundary
@@ -4466,7 +4683,7 @@
         // a resuming bridge keeps buffering until its live 'ready';
         // otherwise land where the reader was before the reload, or pinned
         // at the very bottom, re-asserted after layout settles
-        if (!offscreen()) { if (!recallScroll()) settleBottom(); }
+        if (!offscreen()) { if (!recallScroll()) settleBottom(); renderTasks(); }
         break;
       }
       case 'permission_request': permissionCard(ev); break;
@@ -4697,7 +4914,8 @@
     renderModelSwitcher, refreshPresendWarn, presendExhausted,
     noteAgentTurn, exhaustReason, modelsFor, effortsFor,
     laneEvent, hashSid, syncHash, routeHash, chatParam,
-    renderTasks, rescanTasks, taskSrc: () => taskSrc,
+    renderTasks, rescanTasks, mergeTaskLists, taskKey, taskState: () => lastMerge,
+    TASK_ATTENTION, setTaskAttention, refreshTaskAttention,
     // the transcript pane's modes: the pure move rule and the one setter
     TRANSCRIPT_MODES, transcriptMove, setTranscriptMode,
     // the left panel: each list, its pure move rule and its one setter

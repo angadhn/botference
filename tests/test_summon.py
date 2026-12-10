@@ -972,6 +972,9 @@ class TestTicksReachTheBots:
         assert any("- [ ] Book the MRI" in e.text for e in c.transcript.entries if e.speaker == "claude")
         assert not any("- [x] Book the MRI" in e.text for e in c.transcript.entries)
         assert c.record_tick("Something never listed", True, ui) is False
+        # the page sends the item as first written; a bot's re-issue may differ
+        # in case, spacing and a trailing full stop — still the same item
+        assert c.record_tick("  book the  MRI. ", True, ui) is True
 
 
 @pytest.mark.asyncio

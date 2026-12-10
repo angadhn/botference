@@ -66,6 +66,8 @@
     <!-- narrow screens: opens the agents panel as a right-side drawer -->
     <button id="agents-toggle" aria-label="open agents panel" aria-expanded="false">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12h4l2.5-7 4 14 2.5-7h5"/></svg>
+      <!-- how many task items changed since the panel was last open; the only counter on the page -->
+      <span class="task-dot" hidden aria-hidden="true"></span>
     </button>
   </header>
 
@@ -145,14 +147,20 @@
     <!-- one panel, two views: the pill swaps between the chat's task list and
          the agents' setup (cards, relay, billing, facts) — both were one long
          scroll and neither read well for it -->
-    <div class="seg ap-viewpill" role="group" aria-label="panel view">
-      <button class="seg-btn" data-apview="tasks" aria-pressed="false">tasks</button>
-      <button class="seg-btn on" data-apview="agents" aria-pressed="true">agents</button>
+    <div class="ap-top">
+      <div class="seg ap-viewpill" role="group" aria-label="panel view">
+        <button class="seg-btn" data-apview="tasks" aria-pressed="false">tasks<span class="task-dot" hidden aria-hidden="true"></span></button>
+        <button class="seg-btn on" data-apview="agents" aria-pressed="true">agents</button>
+      </div>
+      <!-- narrow screens: the panel is a sheet over the chat, and this closes it -->
+      <button id="agents-close" type="button" aria-label="close the panel">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>
+      </button>
     </div>
-    <!-- tasks: the checklist from the NEWEST message that carries one, derived
-         live from the transcript (no stored copy, no protocol change). A revised
-         list replaces this one — there is only ever the current state here.
-         Ticks are the same localStorage records as the transcript's. -->
+    <!-- tasks: ONE list for the conversation. Every task list a bot issues is
+         merged into it (see mergeTaskLists in app.js); the bots' messages carry
+         only a quiet chip. The owner's ticks and removals are kept per
+         conversation in localStorage. -->
     <!-- the PROJECT's standing list: projects/<id>/TASKS.md, curated by the
          bots across every chat in the project (they append, tick and prune it
          — never rewrite it wholesale). Read-only here: it is not this chat's
@@ -169,14 +177,12 @@
       <div class="ap-label tasks-head">
         <button id="tasks-fold" class="chip-label" aria-expanded="true" aria-controls="tasks-body"
           title="collapse the task list">tasks<span class="fold-ic" aria-hidden="true">▾</span></button>
-        <button id="tasks-jump" title="show the message this list came from"
-          aria-label="show the message this list came from">↑ source</button>
       </div>
       <div id="tasks-body"></div>
       <div id="tasks-meta"></div>
     </section>
     <div id="tasks-none" hidden>no task list in this chat yet — when the bots
-      write a checklist, its latest version lives here</div>
+      write a checklist, the one shared list lives here</div>
     <section id="setup-sec">
     <div class="chip-label ap-label">agents</div>
     <div id="agent-cards"></div>

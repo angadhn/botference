@@ -10,6 +10,7 @@ Layered prompt composition (per plan Prompt Composition):
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 import lasso
@@ -588,35 +589,123 @@ def where_override(artifacts_dir: str, artifacts_link: str = "") -> str:
     )
 
 
-def recommendations_note() -> str:
-    """Ask for actionable recommendations as markdown task lists.
+#: One plain line a bot puts directly before a task list when the OWNER asked
+#: to see the list. The chat page (frontends/council/assets/app.js,
+#: TASK_SHOW_RE) honours it by drawing the list inside that message too.
+TASKS_SHOW_MARKER = "<!-- tasks:show -->"
 
-    The chat frontends render `- [ ]` items as real checkboxes the user can
-    tick off, so a recommendation written that way becomes a to-do list
-    instead of a paragraph the reader has to re-read and transcribe.
+
+def recommendations_note() -> str:
+    """How the room keeps ONE shared task list.
+
+    The chat page lifts every markdown task list out of a bot's message and
+    merges it into one list per conversation, shown in its tasks panel; the
+    message keeps only a quiet "Tasks updated" chip. So the bots must not each
+    keep a list of their own: they add to the shared one and re-issue it whole
+    when it changes. The merge rule is the one in app.js (mergeTaskLists) and
+    in shared_task_list() below.
     """
     return (
-        "--- Recommendations ---\n"
+        "--- Task list (shared) ---\n"
+        "This conversation has ONE shared task list, shown to the user in the "
+        "chat's tasks panel. You and the other bot both add to it; never keep "
+        "a list of your own. The turn's context carries the current shared "
+        "list when there is one — build on it.\n"
         "MOST REPLIES HAVE NO TASK LIST. Answer a question, a remark or a "
-        "follow-up in prose and stop. Write a task list only when this reply "
+        "follow-up in prose and stop. Write a list only when this reply "
         "establishes NEW things the USER should do or decide — actions, "
-        "fixes, checks, open decisions — or when an item on the existing "
-        "list has been finished or dropped. If neither is true, do not write "
-        "or repeat a list: the chat keeps the newest one pinned in its tasks "
-        "panel, so the user already has it.\n"
-        "When you do write one, it is a markdown task list, one `- [ ] ` "
-        "item per action, each a single imperative line; the chat renders "
-        "those as tickable checkboxes. Keep explanation in the prose around "
-        "the list, not inside the items, and do not use task lists for "
+        "fixes, checks, open decisions — or when an item on the shared list "
+        "has been finished or dropped. If neither is true, write no list: "
+        "the panel already has it.\n"
+        "When the tasks DO change, issue the COMPLETE shared list once, as a "
+        "markdown task list, one `- [ ] ` item per action, each a single "
+        "imperative line, open items and finished ones together. The chat "
+        "moves it into the panel and leaves only a small chip in your "
+        "message, so do not refer to the list as if it were in the message, "
+        "and keep explanation in the prose around it, not inside the items. "
+        "Items are the same item when their text matches apart from case, "
+        "spacing and a trailing full stop: reuse the existing wording for an "
+        "item that is already there. Tick items `- [x]` yourself when the "
+        "conversation shows they are done — do not wait for the user to "
+        "book-keep. Leave out only items YOU added that have become "
+        "irrelevant, and say in prose why. Do not use a task list for "
         "things you are about to do yourself, for the steps of your own "
         "answer, or for plain statements of fact.\n"
-        "MAINTAIN one list, never fork it: when the tasks DO change, issue "
-        "the COMPLETE updated list once (the chat pins the newest one). "
-        "Carry every open item forward; tick items `- [x]` yourself when "
-        "the conversation shows they are done — do not wait for the user to "
-        "book-keep. Drop an item only when it has become irrelevant, and "
-        "say in prose why it left the list."
+        "When the USER asks to see the list (\"what's on the list\", \"show "
+        "the tasks\"), answer with the COMPLETE shared list — and, because "
+        "they asked, put this exact line on its own line directly before "
+        f"the list: `{TASKS_SHOW_MARKER}`. The chat then also shows the list "
+        "readably in that one message. Never write that line otherwise."
     )
+
+
+_TASK_ITEM_RE = re.compile(r"^\s*(?:[-*+]|\d+[.)])\s+\[([ xX])\]\s+(.*?)\s*$")
+_USER_TICK_RE = re.compile(r"^\[User (ticked|unticked): (.*)\]$", re.S)
+_TASK_TAIL_RE = re.compile(r"[\s.,;:!?\u2026]+$")
+
+
+def task_key(text: str) -> str:
+    """The identity of a task item: lower-cased, spacing collapsed, markup
+    characters and trailing punctuation dropped. Same rule as taskKey() in
+    the council page."""
+    t = re.sub(r"[`*_]", "", str(text or ""))
+    return _TASK_TAIL_RE.sub("", " ".join(t.split())).lower()
+
+
+def shared_task_list(entries) -> list[dict]:
+    """The conversation's ONE task list, folded from the transcript.
+
+    `entries` are objects with .speaker and .text, oldest first. The rule, the
+    same as the page's mergeTaskLists(): a bot's task lines are its issued
+    list; items are folded in order and keep the place they were first seen;
+    a bot's `[x]` ticks an item and its `[ ]` never un-ticks one; an item is
+    dropped only by a later list from the bot that introduced it; the owner's
+    tick (the controller's `[User ticked: …]` note) holds until a bot's later
+    `[x]`. Returns [{"text", "done", "by"}].
+    """
+    items: dict[str, dict] = {}
+    for e in entries:
+        who = getattr(e, "speaker", "")
+        text = getattr(e, "text", "") or ""
+        if who in ("claude", "codex"):
+            listed: set[str] = set()
+            for line in text.split("\n"):
+                m = _TASK_ITEM_RE.match(line)
+                if not m:
+                    continue
+                key = task_key(m.group(2))
+                if not key or key in listed:
+                    continue
+                listed.add(key)
+                done = m.group(1) in ("x", "X")
+                cur = items.get(key)
+                if cur is None:
+                    items[key] = {"text": m.group(2), "done": done, "by": who}
+                elif done:
+                    cur["done"] = True
+            if listed:
+                for key in [k for k, v in items.items()
+                            if v["by"] == who and k not in listed]:
+                    del items[key]
+        elif who == "system":
+            m = _USER_TICK_RE.match(text.strip())
+            if m:
+                cur = items.get(task_key(m.group(2)))
+                if cur is not None:
+                    cur["done"] = m.group(1) == "ticked"
+    return list(items.values())
+
+
+def shared_task_list_block(entries) -> str:
+    """The current shared list as a prompt block, or "" when there is none."""
+    items = shared_task_list(entries)
+    if not items:
+        return ""
+    lines = ["[Current shared task list — the one list for this conversation; "
+             "the user sees it in the tasks panel]"]
+    lines += [f"- [{'x' if i['done'] else ' '}] {i['text']}" for i in items]
+    lines.append("")
+    return "\n".join(lines)
 
 
 def project_tasks_note(project_title: str, tasks_path: str) -> str:

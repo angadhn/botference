@@ -1139,12 +1139,13 @@ class TestAgentsCommand:
             assert "throwaway tunnels" in prompt
 
     async def test_initial_prompt_asks_for_task_lists(self, tmp_path):
-        # the chat frontends render `- [ ]` as tickable checkboxes, so a
-        # recommendation written that way lands as a to-do list
+        # the chat frontends lift `- [ ]` lists into one shared tasks panel
         c, _, _, _ = _make_botference(tmp_path=tmp_path)
         for model in ("claude", "codex"):
             prompt = c._build_initial_prompt(model)
-            assert "--- Recommendations ---" in prompt
+            assert "--- Task list (shared) ---" in prompt
+            assert "ONE shared task list" in prompt
+            assert "<!-- tasks:show -->" in prompt
             assert "- [ ] " in prompt
 
     async def test_status_snapshot_reports_effort_per_agent(self, tmp_path):

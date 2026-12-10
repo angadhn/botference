@@ -81,6 +81,8 @@ from room_prompts import (
     revision_from_plan_preamble,
     project_tasks_note,
     recommendations_note,
+    shared_task_list_block,
+    task_key,
     room_preamble,
     project_skill_context,
     quote_check_note,
@@ -919,6 +921,13 @@ class Transcript:
             parts.append(header)
             parts.extend(kept)
 
+        # the one shared task list, whole, every turn: a bot sees only what it
+        # has not seen of the other's messages (and its own live in its own
+        # session), so neither could otherwise consolidate the two
+        tasks = shared_task_list_block(self.entries)
+        if tasks:
+            parts.append(tasks)
+
         if user_message:
             parts.append("[User says:]")
             parts.append(user_message)
@@ -945,6 +954,10 @@ class Transcript:
                            "context …]\n")
             parts.append(header)
             parts.extend(kept)
+
+        tasks = shared_task_list_block(self.entries)
+        if tasks:
+            parts.append(tasks)
 
         parts.append(ROOM_ROLE_SUFFIX)
         return "\n".join(parts)
@@ -8874,7 +8887,7 @@ class Botference:
         bots read on their next turn. Returns False when no message holds the
         item (the frontend keeps its own copy either way).
         """
-        want = " ".join(str(text or "").split()).lower()
+        want = task_key(text)
         if not want:
             return False
 
@@ -8882,7 +8895,7 @@ class Botference:
             lines = body.split("\n")
             for i in range(len(lines) - 1, -1, -1):
                 m = self._TASK_LINE_RE.match(lines[i])
-                if m and " ".join(m.group(3).split()).lower() == want:
+                if m and task_key(m.group(3)) == want:
                     lines[i] = f"{m.group(1)}[{'x' if checked else ' '}] {m.group(3)}"
                     return "\n".join(lines)
             return None

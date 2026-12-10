@@ -1755,34 +1755,30 @@ test('room-protocol envelopes never reach the prose — they render as a metadat
   assert.match([...doc.querySelectorAll('.msg.codex .body')].pop().textContent, /"code":200/);
 });
 
-test('task lists are real checkboxes and the ticks survive a re-render',
+test('task lists in the owner\'s own message are real checkboxes and the ticks survive a re-render',
   { skip: HAPPY ? false : 'happy-dom not installed (cd tests && npm install)' }, async t => {
   const { w, doc, C } = await mkHarness(t);
   C.handle({ type: 'replay_done' });
   const RECS = 'Recommended fixes:\n\n- [ ] Replace the growth citation\n- [x] Re-pull the dataset\n- [ ] Fix the deflator';
-  C.handle({ type: 'room', speaker: 'claude', text: RECS });
-  const body = doc.querySelector('.msg.claude .body');
+  C.handle({ type: 'user_echo', text: RECS });
+  const body = doc.querySelector('.msg.user .body');
   const boxes = [...body.querySelectorAll('input.md-tick')];
   assert.equal(boxes.length, 3, 'three real checkboxes');
   assert.deepEqual(boxes.map(b => b.checked), [false, true, false], 'source state is honoured');
   assert.ok(body.querySelector('li.md-task.done'), 'a ticked item reads as done');
   assert.ok(body.querySelector('ul.md-tasklist'), 'the list drops its bullets for the ticks');
+  assert.equal(doc.getElementById('tasks-sec').hasAttribute('hidden'), true,
+    'the owner\'s own list is not a bot issue: the shared list stays empty');
 
-  // ticking the first one persists it
   boxes[0].checked = true;
   boxes[0].dispatchEvent(new w.Event('change', { bubbles: true }));
   assert.ok(boxes[0].parentNode.classList.contains('done'), 'the item strikes through immediately');
-  // the record is the whole state of the message, not just the click
   assert.match(w.localStorage.getItem('council-ticks') || '', /"on":\[0,1\]/);
 
-  // the same message rendered again (a replay, a chat switch back) keeps it
   C.handle({ type: 'clear_panes' });
-  C.handle({ type: 'room', speaker: 'claude', text: RECS });
-  const again = [...doc.querySelectorAll('.msg.claude .body input.md-tick')];
+  C.handle({ type: 'user_echo', text: RECS });
+  const again = [...doc.querySelectorAll('.msg.user .body input.md-tick')];
   assert.deepEqual(again.map(b => b.checked), [true, true, false], 'the tick came back with the message');
-  // a DIFFERENT list starts clean — the key is the message, not the ordinal
-  C.handle({ type: 'room', speaker: 'codex', text: '- [ ] Something else entirely' });
-  assert.equal(doc.querySelector('.msg.codex input.md-tick').checked, false);
 });
 
 test('every message carries a copy button that puts rich HTML and plain markdown on the clipboard',
@@ -2636,8 +2632,11 @@ const TASKS_V1 = 'Plan:\n\n- [ ] Pull the dataset\n- [ ] Rebuild the deflator\n-
 const TASKS_V2 = 'Revised plan:\n\n- [x] Pull the dataset\n- [ ] Rebuild the deflator\n- [ ] Redraw figure 3\n- [ ] Re-run the regression';
 const panelItems = doc => [...doc.querySelectorAll('#tasks-body li.md-task .md-tasktext')]
   .map(s => s.textContent.trim());
+const panelBoxes = doc => [...doc.querySelectorAll('#tasks-body input.task-box')];
+const chipsOf = el => [...el.querySelectorAll('.task-chip')].filter(c => !c.hasAttribute('hidden'));
+const WIDE_CSS = fs.readFileSync(path.join(HOME, 'frontends', 'council', 'assets', 'style.css'), 'utf8');
 
-test('tasks panel: the newest checklist in the room, replaced in place when the bots revise it',
+test('tasks: a bot\'s list leaves the message body, a quiet chip stands in, the panel holds the list',
   { skip: HAPPY ? false : 'happy-dom not installed (cd tests && npm install)' }, async t => {
   const { doc, C } = await mkHarness(t);
   C.handle({ type: 'replay_done' });
@@ -2645,67 +2644,259 @@ test('tasks panel: the newest checklist in the room, replaced in place when the 
   assert.equal(sec.hasAttribute('hidden'), true, 'no list in the chat: no section');
   // caught once by looking at a screenshot: the section's own `display: flex`
   // outranks the UA's [hidden] rule, so "hidden" rendered as an empty box
-  assert.match(fs.readFileSync(path.join(HOME, 'frontends', 'council', 'assets', 'style.css'), 'utf8'),
-    /#tasks-sec\[hidden\][^{]*\{[^}]*display:\s*none/,
+  assert.match(WIDE_CSS, /#tasks-sec\[hidden\][^{]*\{[^}]*display:\s*none/,
     'hidden must actually be invisible — [hidden] needs an explicit display:none here');
 
   C.handle({ type: 'room', speaker: 'claude', text: TASKS_V1 });
-  assert.equal(sec.hasAttribute('hidden'), false, 'a checklist raises the panel');
+  const msg = doc.querySelector('.msg.claude');
+  assert.equal(msg.querySelectorAll('input, ul, ol, li').length, 0, 'no checklist inside the message');
+  assert.match(msg.querySelector('.body').textContent, /Plan:/, 'the prose around the list stays');
+  const chips = chipsOf(msg);
+  assert.equal(chips.length, 1, 'one chip');
+  assert.equal(chips[0].textContent, 'Tasks updated · 3 new · 3 open');
+  assert.equal(sec.hasAttribute('hidden'), false, 'the list is in the panel');
   assert.deepEqual(panelItems(doc), ['Pull the dataset', 'Rebuild the deflator', 'Redraw figure 3']);
-  assert.match(doc.getElementById('tasks-meta').textContent, /from claude/);
   assert.match(doc.getElementById('tasks-meta').textContent, /0\/3 done/);
+  assert.doesNotMatch(doc.getElementById('tasks-meta').textContent, /from /, 'no per-bot attribution');
+
+  // a message that was ONLY a list becomes just the chip
+  C.handle({ type: 'room', speaker: 'codex', text: '- [ ] Write the changelog' });
+  const only = doc.querySelector('.msg.codex .body');
+  assert.equal([...only.childNodes].filter(n => !(n.hidden)).length, 1);
+  assert.equal(only.querySelector('.task-chip').textContent, 'Tasks updated · 1 new · 4 open');
 
   // prose in between must not disturb it
   C.handle({ type: 'room', speaker: 'codex', text: 'Agreed, starting on the deflator.' });
-  assert.deepEqual(panelItems(doc), ['Pull the dataset', 'Rebuild the deflator', 'Redraw figure 3']);
-
-  // the revision REPLACES: one list in the panel, never two
-  C.handle({ type: 'room', speaker: 'codex', text: TASKS_V2 });
-  assert.equal(doc.querySelectorAll('#tasks-body ul.md-tasklist').length, 1, 'no duplicate list');
-  assert.deepEqual(panelItems(doc),
-    ['Pull the dataset', 'Rebuild the deflator', 'Redraw figure 3', 'Re-run the regression']);
-  assert.match(doc.getElementById('tasks-meta').textContent, /from codex · 1\/4 done/,
-    'the [x] the bot baked in counts as done, and the author changed');
-  assert.equal(C.taskSrc(), doc.querySelectorAll('.msg.codex')[1], 'the newest list is the source');
-
-  // the panel is the same tick state as the message, not a copy of the text
-  const panelBoxes = [...doc.querySelectorAll('#tasks-body input.md-tick')];
-  assert.deepEqual(panelBoxes.map(b => b.checked), [true, false, false, false]);
+  assert.equal(panelItems(doc).length, 4);
 });
 
-test('tasks panel: ticking anywhere ticks everywhere — one store, panel and transcript',
+test('tasks: a list that changes nothing gets no chip (and a bubble with nothing else in it goes away)',
+  { skip: HAPPY ? false : 'happy-dom not installed (cd tests && npm install)' }, async t => {
+  const { doc, C } = await mkHarness(t);
+  C.handle({ type: 'replay_done' });
+  C.handle({ type: 'room', speaker: 'claude', text: TASKS_V1 });
+  // codex repeats the very same list, with a different case and a full stop
+  C.handle({ type: 'room', speaker: 'codex', text:
+    '- [ ] pull the DATASET.\n- [ ] Rebuild  the deflator\n- [ ] Redraw figure 3!' });
+  const cx = doc.querySelector('.msg.codex');
+  assert.equal(chipsOf(cx).length, 0, 'nothing changed: no chip');
+  assert.ok(cx.classList.contains('task-void'), 'a message with nothing left in it is not drawn');
+  assert.match(WIDE_CSS, /\.msg\.task-void\s*\{\s*display:\s*none/);
+  // with prose it stays, still without a chip
+  C.handle({ type: 'room', speaker: 'codex', text: 'Still the same plan.\n\n- [ ] Pull the dataset' });
+  const cx2 = [...doc.querySelectorAll('.msg.codex')].pop();
+  assert.equal(chipsOf(cx2).length, 0);
+  assert.equal(cx2.classList.contains('task-void'), false);
+  assert.match(cx2.querySelector('.body').textContent, /Still the same plan/);
+  assert.equal(panelItems(doc).length, 3, 'and the panel did not grow');
+});
+
+test('tasks: two bots\' lists merge into ONE list — first-seen order, a newer [x] ticks, no per-bot sections',
+  { skip: HAPPY ? false : 'happy-dom not installed (cd tests && npm install)' }, async t => {
+  const { doc, C } = await mkHarness(t);
+  C.handle({ type: 'replay_done' });
+  C.handle({ type: 'room', speaker: 'claude', text: '- [ ] Pull the dataset\n- [ ] Rebuild the deflator' });
+  C.handle({ type: 'room', speaker: 'codex', text:
+    'My list:\n- [ ] Rebuild the deflator\n- [x] Pull the dataset\n- [ ] Redraw figure 3' });
+  assert.equal(doc.querySelectorAll('#tasks-body ul').length, 1, 'one list, not one per bot');
+  assert.deepEqual(panelItems(doc), ['Pull the dataset', 'Rebuild the deflator', 'Redraw figure 3'],
+    'first-seen order; the item both listed appears once');
+  assert.deepEqual(panelBoxes(doc).map(b => b.checked), [true, false, false], 'codex\'s [x] ticked claude\'s item');
+  assert.equal(chipsOf(doc.querySelector('.msg.codex'))[0].textContent,
+    'Tasks updated · 1 new · 1 done · 2 open');
+
+  // codex's later, complete list leaves out claude's item — which is NOT codex's to drop
+  C.handle({ type: 'room', speaker: 'codex', text: '- [ ] Redraw figure 3\n- [ ] Re-run the regression' });
+  assert.deepEqual(panelItems(doc),
+    ['Pull the dataset', 'Rebuild the deflator', 'Redraw figure 3', 'Re-run the regression'],
+    'claude\'s items survive; codex\'s own omissions are dropped only if codex introduced them');
+  // a bot's stale [ ] never re-opens finished work
+  C.handle({ type: 'room', speaker: 'claude', text: '- [ ] Pull the dataset\n- [ ] Rebuild the deflator' });
+  assert.deepEqual(panelBoxes(doc).map(b => b.checked), [true, false, false, false]);
+});
+
+test('tasks: the merge rule, pure — normalising, removal by the introducing bot only, owner events',
+  { skip: HAPPY ? false : 'happy-dom not installed (cd tests && npm install)' }, async t => {
+  const { C } = await mkHarness(t);
+  const it = (text, done = false) => ({ text, done });
+  assert.equal(C.taskKey('  Fix  the **Deflator**. '), 'fix the deflator');
+  assert.equal(C.taskKey('Fix the deflator!?'), 'fix the deflator');
+  const m = C.mergeTaskLists([
+    { by: 'claude', items: [it('A'), it('B')] },
+    { by: 'codex', items: [it('B'), it('C')] },
+    { by: 'claude', items: [it('A')] },        // claude's complete list: B was claude's, so B goes
+    { by: 'codex', items: [it('C', true)] },   // codex's complete list: A is not codex's, so A stays
+  ], {});
+  assert.deepEqual(Array.from(m.items.map(i => `${i.key}:${i.done}:${i.by}`)), ['a:false:claude', 'c:true:codex']);
+  assert.deepEqual(Array.from(m.deltas.map(d => `${d.added}/${d.ticked}/${d.dropped}`)),
+    ['2/0/0', '1/0/0', '0/0/1', '0/1/0']);
+  // the owner: a removed item stays removed; a tick holds until a later bot [x]
+  const o = C.mergeTaskLists([
+    { by: 'claude', items: [it('A'), it('B')] },
+    { by: 'claude', items: [it('A'), it('B'), it('C')] },
+  ], { ev: { a: { done: true, after: 1 } }, gone: { b: 1 } });
+  assert.deepEqual(Array.from(o.items.map(i => `${i.key}:${i.done}`)), ['a:true', 'c:false']);
+  const o2 = C.mergeTaskLists([
+    { by: 'claude', items: [it('A')] },
+    { by: 'claude', items: [it('A', true)] },
+  ], { ev: { a: { done: false, after: 1 } } });
+  assert.equal(o2.items[0].done, true, 'a bot\'s [x] issued AFTER the owner\'s untick wins');
+});
+
+test('tasks: the owner\'s ticks are kept — across re-issues, in the panel and the mirror, and the bots are told',
+  { skip: HAPPY ? false : 'happy-dom not installed (cd tests && npm install)' }, async t => {
+  const { w, doc, C, posts } = await mkHarness(t);
+  C.handle({ type: 'replay_done' });
+  C.handle({ type: 'room', speaker: 'claude', text: TASKS_V1 });
+  const p = panelBoxes(doc)[1];
+  p.checked = true;
+  p.dispatchEvent(new w.Event('change', { bubbles: true }));
+  assert.deepEqual(panelBoxes(doc).map(b => b.checked), [false, true, false]);
+  assert.match(doc.getElementById('tasks-meta').textContent, /1\/3 done/);
+  assert.ok(posts.some(x => /\/tick/.test(x.url) && x.body.checked === true && /deflator/.test(x.body.text)),
+    'the tick reaches the controller, which tells the bots');
+  // a bot re-issues the list with that item still open: the tick is kept
+  C.handle({ type: 'room', speaker: 'codex', text: TASKS_V1 });
+  assert.deepEqual(panelBoxes(doc).map(b => b.checked), [false, true, false]);
+  // …and it is written down per conversation
+  const store = JSON.parse(w.localStorage.getItem('council-task-conv'));
+  assert.equal(store[''].ev['rebuild the deflator'].done, true);
+
+  // the owner removes an item: it leaves, and a later re-issue does not bring it back
+  doc.querySelector('#tasks-body li.md-task .task-x').dispatchEvent(new w.Event('click', { bubbles: true }));
+  assert.deepEqual(panelItems(doc), ['Rebuild the deflator', 'Redraw figure 3']);
+  C.handle({ type: 'room', speaker: 'claude', text: TASKS_V1 });
+  assert.deepEqual(panelItems(doc), ['Rebuild the deflator', 'Redraw figure 3']);
+});
+
+test('tasks: the red dot counts what changed while the panel was not in view, and opening the panel clears it',
   { skip: HAPPY ? false : 'happy-dom not installed (cd tests && npm install)' }, async t => {
   const { w, doc, C } = await mkHarness(t);
   C.handle({ type: 'replay_done' });
+  const dots = () => [...doc.querySelectorAll('.task-dot')];
+  const shown = () => dots().filter(d => !d.hasAttribute('hidden')).map(d => d.textContent);
+  assert.equal(C.state.taskAttention, 'seen');
+  assert.deepEqual(shown(), [], 'no number when nothing changed');
+
   C.handle({ type: 'room', speaker: 'claude', text: TASKS_V1 });
-  const msgBoxes = () => [...doc.querySelectorAll('.msg.claude .body input.md-tick')];
-  const panelBoxes = () => [...doc.querySelectorAll('#tasks-body input.md-tick')];
+  assert.equal(C.state.taskAttention, 'changed');
+  assert.equal(C.state.taskChanged, 3);
+  assert.deepEqual(shown(), ['3', '3'], 'on the header control and on the tasks pill: the same count');
+  assert.match(doc.getElementById('agents-toggle').getAttribute('aria-label'), /3 task changes/);
 
-  // tick in the PANEL: the transcript's copy follows, and it is written down
-  const p = panelBoxes()[1];
-  p.checked = true;
-  p.dispatchEvent(new w.Event('change', { bubbles: true }));
-  assert.deepEqual(msgBoxes().map(b => b.checked), [false, true, false],
-    'the message in the transcript is ticked too');
-  assert.ok(msgBoxes()[1].parentNode.classList.contains('done'), 'and strikes through');
-  assert.match(doc.getElementById('tasks-meta').textContent, /1\/3 done/);
-  assert.match(w.localStorage.getItem('council-ticks') || '', /"on":\[1\]/);
+  C.handle({ type: 'room', speaker: 'codex', text: TASKS_V2 }); // 1 ticked, 1 added
+  assert.equal(C.state.taskChanged, 4, 'items added or changed, each counted once');
 
-  // tick in the TRANSCRIPT: the panel follows
-  const m = msgBoxes()[2];
-  m.checked = true;
-  m.dispatchEvent(new w.Event('change', { bubbles: true }));
-  assert.deepEqual(panelBoxes().map(b => b.checked), [false, true, true]);
-  assert.match(doc.getElementById('tasks-meta').textContent, /2\/3 done/);
+  // opening the panel on the tasks: seen
+  doc.getElementById('agents-toggle').click();
+  assert.equal(C.state.taskAttention, 'changed', 'the panel opened on the agents view: not the tasks');
+  doc.querySelector('.ap-viewpill [data-apview="tasks"]').click();
+  assert.equal(C.state.taskAttention, 'seen');
+  assert.deepEqual(shown(), []);
+  const seen = JSON.parse(w.localStorage.getItem('council-task-conv'))[''].seen;
+  assert.equal(seen['pull the dataset'], 1, 'last-seen is kept per conversation');
 
-  // and it is the SAME store the transcript already used: a replay of the same
-  // message brings both back ticked
+  // while it is open, news is already seen
+  C.handle({ type: 'room', speaker: 'claude', text: TASKS_V2 + '\n- [ ] Email the referee' });
+  assert.deepEqual(shown(), []);
+  // closed again: the next change counts from there, and only that change
+  doc.getElementById('agents-close').click();
+  C.handle({ type: 'room', speaker: 'codex', text: '- [x] Rebuild the deflator' });
+  assert.equal(C.state.taskChanged, 1);
+  // the owner's own tick is not news to the owner
+  assert.equal(C.state.taskAttention, 'changed');
+  doc.querySelector('.ap-viewpill [data-apview="tasks"]').click();
+  assert.equal(C.state.taskAttention, 'changed', 'closed sheet: the pill alone is not "in view"');
+  doc.getElementById('agents-toggle').click();
+  assert.equal(C.state.taskAttention, 'seen');
+});
+
+test('tasks: the attention mode is one named field and refuses an illegal move',
+  { skip: HAPPY ? false : 'happy-dom not installed (cd tests && npm install)' }, async t => {
+  const { w, doc, C } = await mkHarness(t);
+  C.handle({ type: 'replay_done' });
+  assert.deepEqual([...C.TASK_ATTENTION], ['seen', 'changed']);
+  assert.equal(C.setTaskAttention('busy', 2), false, 'an unnamed mode is refused');
+  assert.equal(C.setTaskAttention('changed', 0), false, 'changed with nothing changed is refused');
+  assert.equal(C.state.taskAttention, 'seen');
+  assert.equal(C.setTaskAttention('changed', 2), true);
+  assert.equal(C.state.taskChanged, 2);
+  // looking at the tasks is what "seen" means: changed is refused there
+  doc.querySelector('.ap-viewpill [data-apview="tasks"]').click();
+  doc.getElementById('agents-toggle').click();
+  assert.equal(C.setTaskAttention('changed', 2), false);
+  assert.equal(C.state.taskAttention, 'seen');
+});
+
+test('tasks: asked for, the list is also readable in the message — a mirror of the one list, behind the marker',
+  { skip: HAPPY ? false : 'happy-dom not installed (cd tests && npm install)' }, async t => {
+  const { w, doc, C } = await mkHarness(t);
+  C.handle({ type: 'replay_done' });
+  C.handle({ type: 'room', speaker: 'claude', text: '- [ ] Pull the dataset\n- [ ] Rebuild the deflator' });
+  // without the marker: chip only
+  assert.equal(doc.querySelectorAll('.task-mirror').length, 0);
+  C.handle({ type: 'room', speaker: 'codex', text:
+    'Here is the whole list.\n\n<!-- tasks:show -->\n- [ ] Rebuild the deflator\n- [ ] Pull the dataset\n- [ ] Write the changelog' });
+  const msg = doc.querySelector('.msg.codex');
+  assert.doesNotMatch(msg.textContent, /tasks:show/, 'the marker itself is never shown');
+  assert.match(msg.querySelector('.body').textContent, /Here is the whole list/);
+  const mirror = msg.querySelector('.task-mirror');
+  assert.ok(mirror, 'the list is drawn inside the message');
+  assert.deepEqual([...mirror.querySelectorAll('.md-tasktext')].map(x => x.textContent),
+    ['Pull the dataset', 'Rebuild the deflator', 'Write the changelog'],
+    'it mirrors the consolidated list (its order), not the message\'s own');
+  assert.equal(mirror.querySelectorAll('.task-x').length, 0, 'no removing from a mirror');
+  assert.deepEqual(panelItems(doc).length, 3, 'and the panel has it too');
+
+  // a tick in the mirror ticks the one list
+  const mb = mirror.querySelectorAll('input.task-box')[0];
+  mb.checked = true;
+  mb.dispatchEvent(new w.Event('change', { bubbles: true }));
+  assert.deepEqual(panelBoxes(doc).map(b => b.checked), [true, false, false]);
+  assert.deepEqual([...msg.querySelectorAll('.task-mirror input.task-box')].map(b => b.checked), [true, false, false]);
+
+  // a marker without a list is just removed; a bot cannot show a list it did not write
+  C.handle({ type: 'room', speaker: 'claude', text: '<!-- tasks:show -->\nNothing more to add.' });
+  const last = [...doc.querySelectorAll('.msg.claude')].pop();
+  assert.equal(last.querySelectorAll('.task-mirror').length, 0);
+  assert.doesNotMatch(last.textContent, /tasks:show/);
+});
+
+test('tasks: the chip opens the panel on the tasks, and the panel can be closed again',
+  { skip: HAPPY ? false : 'happy-dom not installed (cd tests && npm install)' }, async t => {
+  const { w, doc, C, geo } = await mkHarness(t);
+  C.handle({ type: 'replay_done' });
+  C.handle({ type: 'room', speaker: 'claude', text: TASKS_V1 });
+  geo.top = 120;                                  // the reader is part-way up the chat
+  chipsOf(doc.querySelector('.msg.claude'))[0].click();
+  assert.ok(doc.body.classList.contains('agents-open'), 'the panel slides over the chat');
+  assert.equal(doc.getElementById('agents-body').getAttribute('data-view'), 'tasks');
+  assert.equal(w.localStorage.getItem('council-ap-view'), 'tasks');
+  assert.equal(C.state.taskAttention, 'seen');
+  doc.getElementById('agents-close').click();
+  assert.equal(doc.body.classList.contains('agents-open'), false);
+  assert.equal(geo.top, 120, 'back to the same place in the chat');
+  assert.match(WIDE_CSS, /@media \(min-width: 1101px\) \{ #agents-close \{ display: none \} \}/,
+    'the close button is only for the sheet');
+});
+
+test('tasks: an old conversation gets the same treatment on render — chips, and the same one list',
+  { skip: HAPPY ? false : 'happy-dom not installed (cd tests && npm install)' }, async t => {
+  const { doc, C } = await mkHarness(t);
   C.handle({ type: 'clear_panes' });
-  assert.equal(doc.getElementById('tasks-sec').hasAttribute('hidden'), true,
-    'a cleared transcript empties the panel — it never shows a list that is gone');
-  C.handle({ type: 'restore', entries: [{ speaker: 'claude', text: TASKS_V1 }] });
-  assert.deepEqual(msgBoxes().map(b => b.checked), [false, true, true], 'ticks survive the replay');
-  assert.deepEqual(panelBoxes().map(b => b.checked), [false, true, true], 'in the panel as well');
+  C.handle({ type: 'restore', entries: [
+    { speaker: 'claude', text: TASKS_V1 },
+    { speaker: 'codex', text: TASKS_V2 },
+  ] });
+  C.handle({ type: 'replay_done' });
+  assert.equal(doc.querySelectorAll('#transcript .msg input').length, 0, 'no inline checklists');
+  assert.equal(chipsOf(doc.querySelector('.msg.claude')).length, 1);
+  assert.equal(chipsOf(doc.querySelector('.msg.codex')).length, 1);
+  assert.deepEqual(panelItems(doc),
+    ['Pull the dataset', 'Rebuild the deflator', 'Redraw figure 3', 'Re-run the regression']);
+  assert.equal(C.state.taskAttention, 'seen', 'a conversation first seen with a list is not news');
+  // what is stored is untouched: the raw message still has its list
+  assert.match(doc.querySelector('.msg.claude').getAttribute('data-raw'), /- \[ \] Pull the dataset/);
 });
 
 test('tasks panel: per chat — a chat with no list has no section, and switching back restores it',
@@ -2744,21 +2935,6 @@ test('tasks panel: per chat — a chat with no list has no section, and switchin
   C.switchTo('sidA');
   assert.equal(sec.hasAttribute('hidden'), false, 'A brings its own list back');
   assert.deepEqual(panelItems(doc), ['Pull the dataset', 'Rebuild the deflator', 'Redraw figure 3']);
-});
-
-test('tasks panel: the source control brings the message that holds the list into view',
-  { skip: HAPPY ? false : 'happy-dom not installed (cd tests && npm install)' }, async t => {
-  const { doc, C } = await mkHarness(t);
-  C.handle({ type: 'replay_done' });
-  C.handle({ type: 'room', speaker: 'claude', text: TASKS_V1 });
-  for (let i = 0; i < 8; i++) C.handle({ type: 'room', speaker: 'codex', text: `filler ${i}` });
-  const src = doc.querySelector('.msg.claude');
-  const seen = [];
-  src.scrollIntoView = opts => seen.push(opts);
-  doc.getElementById('tasks-jump').click();
-  assert.equal(seen.length, 1, 'the source message is scrolled to');
-  assert.equal(seen[0].block, 'start', 'top-aligned, so the whole list reads');
-  assert.ok(src.classList.contains('task-src'), 'and marked, so the eye finds it');
 });
 
 test('tasks panel: collapsing it is remembered',
