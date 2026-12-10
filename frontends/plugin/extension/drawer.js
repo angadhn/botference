@@ -5779,7 +5779,7 @@ ${bubbleShellHtml()}`;
     // local companion, whatever the owner is called. content.js supplies it
     // (setAuthor) as soon as the background has answered.
     const sameAuthor = a =>
-      String(a || '').toLowerCase() === String(D.author || opts.author || 'angadh').toLowerCase();
+      String(a || '').toLowerCase() === String(D.author || opts.author || 'you').toLowerCase();
 
     // The reader's own colour is the braid's green, not a hash of their handle
     // — theirs is the one identity in the transcript somebody is actually

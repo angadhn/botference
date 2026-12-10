@@ -788,7 +788,7 @@
   // handles, and "mine" can no longer be a constant.
   // Asked once, and only on a page that has actually woken up — a dormant tab
   // has nobody to be.
-  const DEFAULT_AUTHOR = 'angadh';
+  const DEFAULT_AUTHOR = 'you';
   let AUTHOR = DEFAULT_AUTHOR;
   let identity = null;
   function whoami() {

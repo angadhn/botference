@@ -161,7 +161,7 @@ export function tagsLine(page) {
 // checked against the version a publisher would quote. Absent for every
 // other page.
 export function renderNote(page, cfg, now = new Date(), mode = 'all', attach = null, opts = {}) {
-  const author = (cfg && cfg.author) || 'angadh';
+  const author = (cfg && cfg.author) || 'you';
   const only = exportMode(mode);
   // quote_style (note-quotes.QUOTE_STYLES): 'url-card' unless the config says
   // otherwise; an unknown value writes 'plain' (exportPage reports the refusal)
