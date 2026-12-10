@@ -5,7 +5,7 @@ _botference() {
   local cur prev
   cur="${COMP_WORDS[COMP_CWORD]}"
   if [ "$COMP_CWORD" -eq 1 ]; then
-    COMPREPLY=( $(compgen -W "init plan research-plan archive build review discuss plugin service see help" -- "$cur") )
+    COMPREPLY=( $(compgen -W "init plan review discuss plugin service see help" -- "$cur") )
     return
   fi
   case "${COMP_WORDS[1]}" in
@@ -30,9 +30,7 @@ _botference() {
         esac
       fi ;;
     plan)
-      COMPREPLY=( $(compgen -W "-p --claude --claude-interactive --claude-transport=programmatic --claude-transport=tmux --web --share --service --no-auth --port=" -- "$cur") ) ;;
-    research-plan|build)
-      COMPREPLY=( $(compgen -W "-p --claude --claude-interactive --claude-transport=programmatic --claude-transport=tmux" -- "$cur") ) ;;
+      COMPREPLY=( $(compgen -W "--claude-interactive --claude-transport=programmatic --claude-transport=tmux --web --share --service --no-auth --port=" -- "$cur") ) ;;
   esac
 }
 complete -F _botference botference

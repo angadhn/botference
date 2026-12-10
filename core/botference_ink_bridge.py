@@ -904,7 +904,7 @@ async def main() -> None:
 
     paths = BotferencePaths.resolve()
     plan_write_roots = planner_write_roots_for_env(
-        paths.project_root, paths.work_dir, mode="plan"
+        paths.project_root, paths.work_dir
     )
     planner_config = planner_write_config(paths.project_root, plan_write_roots)
 

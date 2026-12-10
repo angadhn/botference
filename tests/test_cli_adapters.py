@@ -37,7 +37,6 @@ from cli_adapters import (
     claude_plan_settings_for_work_dir,
     normalize_claude_transport,
     normalize_tmux_capture,
-    plan_allowed_tools_for_work_dir,
     planner_write_config,
     planner_write_roots_for_env,
     add_project_write_root,
@@ -1372,26 +1371,6 @@ class TestCommandConstruction:
         idx = cmd.index("-c")
         assert cmd[idx + 1] == 'model_reasoning_effort="high"'
 
-    def test_plan_allowed_tools_cover_work_tree(self):
-        allowed = plan_allowed_tools_for_work_dir(
-            "/repo",
-            "/repo/botference",
-        )
-        assert "Bash" in allowed
-        assert "Edit(/botference/*)" in allowed
-        assert "Edit(/botference/**)" in allowed
-        assert "Write(/botference/*)" in allowed
-        assert "MultiEdit(/botference/**)" in allowed
-
-    def test_plan_allowed_tools_keep_root_fallback_narrow(self):
-        allowed = plan_allowed_tools_for_work_dir(
-            "/repo",
-            "/repo",
-        )
-        assert "Edit(/implementation-plan.md)" in allowed
-        assert "Write(/inbox.md)" in allowed
-        assert "Edit(/repo/**)" not in allowed
-
     def test_claude_plan_settings_keep_root_fallback_narrow(self):
         settings = claude_plan_settings_for_work_dir("/repo", "/repo")
         allow = settings["permissions"]["allow"]
@@ -1432,26 +1411,17 @@ class TestCommandConstruction:
             encoding="utf-8",
         )
         monkeypatch.delenv("BOTFERENCE_PLAN_EXTRA_WRITE_ROOTS", raising=False)
-        monkeypatch.delenv("BOTFERENCE_BUILD_EXTRA_WRITE_ROOTS", raising=False)
 
+        # write_roots.build (written by older launchers) is not read
         assert planner_write_roots_for_env(
-            project_root, project_root / "work", mode="plan"
+            project_root, project_root / "work"
         ) == [project_root.resolve()]
-        assert planner_write_roots_for_env(
-            project_root, project_root / "work", mode="build"
-        ) == [
-            (project_root / "projects").resolve(),
-            (tmp_path / "shared").resolve(),
-        ]
 
     def test_default_write_roots_include_the_project_root(self, tmp_path, monkeypatch):
         monkeypatch.delenv("BOTFERENCE_PLAN_EXTRA_WRITE_ROOTS", raising=False)
-        monkeypatch.delenv("BOTFERENCE_BUILD_EXTRA_WRITE_ROOTS", raising=False)
         monkeypatch.delenv("BOTFERENCE_PROJECT_DIR_NAME", raising=False)
         work = tmp_path / "work"
-        for mode in ("plan", "build"):
-            roots = planner_write_roots_for_env(tmp_path, work, mode=mode)
-            assert tmp_path.resolve() in roots
+        assert tmp_path.resolve() in planner_write_roots_for_env(tmp_path, work)
         config = planner_write_config(
             tmp_path, planner_write_roots_for_env(tmp_path, work))
         # the work folder stays the working directory; the project rides along
@@ -1481,8 +1451,7 @@ class TestCommandConstruction:
 
         data = json.loads(config.read_text())
         assert data["profile"] == "x"
-        assert data["write_roots"]["plan"] == ["docs", "src/app"]
-        assert data["write_roots"]["build"] == ["src/app"]
+        assert data["write_roots"] == {"plan": ["docs", "src/app"]}
 
     def test_add_project_write_root_creates_the_file_with_the_current_roots(
         self, tmp_path, monkeypatch,
@@ -1491,7 +1460,7 @@ class TestCommandConstruction:
         path = add_project_write_root(tmp_path, tmp_path, seed_roots=[tmp_path / "work"])
         assert path == tmp_path / "botference" / "project.json"
         data = json.loads(path.read_text())
-        assert data == {"write_roots": {"plan": ["work", "."], "build": ["work", "."]}}
+        assert data == {"write_roots": {"plan": ["work", "."]}}
 
     def test_no_deny_rules_by_default(self, monkeypatch):
         monkeypatch.delenv("BOTFERENCE_PLAN_DENY_BASH", raising=False)
@@ -2140,11 +2109,6 @@ class TestNormalizedContextPercent:
         )
         pct = adapter.context_percent(resp)
         assert pct == pytest.approx(50.0)
-
-    def test_should_stop_uses_percent_of_limit(self):
-        """should_stop_for_context(180k, 15k, opus, 5k) → True (same 100% case)."""
-        from botference_agent import should_stop_for_context
-        assert should_stop_for_context(180_000, 15_000, "claude-opus-4-6", 5_000) is True
 
     def test_tool_heavy_turn_does_not_inflate_claude_percent(self):
         """Claude: tool_result_tokens_estimate does NOT inflate context_percent.

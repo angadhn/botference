@@ -7,7 +7,6 @@ import argparse
 import json
 import os
 import re
-import shutil
 import sys
 from pathlib import Path
 
@@ -17,9 +16,7 @@ README_TEMPLATE = """# {project_dir_name}/
 Project-local Botference state and configuration.
 
 Files you will usually care about:
-- `implementation-plan.md` — the current execution plan
-- `checkpoint.md` — current status and next task
-- `inbox.md` — operator notes for the next run
+- `inbox.md` — operator notes, read into the next chat you open
 - `build/` — generated drafts, runtime files, and logs
 - `archive/` — archived threads
 - `agents/` — project-specific Botference agents
@@ -33,11 +30,7 @@ area later, add it explicitly under `write_roots` in `project.json`.
 """
 
 
-GITIGNORE_TEXT = """implementation-plan.md
-checkpoint.md
-inbox.md
-HUMAN_REVIEW_NEEDED.md
-iteration_count
+GITIGNORE_TEXT = """inbox.md
 handoffs/
 build/
 archive/
@@ -51,14 +44,10 @@ def build_project_json(profile: str, project_dir_name: str) -> dict:
         "profile": profile,
         "modes": {
             "plan": True,
-            "research_plan": True,
-            "build": True,
         },
         "write_roots": {
             "plan": [f"{project_dir_name}"],
-            "build": [f"{project_dir_name}"],
         },
-        "agent_overrides": [],
     }
 
 
@@ -77,11 +66,6 @@ def normalize_project_dir_name(value: str) -> str:
 def ensure_text(path: Path, text: str) -> None:
     if not path.exists():
         path.write_text(text, encoding="utf-8")
-
-
-def ensure_copy(src: Path, dst: Path) -> None:
-    if not dst.exists():
-        shutil.copyfile(src, dst)
 
 
 def main() -> int:
@@ -124,15 +108,9 @@ def main() -> int:
     (project_dir / "build" / "logs").mkdir(parents=True, exist_ok=True)
     (project_dir / "build" / "run").mkdir(parents=True, exist_ok=True)
 
-    templates = botference_home / "templates"
-    ensure_copy(templates / "implementation-plan.md", project_dir / "implementation-plan.md")
-    ensure_copy(templates / "checkpoint.md", project_dir / "checkpoint.md")
-    ensure_copy(templates / "HUMAN_REVIEW_NEEDED.md", project_dir / "HUMAN_REVIEW_NEEDED.md")
-
     ensure_text(project_dir / "README.md", README_TEMPLATE.format(project_dir_name=project_dir_name))
     ensure_text(project_dir / ".gitignore", GITIGNORE_TEXT)
     ensure_text(project_dir / "inbox.md", "")
-    ensure_text(project_dir / "iteration_count", "0\n")
     ensure_text(project_dir / "CHANGELOG.md", "# CHANGELOG\n")
 
     project_json = project_dir / "project.json"

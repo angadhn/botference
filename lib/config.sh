@@ -60,13 +60,8 @@ init_botference_paths() {
   export BOTFERENCE_WORK_DIR BOTFERENCE_BUILD_DIR BOTFERENCE_ARCHIVE_DIR
 
   # -- Derived file paths (working files) --
-  BOTFERENCE_PLAN_FILE="${BOTFERENCE_WORK_DIR}/implementation-plan.md"
-  BOTFERENCE_CHECKPOINT_FILE="${BOTFERENCE_WORK_DIR}/checkpoint.md"
   BOTFERENCE_INBOX_FILE="${BOTFERENCE_WORK_DIR}/inbox.md"
-  BOTFERENCE_REVIEW_FILE="${BOTFERENCE_WORK_DIR}/HUMAN_REVIEW_NEEDED.md"
-  BOTFERENCE_COUNTER_FILE="${BOTFERENCE_WORK_DIR}/iteration_count"
-  export BOTFERENCE_PLAN_FILE BOTFERENCE_CHECKPOINT_FILE BOTFERENCE_INBOX_FILE
-  export BOTFERENCE_REVIEW_FILE BOTFERENCE_COUNTER_FILE
+  export BOTFERENCE_INBOX_FILE
 
   # -- Relay handoff paths (working files) --
   BOTFERENCE_HANDOFF_HISTORY_DIR="${BOTFERENCE_WORK_DIR}/handoffs"
@@ -99,15 +94,9 @@ init_botference_paths() {
 load_project_policy() {
   BOTFERENCE_PROJECT_PROFILE="legacy"
   BOTFERENCE_MODE_PLAN_ALLOWED=true
-  BOTFERENCE_MODE_RESEARCH_PLAN_ALLOWED=true
-  BOTFERENCE_MODE_BUILD_ALLOWED=true
   BOTFERENCE_PLAN_EXTRA_WRITE_ROOTS=""
-  BOTFERENCE_BUILD_EXTRA_WRITE_ROOTS=""
-  BOTFERENCE_AGENT_OVERRIDES=""
   export BOTFERENCE_PROJECT_PROFILE BOTFERENCE_MODE_PLAN_ALLOWED
-  export BOTFERENCE_MODE_RESEARCH_PLAN_ALLOWED BOTFERENCE_MODE_BUILD_ALLOWED
-  export BOTFERENCE_PLAN_EXTRA_WRITE_ROOTS BOTFERENCE_BUILD_EXTRA_WRITE_ROOTS
-  export BOTFERENCE_AGENT_OVERRIDES
+  export BOTFERENCE_PLAN_EXTRA_WRITE_ROOTS
 
   if [ ! -f "$BOTFERENCE_PROJECT_CONFIG_FILE" ]; then
     return 0
@@ -123,222 +112,28 @@ from pathlib import Path
 cfg = Path(sys.argv[1])
 data = json.loads(cfg.read_text(encoding="utf-8"))
 
-def roots(name):
-    return ",".join(data.get("write_roots", {}).get(name, []))
-
-def mode(name, default=True):
-    return "true" if data.get("modes", {}).get(name, default) else "false"
-
 def q(value):
     return shlex.quote(value)
 
+plan_allowed = data.get("modes", {}).get("plan", True)
 print(f"BOTFERENCE_PROJECT_PROFILE={q(data.get('profile', 'legacy'))}")
-print(f"BOTFERENCE_MODE_PLAN_ALLOWED={mode('plan')}")
-print(f"BOTFERENCE_MODE_RESEARCH_PLAN_ALLOWED={mode('research_plan')}")
-print(f"BOTFERENCE_MODE_BUILD_ALLOWED={mode('build')}")
-print(f"BOTFERENCE_PLAN_EXTRA_WRITE_ROOTS={q(roots('plan'))}")
-print(f"BOTFERENCE_BUILD_EXTRA_WRITE_ROOTS={q(roots('build'))}")
-print(f"BOTFERENCE_AGENT_OVERRIDES={q(','.join(data.get('agent_overrides', [])))}")
+print(f"BOTFERENCE_MODE_PLAN_ALLOWED={'true' if plan_allowed else 'false'}")
+print(f"BOTFERENCE_PLAN_EXTRA_WRITE_ROOTS={q(','.join(data.get('write_roots', {}).get('plan', [])))}")
 PY
 )
   eval "$policy_env"
   export BOTFERENCE_PROJECT_PROFILE BOTFERENCE_MODE_PLAN_ALLOWED
-  export BOTFERENCE_MODE_RESEARCH_PLAN_ALLOWED BOTFERENCE_MODE_BUILD_ALLOWED
-  export BOTFERENCE_PLAN_EXTRA_WRITE_ROOTS BOTFERENCE_BUILD_EXTRA_WRITE_ROOTS
-  export BOTFERENCE_AGENT_OVERRIDES
+  export BOTFERENCE_PLAN_EXTRA_WRITE_ROOTS
 }
 
 mode_is_allowed() {
   local mode=$1
   case "$mode" in
     plan) $BOTFERENCE_MODE_PLAN_ALLOWED ;;
-    research-plan) $BOTFERENCE_MODE_RESEARCH_PLAN_ALLOWED ;;
-    build) $BOTFERENCE_MODE_BUILD_ALLOWED ;;
     *) return 0 ;;
   esac
 }
 
-reserved_agent_names() {
-  local agent_dir="${BOTFERENCE_HOME}/.claude/agents"
-  if [ -d "$agent_dir" ]; then
-    find "$agent_dir" -maxdepth 1 -type f -name '*.md' -exec basename {} .md \; | sort -u
-  fi
-}
-
-canonical_dir() {
-  local dir=$1
-  [ -d "$dir" ] || return 1
-  (
-    cd "$dir" >/dev/null 2>&1 && pwd -P
-  )
-}
-
-project_agent_override_allowed() {
-  local agent_name=$1
-  local overrides=",${BOTFERENCE_AGENT_OVERRIDES},"
-  [[ "$overrides" == *",$agent_name,"* ]]
-}
-
-validate_project_agents() {
-  local had_error=false
-  local agent_file agent_name
-  local built_in_dir="${BOTFERENCE_HOME}/.claude/agents"
-  local built_in_real=""
-  local base base_real
-
-  if [ -d "$built_in_dir" ]; then
-    built_in_real=$(canonical_dir "$built_in_dir")
-  fi
-
-  for base in "$BOTFERENCE_PROJECT_AGENT_DIR" "${BOTFERENCE_PROJECT_ROOT}/.claude/agents"; do
-    [ -d "$base" ] || continue
-    if [ -n "$built_in_real" ]; then
-      base_real=$(canonical_dir "$base" || true)
-      if [ "$base_real" = "$built_in_real" ]; then
-        continue
-      fi
-    fi
-    while IFS= read -r agent_file; do
-      [ -z "$agent_file" ] && continue
-      agent_name=$(basename "$agent_file" .md)
-      if reserved_agent_names | grep -qx "$agent_name" && ! project_agent_override_allowed "$agent_name"; then
-        echo "Error: project agent '$agent_name' shadows a built-in agent but is not listed in agent_overrides." >&2
-        echo "  Move it to a unique name or add '$agent_name' to ${BOTFERENCE_PROJECT_CONFIG_FILE}." >&2
-        had_error=true
-      fi
-    done < <(find "$base" -maxdepth 1 -type f -name '*.md' 2>/dev/null | sort)
-  done
-
-  if $had_error; then
-    return 1
-  fi
-  return 0
-}
-
-project_relative_path() {
-  local path=$1
-  local rel="${path#$BOTFERENCE_PROJECT_ROOT/}"
-  if [ "$path" = "$BOTFERENCE_PROJECT_ROOT" ]; then
-    rel="."
-  fi
-  printf '%s\n' "$rel"
-}
-
-project_plan_artifact_allowed() {
-  local rel=$1
-  local mode=$2
-  [ "$mode" = "plan" ] || return 1
-  case "$rel" in
-    projects/*/implementation-plan.md|\
-    projects/*/checkpoint.md|\
-    projects/*/reviewer-comments/AI-reviewer_comments_round-*.md|\
-    projects/*/archive/reviewer-comments/*/AI-reviewer_comments_round-*.md)
-      return 0
-      ;;
-  esac
-  return 1
-}
-
-policy_path_allowed() {
-  local path=$1
-  local mode=$2
-  local rel
-  rel=$(project_relative_path "$path")
-  case "$rel" in
-    .git|.git/*|*/.git|*/.git/*)
-      return 1
-      ;;
-  esac
-  if project_plan_artifact_allowed "$rel" "$mode"; then
-    return 0
-  fi
-  local work_rel=""
-  if [ "$BOTFERENCE_WORK_DIR" != "$BOTFERENCE_PROJECT_ROOT" ]; then
-    work_rel=$(project_relative_path "$BOTFERENCE_WORK_DIR")
-  fi
-  local project_config_exists=false
-  [ -f "$BOTFERENCE_PROJECT_CONFIG_FILE" ] && project_config_exists=true
-
-  if ! $project_config_exists && [ "$mode" = "plan" ] && [ -n "$work_rel" ]; then
-    case "$rel" in
-      "$work_rel"|"$work_rel/"*)
-        return 0
-        ;;
-    esac
-  fi
-
-  # Legacy/self-hosted mode keeps the old behavior.
-  if ! $project_config_exists && [ "$BOTFERENCE_WORK_DIR" = "$BOTFERENCE_PROJECT_ROOT" ] && [ ! -d "${BOTFERENCE_PROJECT_DIR}" ]; then
-    case "$mode" in
-      plan)
-        case "$(basename "$path")" in
-          checkpoint.md|implementation-plan.md|implementation-plan-*.md|inbox.md)
-            return 0
-            ;;
-        esac
-        return 1
-        ;;
-      *)
-        return 0
-        ;;
-    esac
-  fi
-
-  if ! $project_config_exists; then
-    case "$rel" in
-      "${BOTFERENCE_PROJECT_DIR_NAME}/implementation-plan.md"|\
-      "${BOTFERENCE_PROJECT_DIR_NAME}/implementation-plan-"*.md|\
-      "${BOTFERENCE_PROJECT_DIR_NAME}/checkpoint.md"|\
-      "${BOTFERENCE_PROJECT_DIR_NAME}/inbox.md"|\
-      "${BOTFERENCE_PROJECT_DIR_NAME}/HUMAN_REVIEW_NEEDED.md"|\
-      "${BOTFERENCE_PROJECT_DIR_NAME}/iteration_count"|\
-      "${BOTFERENCE_PROJECT_DIR_NAME}/CHANGELOG.md"|\
-      "${BOTFERENCE_PROJECT_DIR_NAME}/handoff-claude.md"|\
-      "${BOTFERENCE_PROJECT_DIR_NAME}/handoff-codex.md")
-        return 0
-        ;;
-      "${BOTFERENCE_PROJECT_DIR_NAME}/handoffs/"*|\
-      "${BOTFERENCE_PROJECT_DIR_NAME}/archive/"*|\
-      "${BOTFERENCE_PROJECT_DIR_NAME}/build/logs/"*|\
-      "${BOTFERENCE_PROJECT_DIR_NAME}/build/run/"*)
-        return 0
-        ;;
-    esac
-  fi
-
-  local roots=""
-  case "$mode" in
-    plan) roots="$BOTFERENCE_PLAN_EXTRA_WRITE_ROOTS" ;;
-    build) roots="$BOTFERENCE_BUILD_EXTRA_WRITE_ROOTS" ;;
-  esac
-
-  local root
-  for root in $(printf '%s' "$roots" | tr ',' ' '); do
-    [ -n "$root" ] || continue
-    case "$root" in
-      /*)
-        case "$path" in
-          "$root"|"$root/"*)
-            return 0
-            ;;
-        esac
-        ;;
-      *)
-        root="${root#./}"
-        root="${root%/}"
-        if [ -z "$root" ] || [ "$root" = "." ]; then
-          return 0
-        fi
-        case "$rel" in
-          "$root"|"$root/"*)
-            return 0
-            ;;
-        esac
-        ;;
-    esac
-  done
-  return 1
-}
 
 # ── CLI argument parsing ─────────────────────────────────────
 
@@ -360,20 +155,33 @@ normalize_project_dir_name() {
   esac
 }
 
-parse_loop_args() {
-  PIPE_MODE=false
-  # With no mode word, botference opens the council room (what 'plan' does).
-  # The headless build loop sits behind its word, 'build', or -p alone.
-  LOOP_MODE="plan"
-  PROMPT_FILE=""
-  MODE_WORD=""
-  ARCH_MODE=""
-  RUN_TAG=""
-  MAX_ITERATIONS=""
+# The launcher's modes, one list. 'plan' is the chat (Ink TUI, or the
+# Council web app with --web/--share); the name is historical and is what
+# BOTFERENCE_ACTIVE_MODE carries to the bots' tools. 'init' scaffolds a
+# project. Every other command is handled before parse_launch_args.
+LAUNCH_MODES="plan init"
+
+set_launch_mode() {
+  case " $LAUNCH_MODES " in
+    *" $1 "*) LAUNCH_MODE="$1" ;;
+    *)
+      echo "Error: unknown launch mode '$1' (known: $LAUNCH_MODES)." >&2
+      return 2
+      ;;
+  esac
+}
+
+# Words and flags of the removed build loop (botference build, research-plan,
+# archive, -p, the solo --claude planner): one sentence and a non-zero exit.
+removed_launch_word() {
+  echo "botference: '$1' is gone (the build loop was removed); open a chat with 'botference' and ask the bots instead." >&2
+  return 2
+}
+
+parse_launch_args() {
+  LAUNCH_MODE="plan"
   SHOW_HELP=false
   CLI_MODEL=""
-  BOTFERENCE_MODE=false
-  BOTFERENCE_MODE_FLAG=""
   DEBUG_PANES=false
   UI_MODE="ink"
   WEB_MODE=false
@@ -392,16 +200,12 @@ parse_loop_args() {
     local arg="$1"
     shift
     case "$arg" in
-      -p) PIPE_MODE=true ;;
-      init) MODE_WORD="init"; LOOP_MODE="init"; PROMPT_FILE=""; BOTFERENCE_MODE=false ;;
-      plan) MODE_WORD="plan"; LOOP_MODE="plan"; PROMPT_FILE=""; BOTFERENCE_MODE=true ;;
-      research-plan) MODE_WORD="research-plan"; LOOP_MODE="research-plan"; PROMPT_FILE="prompts/plan.md"; BOTFERENCE_MODE=true ;;
-      archive) MODE_WORD="archive"; LOOP_MODE="archive"; PROMPT_FILE="" ;;
-      build) MODE_WORD="build"; LOOP_MODE="build"; PROMPT_FILE="prompts/build.md" ;;
-      --serial) ARCH_MODE="serial" ;;
-      --parallel) ARCH_MODE="parallel" ;;
-      --orchestrated) ARCH_MODE="orchestrated" ;;
-      --run-tag=*) RUN_TAG="${arg#--run-tag=}" ;;
+      init) set_launch_mode init ;;
+      plan) set_launch_mode plan ;;
+      build|research-plan|archive|-p|--claude|--serial|--parallel|--orchestrated|--run-tag=*|[0-9]*)
+        removed_launch_word "$arg"
+        return 2
+        ;;
       --anthropic-model=*) CLI_MODEL="${arg#--anthropic-model=}" ;;
       --project-dir=*) PROJECT_DIR_NAME="${arg#--project-dir=}" ;;
       --project-dir)
@@ -412,8 +216,6 @@ parse_loop_args() {
         PROJECT_DIR_NAME="$1"
         shift
         ;;
-      --claude) BOTFERENCE_MODE=false; BOTFERENCE_MODE_FLAG=false ;;
-      --botference|--group) BOTFERENCE_MODE=true; BOTFERENCE_MODE_FLAG=true ;;
       --claude-interactive) CLAUDE_TRANSPORT="tmux" ;;
       --claude-transport=*) CLAUDE_TRANSPORT="${arg#--claude-transport=}" ;;
       --claude-transport)
@@ -450,30 +252,11 @@ parse_loop_args() {
         ;;
       --no-debug-panes) DEBUG_PANES=false ;;
       --help|-h) SHOW_HELP=true ;;
-      [0-9]*) MAX_ITERATIONS="$arg" ;;
     esac
   done
 
-  # No mode word: -p still means the headless build loop, so scripts and CI
-  # keep working; a bare number used to mean build iterations and now says
-  # where it went rather than silently opening the room.
-  if [ -z "$MODE_WORD" ]; then
-    if $PIPE_MODE; then
-      LOOP_MODE="build"
-      PROMPT_FILE="prompts/build.md"
-    elif [ -n "$MAX_ITERATIONS" ]; then
-      echo "Error: a bare number no longer starts the build loop. Use 'botference build $MAX_ITERATIONS'." >&2
-      return 2
-    else
-      LOOP_MODE="plan"
-      PROMPT_FILE=""
-      # both bots, as 'plan' gives, unless --claude asked for Claude alone
-      BOTFERENCE_MODE="${BOTFERENCE_MODE_FLAG:-true}"
-    fi
-  fi
-
-  if $WEB_MODE && [ "$LOOP_MODE" != "plan" ]; then
-    echo "Error: --web/--share apply to plan mode only (botference plan --web)." >&2
+  if $WEB_MODE && [ "$LAUNCH_MODE" != "plan" ]; then
+    echo "Error: --web/--share apply to the chat only (botference plan --web)." >&2
     return 2
   fi
   if $NO_AUTH_MODE && ! $SHARE_MODE; then
@@ -497,8 +280,7 @@ parse_loop_args() {
 show_help() {
   cat <<'HELP'
 Usage: botference [options]                      (opens the council room)
-       botference [options] [init|plan|research-plan|archive]
-       botference [options] build [iterations]     (headless build loop; also -p)
+       botference [options] [init|plan]
        botference [plan] [--web|--share [--no-auth] [--service]] [--port N]
        botference review [dir] [--share [--service]] [--hosted] [--port N] [--no-agents] [--upgrade]
        botference discuss [--port N] [--service] [--no-agents] [--hosted] [--share] [--here]
@@ -524,15 +306,10 @@ Modes:
                     whether the companion sees them); --remove <dir> takes
                     one out
   plan              Free-form council: you + Claude + Codex in one room;
-                    the bots can hand each other the floor (budgeted) until
-                    the conversation returns to you. The default: plain
-                    'botference' does the same. Ask for something to be
-                    built and the bots run a long pairing build until it
-                    is done and the tests pass
-  research-plan     Structured planning with prompts/plan.md (botference mode)
-  archive           Archive current thread and restore blank templates
-  build             Headless build loop (was the default; -p with no mode
-                    word still runs it)
+                    the bots can hand each other the floor until the
+                    conversation returns to you. The default: plain
+                    'botference' does the same. To have something built,
+                    ask the bots in the chat: they summon build agents
   review            Set up + serve the document-review interface in a document
                     repo (dir defaults to cwd). First run copies the engine into
                     <dir>/review/, detects the config, and builds the site; every
@@ -575,9 +352,7 @@ Modes:
                     .botference/logs/. See 'botference service help'.
 
 Options:
-  -p                Non-interactive (pipe) mode
   --anthropic-model=<name>  Override Anthropic model (Claude participant)
-  --claude          Solo Claude mode (skip Codex, use claude CLI only)
   --claude-interactive
                     Experimental botference mode: mirror interactive Claude through tmux
   --claude-transport=<programmatic|tmux>
@@ -602,9 +377,6 @@ Options:
                     password.
   --port=<n>        Port for --web/--share (default: 4187)
   --no-debug-panes  Disable debug panes in botference mode
-  --serial          Force serial architecture
-  --parallel        Force parallel architecture
-  --run-tag=<tag>   Tag for this run (used in logs)
   --profile=<name>  Init profile (default: vault-drafter)
   --project-dir=<slug>  Project-local state directory slug (default: botference)
   --help, -h        Show this help and exit
@@ -641,7 +413,7 @@ Supported models:
 Model resolution order:
   1. --anthropic-model flag
   2. ANTHROPIC_MODEL env var
-  3. Per-agent model in context-budgets.json
+  3. The "plan" entry's model in context-budgets.json
   4. Default: claude-fable-5-1 (falls back to claude-opus-5 on credit errors)
 
 Environment variables:
@@ -669,10 +441,6 @@ Examples:
   botference plan                                     # The same room
   botference plan --web                               # The same room in your browser
   botference plan --share                             # Browser room tunneled to your phone (password printed)
-  botference plan --claude                            # Solo Claude freeform planning
-  botference research-plan                            # Structured planning (botference)
-  botference research-plan --claude                   # Structured planning (solo Claude)
-  botference archive                                  # Archive current thread state
   botference plan --anthropic-model=claude-sonnet-4-6 # Override Anthropic model
   OPENAI_MODEL=o3 botference plan                     # Override OpenAI model
   botference review                                   # Review interface for the paper in cwd (agents auto-detected)
@@ -682,71 +450,5 @@ Examples:
   botference service start docs -- python3 -m http.server 8000
   botference service list                             # name, pid, uptime, alive/dead, command, log
   botference service stop docs
-  botference -p build                                 # Non-interactive build loop
-  botference --anthropic-model=claude-sonnet-4-6 -p  # Build with Sonnet (-p alone means build)
-  botference -p build 10                              # Build for max 10 iterations
 HELP
-}
-
-resolve_arch_mode_from_plan() {
-  local cli_override=${1:-}
-  local plan_path=${2:-${BOTFERENCE_PLAN_FILE:-implementation-plan.md}}
-  local arch_mode="$cli_override"
-
-  if [ -z "$arch_mode" ]; then
-    arch_mode=$(grep -i '^\*\*Architecture:\*\*\|^Architecture:' "$plan_path" 2>/dev/null \
-      | head -1 | sed 's/.*: *//' | sed 's/\*//g' | tr -d '[:space:]' \
-      | tr '[:upper:]' '[:lower:]' || true)
-  fi
-
-  if [ -z "$arch_mode" ] || ! echo "$arch_mode" | grep -qE '^(serial|parallel|orchestrated|auto)$'; then
-    arch_mode="serial"
-  fi
-
-  echo "$arch_mode"
-}
-
-resolve_botference_home() {
-  local script_path=$1
-  if [ -z "${BOTFERENCE_HOME:-}" ]; then
-    BOTFERENCE_HOME="$(cd "$(dirname "$script_path")" && pwd)"
-  fi
-  if [ ! -f "${BOTFERENCE_HOME}/core/botference_agent.py" ]; then
-    echo "Error: BOTFERENCE_HOME (${BOTFERENCE_HOME}) does not contain botference_agent.py"
-    exit 1
-  fi
-  export BOTFERENCE_HOME
-}
-
-restore_iteration_counter() {
-  COUNTER_FILE=${COUNTER_FILE:-${BOTFERENCE_COUNTER_FILE:-iteration_count}}
-  if [ -f "$COUNTER_FILE" ]; then
-    ITERATION=$(cat "$COUNTER_FILE")
-    if ! [[ "$ITERATION" =~ ^[0-9]+$ ]]; then
-      echo "Warning: invalid iteration_count ('$ITERATION'), resetting to 0" >&2
-      ITERATION=0
-    fi
-  else
-    ITERATION=0
-  fi
-}
-
-print_loop_banner() {
-  echo "=== Council Loop ==="
-  echo "Loop mode: $LOOP_MODE"
-  echo "Prompt: $PROMPT_FILE"
-  if $PIPE_MODE; then
-    echo "IO mode: non-interactive (-p)"
-  else
-    echo "IO mode: interactive"
-  fi
-  echo "Architecture mode: $ARCH_MODE"
-  echo "Context yield threshold: ${CONTEXT_THRESHOLD}%"
-  [ -n "${MAX_ITERATIONS:-}" ] && echo "Max iterations: $MAX_ITERATIONS"
-  echo "Double Ctrl+C to stop"
-  echo ""
-}
-
-is_interactive_plan_mode() {
-  [[ "$LOOP_MODE" == "plan" || "$LOOP_MODE" == "research-plan" ]] && ! $PIPE_MODE
 }

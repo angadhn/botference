@@ -6,8 +6,8 @@
 # open in the TUI and the browser at once (the server refuses a second web
 # frontend per workspace via .botference/council-web.lock).
 #
-# Expects the caller (the plan branch of the launcher) to have prepared:
-#   PROMPT, PLAN_SYSTEM, CLI_MODEL, OPENAI_MODEL, OPENAI_REASONING_EFFORT,
+# Expects the caller (the chat launch in the launcher) to have prepared:
+#   PROMPT, CLI_MODEL, OPENAI_MODEL, OPENAI_REASONING_EFFORT,
 #   EFFORT_FLAG, WEB_PORT, SHARE_MODE, NO_AUTH_MODE, BOTFERENCE_PYTHON_BIN
 
 run_council_web() {
@@ -25,7 +25,6 @@ run_council_web() {
   local sys_file task_file
   sys_file=$(mktemp "${TMPDIR:-/tmp}/council-sys.XXXXXX")
   task_file=$(mktemp "${TMPDIR:-/tmp}/council-task.XXXXXX")
-  printf '%s' "${PLAN_SYSTEM:-}" > "$sys_file"
   printf '%s' "${PROMPT:-}" > "$task_file"
   export BOTFERENCE_COUNCIL_SYSTEM_FILE="$sys_file"
   export BOTFERENCE_COUNCIL_TASK_FILE="$task_file"

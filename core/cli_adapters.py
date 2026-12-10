@@ -435,44 +435,6 @@ class PlannerWriteConfig:
     codex_network_access: bool = False
 
 
-def plan_allowed_tools_for_work_dir(
-    project_root: str | Path, work_dir: str | Path
-) -> list[str]:
-    """Allowed Claude plan-mode tools for the Botference work area.
-
-    When the work dir is a dedicated subdirectory (`botference/` or `work/`),
-    grant Write/Edit/MultiEdit across that tree. If the resolved work dir
-    collapses to the project root, keep the older narrow allowlist rather than
-    silently opening the whole repo to writes.
-    """
-
-    base_tools = ["Read", "Glob", "Grep", "Bash", "WebSearch", "WebFetch"]
-    project_root_path = Path(project_root).resolve()
-    work_dir_path = Path(work_dir).resolve()
-
-    if work_dir_path == project_root_path:
-        return base_tools + [
-            "Edit(/TASKS.md)",
-            "Edit(/checkpoint.md)",
-            "Edit(/implementation-plan.md)",
-            "Edit(/implementation-plan-*.md)",
-            "Edit(/inbox.md)",
-            "Write(/TASKS.md)",
-            "Write(/checkpoint.md)",
-            "Write(/implementation-plan.md)",
-            "Write(/implementation-plan-*.md)",
-            "Write(/inbox.md)",
-        ]
-
-    work_rel = os.path.relpath(work_dir_path, project_root_path).replace(os.sep, "/")
-    patterns = [f"/{work_rel}/*", f"/{work_rel}/**"]
-    allowed = list(base_tools)
-    for tool in ("Edit", "Write", "MultiEdit"):
-        for pattern in patterns:
-            allowed.append(f"{tool}({pattern})")
-    return allowed
-
-
 def project_config_path(project_root: str | Path) -> Path:
     """Where a project's botference settings live.
 
@@ -499,11 +461,10 @@ def project_config_path(project_root: str | Path) -> Path:
 def add_project_write_root(
     project_root: str | Path,
     root: str | Path,
-    modes: tuple[str, ...] = ("plan", "build"),
     *,
     seed_roots: list[str | Path] | None = None,
 ) -> Path:
-    """Write *root* into `write_roots.<mode>` of the project's project.json.
+    """Write *root* into `write_roots.plan` of the project's project.json.
 
     This is the "Allow always" answer to a write prompt: the root joins the
     base roots on every later launch, so the question is not asked again.
@@ -547,18 +508,17 @@ def add_project_write_root(
     write_roots = data.get("write_roots")
     if not isinstance(write_roots, dict):
         write_roots = {}
-    for mode in modes:
-        existing = write_roots.get(mode)
-        if not isinstance(existing, list):
-            existing = [rel(s) for s in (seed_roots or [])] if creating else []
-        entries = [str(e) for e in existing]
-        known = {rel(e) for e in entries}
-        new = rel(root)
-        if new not in known:
-            entries.append(new)
-        # de-duplicate seeds that resolve to the same folder
-        seen: set[str] = set()
-        write_roots[mode] = [e for e in entries if not (rel(e) in seen or seen.add(rel(e)))]
+    existing = write_roots.get("plan")
+    if not isinstance(existing, list):
+        existing = [rel(s) for s in (seed_roots or [])] if creating else []
+    entries = [str(e) for e in existing]
+    known = {rel(e) for e in entries}
+    new = rel(root)
+    if new not in known:
+        entries.append(new)
+    # de-duplicate seeds that resolve to the same folder
+    seen: set[str] = set()
+    write_roots["plan"] = [e for e in entries if not (rel(e) in seen or seen.add(rel(e)))]
     data["write_roots"] = write_roots
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
@@ -568,18 +528,15 @@ def add_project_write_root(
 def planner_write_roots_for_env(
     project_root: str | Path,
     fallback_dir: str | Path,
-    *,
-    mode: str = "plan",
 ) -> list[Path]:
-    """The folders a bot may write in this mode.
+    """The folders a bot may write.
 
-    Env roots win, then `write_roots.<mode>` from project.json, else the work
+    Env roots win, then `write_roots.plan` from project.json, else the work
     folder plus the whole project root.
     """
     project_root_path = Path(project_root).resolve()
     project_config = project_config_path(project_root_path)
-    env_name = "BOTFERENCE_PLAN_EXTRA_WRITE_ROOTS" if mode == "plan" else "BOTFERENCE_BUILD_EXTRA_WRITE_ROOTS"
-    raw_roots = os.environ.get(env_name, "").strip()
+    raw_roots = os.environ.get("BOTFERENCE_PLAN_EXTRA_WRITE_ROOTS", "").strip()
     if raw_roots:
         roots = []
         for root in raw_roots.split(","):
@@ -593,7 +550,7 @@ def planner_write_roots_for_env(
         except (OSError, json.JSONDecodeError):
             return []
         named = data.get("write_roots") if isinstance(data, dict) else None
-        named = named.get(mode) if isinstance(named, dict) else None
+        named = named.get("plan") if isinstance(named, dict) else None
         if isinstance(named, list):
             roots = []
             for root in named:
@@ -693,7 +650,7 @@ def claude_plan_settings_for_work_dir(
     project_root: str | Path, work_dir: str | Path
 ) -> dict:
     """Backward-compatible wrapper for existing tests/callers."""
-    roots = planner_write_roots_for_env(project_root, work_dir, mode="plan")
+    roots = planner_write_roots_for_env(project_root, work_dir)
     return claude_plan_settings_for_write_roots([str(root) for root in roots])
 
 

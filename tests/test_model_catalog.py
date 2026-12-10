@@ -430,28 +430,6 @@ class TestUnknownPrice:
         from tools._pricing import cost_usd
         assert cost_usd("claude-fable-5-2", 1_000_000, 0, 1_000_000, 1_000_000) == 8.0 + 0.2 + 10.0
 
-    def test_agent_runner_no_longer_falls_back_to_sonnet(self):
-        src = (REPO / "core" / "botference_agent.py").read_text(encoding="utf-8")
-        assert 'PRICING["claude-sonnet-4-6"]' not in src
-        assert "cost_note" in src
-
-    @pytest.mark.skipif(shutil.which("jq") is None or shutil.which("bash") is None,
-                        reason="needs jq and bash")
-    def test_post_run_summary_says_not_known(self, tmp_path):
-        out = tmp_path / "out.json"
-        out.write_text(json.dumps({
-            "is_error": False, "num_turns": 1, "duration_ms": 1000,
-            "total_cost_usd": None, "cost_note": "price not known for claude-opus-5-5",
-            "modelUsage": {"claude-opus-5-5": {"inputTokens": 1}},
-        }))
-        script = (
-            f'eval "$(sed -n \'/^print_output_json_summary()/,/^}}/p\' "{REPO}/lib/post-run.sh")"; '
-            f'print_output_json_summary "{out}"'
-        )
-        res = subprocess.run(["bash", "-c", script], capture_output=True, text=True)
-        assert "Cost: not known (price not known for claude-opus-5-5)" in res.stdout
-        assert "Cost: $" not in res.stdout
-
 
 # ── the "already seen" record ────────────────────────────────
 
