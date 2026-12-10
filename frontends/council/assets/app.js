@@ -235,7 +235,7 @@
     {"cmd": "/open-project", "args": "<id or title>", "hint": "Make an existing project current", "group": "Projects", "scope": ["tui", "council"]},
     {"cmd": "/project", "args": "[open <id>|clear|create <title>|…]", "hint": "Open, show, create or tidy projects", "group": "Projects", "aliases": ["/assign-project", "/unfile-project", "/clear-project", "/current-project", "/project-contents", "/project-github", "/archive-project", "/unarchive-project", "/project-from-chat"], "scope": ["tui", "council"]},
     {"cmd": "/delete-project", "args": "<id>", "hint": "Delete a project and every chat in it (asks first)", "group": "Projects", "scope": ["tui", "council"]},
-    {"cmd": "/verify", "args": "[on|off]", "hint": "When they agree, the other bot checks the sources", "group": "Settings", "scope": ["tui", "council"]},
+    {"cmd": "/verify", "args": "[on|off]", "hint": "On: when they agree, the other bot checks the sources", "group": "Settings", "scope": ["tui", "council"]},
     {"cmd": "/agents", "args": "[on|off]", "hint": "Let Claude use helper agents (off by default)", "group": "Settings", "scope": ["tui", "council"]},
     {"cmd": "/notify", "args": "[on|off]", "hint": "Desktop notice when the bots finish", "group": "Settings", "scope": ["tui", "council"]},
     {"cmd": "/allow-host", "args": "[<domain>|remove <domain>]", "hint": "Only for allowlist mode: let the bots reach a site", "group": "Settings", "scope": ["tui", "council"]},
