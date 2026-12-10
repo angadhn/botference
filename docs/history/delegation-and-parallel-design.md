@@ -1,3 +1,5 @@
+> History (2026-09-23 design note). Superseded by the README sections "A long job in an ordinary chat" and "Summoned agents and /parallel"; the build thread and serial review it led to were removed in 2026-12.
+
 # Builds go to an Opus 5.5 agent, replies can nest, and `/parallel`
 
 *Design for review, 2026-09-23. ==highlighted== = changed in this revision.*
