@@ -156,6 +156,7 @@
     <div class="ap-top">
       <div class="seg ap-viewpill" role="group" aria-label="panel view">
         <button class="seg-btn" data-apview="tasks" aria-pressed="false">tasks<span class="task-dot" hidden aria-hidden="true"></span></button>
+        <button class="seg-btn" data-apview="artifacts" aria-pressed="false">artifacts</button>
         <button class="seg-btn on" data-apview="agents" aria-pressed="true">agents</button>
       </div>
       <!-- narrow screens: the panel is a sheet over the chat, and this closes it -->
@@ -189,6 +190,20 @@
     </section>
     <div id="tasks-none" hidden>no task list in this chat yet — when the bots
       write a checklist, the one shared list lives here</div>
+    <!-- artifacts: every file this chat has declared (`artifact: <path>` in a
+         bot's reply or an agent's report), one row per file, newest first.
+         Derived from the transcript, like the task list; only the reviews are
+         kept on the server (see renderArtifacts in app.js). -->
+    <section id="artifacts-sec" hidden>
+      <div class="ap-label tasks-head">
+        <button id="artifacts-fold" class="chip-label" aria-expanded="true" aria-controls="artifacts-body"
+          title="collapse the list of files">artifacts<span class="fold-ic" aria-hidden="true">▾</span></button>
+      </div>
+      <div id="artifacts-body"></div>
+      <div id="artifacts-meta"></div>
+    </section>
+    <div id="artifacts-none" hidden>no files in this chat yet — when a bot or an agent
+      hands one over, it is listed here to review</div>
     <section id="setup-sec">
     <div class="chip-label ap-label">agents</div>
     <div id="agent-cards"></div>

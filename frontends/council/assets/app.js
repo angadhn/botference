@@ -26,6 +26,8 @@
     tasksMeta: $('tasks-meta'), tasksFold: $('tasks-fold'), 
     ptasksSec: $('ptasks-sec'), ptasksBody: $('ptasks-body'),
     ptasksMeta: $('ptasks-meta'), ptasksFold: $('ptasks-fold'),
+    artSec: $('artifacts-sec'), artBody: $('artifacts-body'),
+    artMeta: $('artifacts-meta'), artFold: $('artifacts-fold'), artNone: $('artifacts-none'),
     presendWarn: $('presend-warn'),
     strip: $('pair-strip'), detail: $('detail'), detailScrim: $('detail-scrim'),
     avatars: $('avatars'), banner: $('noauth-banner'), bannerX: $('noauth-x'),
@@ -1860,14 +1862,314 @@
     const bare = (!els.tasksSec || els.tasksSec.hidden)
       && (!els.ptasksSec || els.ptasksSec.hidden);
     if (none) none.hidden = !(v === 'tasks' && bare);
+    if (els.artNone) els.artNone.hidden = !(v === 'artifacts' && (!els.artSec || els.artSec.hidden));
   }
   document.querySelectorAll('.ap-viewpill [data-apview]').forEach(b =>
     b.addEventListener('click', () => {
       try { localStorage.setItem(AP_VIEW_KEY, b.dataset.apview); } catch { }
       syncApView();
       refreshTaskAttention();
+      if (b.dataset.apview === 'artifacts') openArtifacts();
     }));
   syncApView();
+
+  // ── artifacts: every file this chat has declared ───────────────────────────
+  // The bots and their summoned agents declare a deliverable on a line of its
+  // own, `artifact: <path>` (core/summon.py tells an agent to end its report
+  // that way). The list is DERIVED IN THE PAGE from the transcript it already
+  // has, the way the task list is: paint() reads the declarations out of each
+  // finished bot reply and agent report and keeps them on the message
+  // (data-artifacts, with data-seq, the order the message reached the page —
+  // which is transcript order on a live chat, a replay and a restore alike,
+  // where the DOM nests an agent's report under its summoner). A refresh, a
+  // second device and an old chat all rebuild the same list from the same
+  // record. Nothing about it is stored, except two things the transcript
+  // cannot say: whether the file is still on disk (a small batch route that
+  // stats the declared paths through /files/'s own path check) and whether the
+  // owner has reviewed it (kept on the server with the chat).
+  //
+  // One row per file, deduplicated by path. A file declared again stays one
+  // row, moved to the latest position, with the newest declaration's author
+  // and time; `n` counts its declarations.
+  //
+  // MODES, each in one field of the row, each moved by one function that
+  // refuses an illegal move:
+  //   state — ARTIFACT_STATES (setArtifactState): unreviewed | reviewed.
+  //           reviewed is refused for a file that cannot be opened. A file
+  //           declared again after a review falls back to unreviewed through
+  //           that same function, because the review names the declaration
+  //           count it was made at (the server record: path → n).
+  //   file  — ARTIFACT_FILES (setArtifactFile): unchecked → present | missing
+  //           | unserved (outside what /files/ serves). Once asked, never
+  //           back to unchecked.
+  const ART_FOLD_KEY = 'council-artifacts-fold';
+  const ART_CHECK_MAX = 500;
+  const ARTIFACT_STATES = ['unreviewed', 'reviewed'];
+  const ARTIFACT_FILES = ['unchecked', 'present', 'missing', 'unserved'];
+  function artifactMove(from, to, file) {
+    if (!ARTIFACT_STATES.includes(to) || from === to) return false;
+    if (to === 'reviewed' && (file === 'missing' || file === 'unserved')) return false;
+    return true;
+  }
+  function artifactFileMove(from, to) {
+    return ARTIFACT_FILES.includes(to) && to !== 'unchecked' && to !== from;
+  }
+  function setArtifactState(rec, to) {
+    if (!artifactMove(rec.state, to, rec.file)) return false;
+    rec.state = to;
+    return true;
+  }
+  function setArtifactFile(rec, to) {
+    if (!artifactFileMove(rec.file, to)) return false;
+    rec.file = to;
+    return true;
+  }
+
+  // the declarations in one reply: paths, in order, each once. A line in a
+  // code fence is code. The path is whatever the line says after `artifact:`,
+  // minus the dressing a bot puts around it (backticks, bold, a markdown link,
+  // a /files/ prefix); a value with no `/` and no `.` is a sentence, not a path.
+  const ART_LINE_RE = /^\**artifact\s*:\**\s*(.+)$/i;
+  function cleanArtifactPath(v) {
+    let t = String(v).trim();
+    const link = /^\[[^\]]*\]\(([^()\s]+)\)$/.exec(t);
+    if (link) t = link[1];
+    t = t.replace(/^[`*_"'<]+|[`*_"'>,;]+$/g, '').trim();
+    t = t.replace(/^\/files\//, '').replace(/^(?:\.\/)+/, '');
+    if (!t || t.length > 500 || /:\/\//.test(t) || !/[./]/.test(t)) return '';
+    return t;
+  }
+  function artifactDecls(text) {
+    const raw = String(text == null ? '' : text).replace(/\r\n?/g, '\n');
+    const lines = raw.replace(FENCE_SPAN_RE, m => m.replace(/[^\n]/g, ' ')).split('\n');
+    const out = [];
+    for (const l of lines) {
+      const m = ART_LINE_RE.exec(unwrapLine(l));
+      const p = m ? cleanArtifactPath(m[1]) : '';
+      if (p && !out.includes(p)) out.push(p);
+    }
+    return out;
+  }
+  let artSeq = 0;
+  // a finished reply or report: keep what it declared on the message. Returns
+  // whether the message carries, or just stopped carrying, declarations.
+  function tagArtifacts(div, text) {
+    const bot = div.classList.contains('claude') || div.classList.contains('codex');
+    if (!bot && !div.classList.contains('agent')) return false;
+    // half an answer is not a declaration yet
+    if (div.classList.contains('streaming')) return false;
+    const had = div.hasAttribute('data-artifacts');
+    const paths = artifactDecls(text);
+    if (!paths.length) {
+      div.removeAttribute('data-artifacts');
+      return had;
+    }
+    div.setAttribute('data-artifacts', JSON.stringify(paths));
+    if (!div.hasAttribute('data-seq')) div.setAttribute('data-seq', String(++artSeq));
+    // when a bot declared it: the moment it reached this page live (a replayed
+    // message has no time on record). An agent's time is its card's own clock.
+    if (bot && !div.hasAttribute('data-at') && !replayActive()) div.setAttribute('data-at', String(Date.now()));
+    return true;
+  }
+  function noteArtifacts(div) {
+    if (offscreen() || replayActive()) return;   // the boundary rescans
+    if (div.hasAttribute('data-artifacts')) renderArtifacts();
+  }
+  // who declared it, and when (ms; 0 = not on record)
+  function artifactAuthor(m) {
+    if (m.classList.contains('agent')) {
+      const start = Number(m.dataset.start) || 0, el = Number(m.dataset.elapsed) || 0;
+      return { by: 'agent', summoner: m.dataset.summoner || '', at: start && el ? start + el * 1000 : 0 };
+    }
+    return { by: m.classList.contains('codex') ? 'codex' : 'claude', summoner: '', at: Number(m.getAttribute('data-at')) || 0 };
+  }
+
+  // the records of the open chat, by file; rebuilt from the transcript on every
+  // render, but the modes and what the server said are kept
+  let artChat = null;
+  let artStore = new Map();      // key → row (state, file live here)
+  let artRel = new Map();        // declared path → the path /files/ takes
+  let artAsked = new Set();      // `${path}#${n}` — asked about once per declaration
+  let artReviews = {};           // the server's record: key → n at review
+  let artRows = [];              // what is on screen, newest first
+  function artifactRows() {
+    const out = new Map();
+    const msgs = [...els.transcript.querySelectorAll('[data-artifacts]')]
+      .sort((a, b) => Number(a.getAttribute('data-seq')) - Number(b.getAttribute('data-seq')));
+    for (const m of msgs) {
+      let paths = [];
+      try { paths = JSON.parse(m.getAttribute('data-artifacts')) || []; } catch { }
+      const who = artifactAuthor(m);
+      for (const p of paths) {
+        const key = artRel.get(p) || p;
+        const prev = out.get(key);
+        out.delete(key);                       // a later declaration moves it to the end
+        out.set(key, { key, path: p, n: (prev ? prev.n : 0) + 1, ...who });
+      }
+    }
+    return [...out.values()];
+  }
+  function reconcileArtifacts(facts) {
+    const live = new Set();
+    const rows = facts.map(f => {
+      live.add(f.key);
+      // a file first known by the path it was declared under keeps what the
+      // check said when the server names it by its served path instead
+      let rec = artStore.get(f.key) || artStore.get(f.path);
+      if (!rec) rec = { state: 'unreviewed', file: 'unchecked' };
+      artStore.set(f.key, rec);
+      Object.assign(rec, f);
+      // reviewed means: reviewed at THIS declaration. Declared again → the
+      // server's n is behind and the row falls back to unreviewed.
+      setArtifactState(rec, artReviews[f.key] === f.n ? 'reviewed' : 'unreviewed');
+      return rec;
+    });
+    for (const k of [...artStore.keys()]) if (!live.has(k)) artStore.delete(k);
+    return rows.reverse();                     // newest first
+  }
+  const artHref = rel => '/files/' + rel.split('/').map(encodeURIComponent).join('/');
+  function artifactMetaText(r) {
+    const who = r.by === 'agent'
+      ? 'agent' + (r.summoner ? ` · summoned by ${capital(r.summoner)}` : '')
+      : capital(r.by);
+    return [who, r.at ? taskAge(r.at) : ''].filter(Boolean).join(' · ');
+  }
+  function buildArtifactRow(r) {
+    const li = mk('li', 'art-row');
+    li.setAttribute('data-key', r.key);
+    li.setAttribute('data-state', r.state);
+    li.setAttribute('data-file', r.file);
+    const name = r.key.split('/').pop() || r.key;
+    const dir = r.key.slice(0, r.key.length - name.length).replace(/\/$/, '');
+    const tick = li.appendChild(mk('label', 'art-tick'));
+    const box = tick.appendChild(mk('input'));
+    box.type = 'checkbox';
+    box.checked = r.state === 'reviewed';
+    box.disabled = r.file === 'missing' || r.file === 'unserved';
+    box.setAttribute('data-key', r.key);
+    box.setAttribute('aria-label', `reviewed: ${name}`);
+    box.title = box.disabled ? 'nothing to review' : 'mark as reviewed';
+    const main = li.appendChild(mk('div', 'art-main'));
+    const closed = r.file === 'missing' || r.file === 'unserved';
+    let title;
+    if (closed) {
+      title = main.appendChild(mk('span', 'art-name'));
+      title.textContent = name;
+    } else {
+      title = main.appendChild(anchor(artHref(r.key), name));
+      title.className = 'art-name';
+    }
+    if (dir) main.appendChild(mk('span', 'art-dir')).textContent = dir;
+    const meta = main.appendChild(mk('span', 'art-meta'));
+    if (closed) {
+      meta.appendChild(mk('span', 'art-flag')).textContent = r.file === 'missing' ? 'missing' : 'not served';
+      meta.appendChild(document.createTextNode(' · ' + artifactMetaText(r)));
+    } else meta.textContent = artifactMetaText(r);
+    return li;
+  }
+  function applyArtFold() {
+    if (!els.artFold) return;
+    let open = true;
+    try { open = localStorage.getItem(ART_FOLD_KEY) !== 'closed'; } catch { }
+    els.artSec.classList.toggle('folded', !open);
+    els.artFold.setAttribute('aria-expanded', String(open));
+    els.artFold.title = open ? 'collapse the list of files' : 'expand the list of files';
+    els.artBody.hidden = !open;
+    els.artMeta.hidden = !open;
+  }
+  function renderArtifacts() {
+    if (!els.artSec || offscreen() || replayActive()) return;
+    const chat = taskConv();
+    if (chat !== artChat) {                    // another chat: nothing carries over
+      artChat = chat;
+      artStore = new Map(); artRel = new Map(); artAsked = new Set(); artReviews = {};
+      if (chat) loadArtifactReviews(chat);
+    }
+    artRows = reconcileArtifacts(artifactRows());
+    const ask = artRows.filter(r => !artAsked.has(`${r.path}#${r.n}`));
+    if (ask.length) checkArtifacts(ask.map(r => r.path), ask.map(r => `${r.path}#${r.n}`));
+    if (!artRows.length) {
+      els.artSec.hidden = true;
+      els.artBody.textContent = '';
+      els.artMeta.textContent = '';
+      syncApView();
+      return;
+    }
+    const list = mk('ul', 'art-list');
+    for (const r of artRows) list.appendChild(buildArtifactRow(r));
+    els.artBody.textContent = '';
+    els.artBody.appendChild(list);
+    const done = artRows.filter(r => r.state === 'reviewed').length;
+    els.artMeta.textContent = `${done} of ${artRows.length} reviewed`;
+    els.artSec.hidden = false;
+    applyArtFold();
+    syncApView();
+  }
+  // which declared files are on disk — and the path each one is served under
+  async function checkArtifacts(paths, marks) {
+    if (!paths.length) return;
+    const batch = paths.slice(0, ART_CHECK_MAX);
+    for (const m of marks.slice(0, ART_CHECK_MAX)) artAsked.add(m);
+    const chat = artChat;
+    let r = null;
+    try {
+      const res = await fetch('/artifacts/check', {
+        method: 'POST', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ paths: batch }),
+      });
+      r = res.ok ? await res.json() : null;
+    } catch { }
+    if (!r || !r.ok || chat !== artChat) return;
+    for (const p of batch) {
+      const f = r.files && r.files[p];
+      if (!f) continue;
+      if (f.rel) artRel.set(p, f.rel);
+      const key = artRel.get(p) || p;
+      const rec = artStore.get(key) || artStore.get(p);
+      if (rec) setArtifactFile(rec, f.file);
+    }
+    renderArtifacts();
+  }
+  async function loadArtifactReviews(chat) {
+    try {
+      const res = await fetch('/artifact-reviews?chat=' + encodeURIComponent(chat));
+      const r = res.ok ? await res.json() : null;
+      if (r && r.ok && chat === artChat) { artReviews = r.reviewed || {}; renderArtifacts(); }
+    } catch { }
+  }
+  // the owner opens the view: another device may have reviewed something, and a
+  // file declared earlier may have appeared (or gone) on disk since
+  function openArtifacts() {
+    renderArtifacts();
+    if (!artChat) return;
+    loadArtifactReviews(artChat);
+    checkArtifacts(artRows.map(r => r.path), artRows.map(r => `${r.path}#${r.n}`));
+  }
+  async function reviewArtifact(key, on) {
+    const rec = artStore.get(key);
+    const to = on ? 'reviewed' : 'unreviewed';
+    if (!rec || !artifactMove(rec.state, to, rec.file)) { renderArtifacts(); return; }
+    const chat = artChat;
+    const r = await post('/artifact-reviews', { chat, path: key, n: rec.n, state: to });
+    if (chat !== artChat) return;
+    if (r && r.reviewed) artReviews = r.reviewed;   // a refusal carries the record as it stands
+    if (!r || !r.ok) toast('could not save that review');
+    renderArtifacts();
+  }
+  if (els.artBody) {
+    els.artBody.addEventListener('change', e => {
+      const box = e.target && e.target.closest ? e.target.closest('input[data-key]') : null;
+      if (box) reviewArtifact(box.getAttribute('data-key'), box.checked);
+    });
+  }
+  if (els.artFold) {
+    els.artFold.addEventListener('click', () => {
+      let open = true;
+      try { open = localStorage.getItem(ART_FOLD_KEY) !== 'closed'; } catch { }
+      try { localStorage.setItem(ART_FOLD_KEY, open ? 'closed' : 'open'); } catch { }
+      applyArtFold();
+    });
+  }
 
   // ── one list, drawn three ways: the panel, the quiet chip in a message, and
   // the mirror inside a message the owner asked to see ──
@@ -1992,6 +2294,7 @@
       syncApView();
     }
     refreshTaskAttention();
+    renderArtifacts();
   }
   // the owner ticks (panel or mirror): kept, shown everywhere, and told to the
   // bots (the controller flips the item in the shared transcript)
@@ -2139,6 +2442,7 @@
     // happens BEFORE the message is in the transcript; addMsg offers it again
     // once it is there, so only re-paints (streaming, finalize) are handled here.
     if (tasked && div.parentNode) noteTasks(div);
+    if (tagArtifacts(div, prose) && div.parentNode) noteArtifacts(div);
     return div;
   }
   const copyBtnHtml =
@@ -2202,6 +2506,7 @@
     container().appendChild(div);
     if (who === 'user') layoutRounds();
     noteTasks(div);
+    noteArtifacts(div);
     if (!offscreen()) {
       updateEmpty();
       follow(wasPinned);
@@ -5504,6 +5809,12 @@
     laneEvent, hashSid, syncHash, routeHash, chatParam,
     renderTasks, rescanTasks, mergeTaskLists, taskKey, taskState: () => lastMerge,
     TASK_ATTENTION, setTaskAttention, refreshTaskAttention,
+    // the Artifacts section: the declaration reader, the two lists of modes,
+    // their pure move rules and the one setter of each
+    artifactDecls, ARTIFACT_STATES, artifactMove, setArtifactState,
+    ARTIFACT_FILES, artifactFileMove, setArtifactFile,
+    renderArtifacts, artifactRows: () => artRows,
+    setArtifactReviews: r => { artReviews = r || {}; },
     // the transcript pane's modes: the pure move rule and the one setter
     TRANSCRIPT_MODES, transcriptMove, setTranscriptMode,
     // the left panel: each list, its pure move rule and its one setter

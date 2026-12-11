@@ -812,9 +812,15 @@ main { position: relative }
 .ap-viewpill { width: 100%; margin: 0 0 .9rem }
 .ap-viewpill .seg-btn { flex: 1; font: 700 .68rem var(--sans); text-transform: uppercase;
   letter-spacing: .07em; padding: .4rem 0 }
-#agents-body[data-view="tasks"] #setup-sec { display: none }
+#agents-body[data-view="tasks"] #setup-sec,
+#agents-body[data-view="artifacts"] #setup-sec { display: none }
 #agents-body[data-view="agents"] #tasks-sec,
-#agents-body[data-view="agents"] #tasks-none { display: none }
+#agents-body[data-view="agents"] #tasks-none,
+#agents-body[data-view="artifacts"] #tasks-sec,
+#agents-body[data-view="artifacts"] #tasks-none,
+#agents-body[data-view="artifacts"] #ptasks-sec { display: none }
+#agents-body:not([data-view="artifacts"]) #artifacts-sec,
+#agents-body:not([data-view="artifacts"]) #artifacts-none { display: none }
 #tasks-none { font: italic .8rem/1.5 var(--sans); color: var(--muted); padding: .1rem .1rem .5rem }
 #tasks-none[hidden] { display: none }
 
@@ -864,6 +870,43 @@ li.md-task:hover .task-x, .task-x:focus-visible { opacity: .8 }
 #ptasks-body .md-tick { width: 14px; height: 14px; margin: .3em 0 0;
   cursor: default }
 #ptasks-meta { font: .66rem var(--sans); color: var(--muted) }
+
+/* artifacts: the files this chat has made, newest first. The tasks section's
+   furniture (fold, card, meta line); one row per file. */
+#artifacts-none { font: italic .8rem/1.5 var(--sans); color: var(--muted); padding: .1rem .1rem .5rem }
+#artifacts-sec { display: flex; flex-direction: column; gap: .4rem }
+#artifacts-sec[hidden], #artifacts-none[hidden], #artifacts-body[hidden], #artifacts-meta[hidden] { display: none }
+#artifacts-fold { border: 0; background: none; padding: 0; min-height: 0;
+  display: flex; align-items: center; gap: .25rem; cursor: pointer; color: var(--muted) }
+#artifacts-fold:hover { color: var(--accent) }
+#artifacts-fold .fold-ic { font-size: .8em; line-height: 1; transition: transform .15s ease }
+#artifacts-sec.folded #artifacts-fold .fold-ic { transform: rotate(-90deg) }
+#artifacts-body { border: 1px solid var(--card-line); border-radius: 10px;
+  background: var(--card); padding: .3rem .6rem;
+  font: .78rem/1.45 var(--sans); max-height: 62vh; overflow-y: auto; overflow-x: hidden }
+#artifacts-meta { font: .66rem var(--sans); color: var(--muted) }
+.art-list { list-style: none; margin: 0; padding: 0 }
+.art-row { display: flex; align-items: flex-start; gap: .5rem; padding: .35rem 0;
+  border-top: 1px solid var(--card-line); min-width: 0 }
+.art-row:first-child { border-top: 0 }
+.art-tick { flex: none; display: flex; padding: .1rem .15rem .3rem 0; cursor: pointer }
+.art-tick input { width: 14px; height: 14px; margin: .2em 0 0; cursor: pointer }
+.art-row[data-file="missing"] .art-tick, .art-row[data-file="unserved"] .art-tick { cursor: default }
+.art-main { min-width: 0; flex: 1; display: flex; flex-direction: column }
+.art-name { font-weight: 600; color: var(--fg); text-decoration: none;
+  overflow-wrap: anywhere; padding: .1rem 0 }
+a.art-name { color: var(--accent) }
+a.art-name:hover { text-decoration: underline }
+.art-dir, .art-meta { font-size: .68rem; color: var(--muted); overflow-wrap: anywhere }
+.art-flag { font-style: italic }
+.art-row[data-state="reviewed"] .art-name, .art-row[data-state="reviewed"] a.art-name { font-weight: 400; color: var(--muted) }
+.art-row[data-file="missing"] .art-name, .art-row[data-file="unserved"] .art-name { color: var(--muted); font-weight: 400 }
+@media (pointer: coarse) {
+  .art-row { padding: .15rem 0 }
+  .art-tick { padding: .6rem .7rem .6rem .1rem }
+  .art-tick input { width: 18px; height: 18px }
+  .art-name { padding: .45rem 0 .1rem }
+}
 
 /* in a bot's message the task list is one quiet line that opens the panel */
 .msg .body .task-chip { display: inline-flex; align-items: center; gap: .3rem;

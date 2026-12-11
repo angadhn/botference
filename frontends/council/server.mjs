@@ -1070,6 +1070,74 @@ async function pageChatCopy(data) {
   }
 }
 
+// --- served paths and the Artifacts section --------------------------------
+// ONE rule for "may this path be handed out": the /files/ route and the
+// artifact check both go through servedPath, so the check can never say yes
+// to a path the route would refuse. A dot-segment (.botference secrets, .git,
+// hidden files) or an escape from the workspace root is not served.
+function servedPath(raw) {
+  const file = path.resolve(ROOT, raw);
+  const rel = path.relative(ROOT, file);
+  if (!rel || rel.startsWith('..') || path.isAbsolute(rel) ||
+      rel.split(path.sep).some(seg => seg.startsWith('.'))) return null;
+  return { file, rel: rel.split(path.sep).join('/') };
+}
+// What a declared path is on disk: present (a file /files/ would serve),
+// missing (served root, but nothing there), unserved (outside what /files/
+// serves). `rel` is the path the route takes, so one file spelled two ways
+// (absolute, ./relative) is recognised as one.
+const ARTIFACT_CHECK_MAX = 500;
+function artifactFileState(declared) {
+  const served = servedPath(declared.replace(/^\/files\//, ''));
+  if (!served) return { file: 'unserved', rel: '' };
+  let isFile = false;
+  try { isFile = fs.statSync(served.file).isFile(); } catch { }
+  return { file: isFile ? 'present' : 'missing', rel: served.rel };
+}
+// Reviews live beside the chat's other state, one small file per chat, so they
+// hold on every device that opens it. Only REVIEWED files are written: a path
+// absent from the file is unreviewed. `n` is how many times the chat had
+// declared that file when it was reviewed; the page compares it with the
+// count now, so a file declared again is unreviewed again.
+const ARTIFACT_CHAT_RE = /^[\w-]{1,128}$/;
+const ARTIFACT_REVIEW_STATES = ['unreviewed', 'reviewed'];
+const ARTIFACT_REVIEW_MAX = 2000;
+const artifactReviewFile = chat => path.join(STATE, 'artifact-reviews', `${chat}.json`);
+function readArtifactReviews(chat) {
+  try {
+    const d = JSON.parse(fs.readFileSync(artifactReviewFile(chat), 'utf8'));
+    return d && typeof d.reviewed === 'object' && d.reviewed ? d.reviewed : {};
+  } catch { return {}; }
+}
+function writeArtifactReviews(chat, reviewed) {
+  const file = artifactReviewFile(chat);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const tmp = `${file}.${process.pid}.tmp`;
+  fs.writeFileSync(tmp, JSON.stringify({ reviewed }), { mode: 0o600 });
+  fs.renameSync(tmp, file);
+}
+// THE ONE FUNCTION that changes a review. A file is `unreviewed` or `reviewed`
+// (ARTIFACT_REVIEW_STATES); the record holds exactly the reviewed ones.
+// Refused: a state that is not on the list, a move to the state it is already
+// in, a review without a declaration count, a review of a file that cannot be
+// opened, and a record past its size cap.
+function moveArtifactReview(reviewed, declared, to, n) {
+  if (!ARTIFACT_REVIEW_STATES.includes(to)) return { ok: false, error: `unknown state ${JSON.stringify(to)}` };
+  if (!declared || declared.length > 1024) return { ok: false, error: 'no such file' };
+  const from = Object.prototype.hasOwnProperty.call(reviewed, declared) ? 'reviewed' : 'unreviewed';
+  if (to === 'reviewed') {
+    if (!Number.isInteger(n) || n < 1) return { ok: false, error: 'a review names how many times the file was declared' };
+    if (artifactFileState(declared).file !== 'present') return { ok: false, error: 'only a file that can be opened is reviewed' };
+    if (from === 'reviewed' && reviewed[declared] === n) return { ok: false, error: 'already reviewed' };
+    if (from === 'unreviewed' && Object.keys(reviewed).length >= ARTIFACT_REVIEW_MAX) return { ok: false, error: 'too many reviews in this chat' };
+    reviewed[declared] = n;
+  } else {
+    if (from === 'unreviewed') return { ok: false, error: 'already unreviewed' };
+    delete reviewed[declared];
+  }
+  return { ok: true, state: to };
+}
+
 export function handler(req, res) {
   const url = req.url.split('?')[0];
   if (req.method === 'POST' && rateLimited(req)) {
@@ -1157,12 +1225,43 @@ export function handler(req, res) {
   // Auth-gated like everything else; any dot-segment (.botference secrets,
   // .git, hidden files) is refused so only real content is reachable.
   if (req.method === 'GET' && url.startsWith('/files/')) {
-    const file = path.resolve(ROOT, decodeURIComponent(url.slice('/files/'.length)));
-    const rel = path.relative(ROOT, file);
-    if (!rel || rel.startsWith('..') || path.isAbsolute(rel) ||
-        rel.split(path.sep).some(seg => seg.startsWith('.'))) { res.writeHead(403).end(); return; }
-    serveFile(res, file);
+    const served = servedPath(decodeURIComponent(url.slice('/files/'.length)));
+    if (!served) { res.writeHead(403).end(); return; }
+    serveFile(res, served.file);
     return;
+  }
+  // The Artifacts section of the side panel: which of the files a chat has
+  // declared can actually be opened, and which of them the owner has reviewed.
+  // The list itself is derived in the page from the transcript; the server
+  // only answers about the disk and keeps the reviews with the chat.
+  if (req.method === 'POST' && url === '/artifacts/check') {
+    readBody(req, res, 200000, data => {
+      const asked = Array.isArray(data.paths) ? data.paths.slice(0, ARTIFACT_CHECK_MAX) : [];
+      const files = {};
+      for (const p of asked) if (typeof p === 'string' && p.length <= 1024) files[p] = artifactFileState(p);
+      res.writeHead(200, JSON_HEAD).end(JSON.stringify({ ok: true, files }));
+    }); return;
+  }
+  if (req.method === 'GET' && url === '/artifact-reviews') {
+    const chat = String(new URL(req.url, 'http://x').searchParams.get('chat') || '');
+    if (!ARTIFACT_CHAT_RE.test(chat)) { res.writeHead(400, JSON_HEAD).end('{"ok":false}'); return; }
+    res.writeHead(200, JSON_HEAD).end(JSON.stringify({ ok: true, reviewed: readArtifactReviews(chat) }));
+    return;
+  }
+  if (req.method === 'POST' && url === '/artifact-reviews') {
+    readBody(req, res, 10000, data => {
+      const chat = String(data.chat || '');
+      if (!ARTIFACT_CHAT_RE.test(chat)) { res.writeHead(400, JSON_HEAD).end('{"ok":false}'); return; }
+      const reviewed = readArtifactReviews(chat);
+      const r = moveArtifactReview(reviewed, String(data.path || ''), String(data.state || ''), data.n);
+      if (r.ok) {
+        try { writeArtifactReviews(chat, reviewed); }
+        catch (e) { res.writeHead(500, JSON_HEAD).end(JSON.stringify({ ok: false, error: 'could not save', reviewed: readArtifactReviews(chat) })); return; }
+      }
+      // a refusal still carries the record as it stands, so a second device
+      // that raced the first one simply catches up
+      res.writeHead(r.ok ? 200 : 409, JSON_HEAD).end(JSON.stringify({ ...r, reviewed }));
+    }); return;
   }
   // What is actually IN a project: its folder, read-only, shallow.
   //

@@ -4068,3 +4068,211 @@ test('council /ws: a Hub live ticket opens Cohere live only — single use, Orig
   const noCookie = await wsConnect({ port: p, path: '/ws?dictation=cohere' });
   assert.equal(noCookie.status, 401, 'without a ticket the usual cookie gate applies');
 });
+
+// ------------------------------------------------------ the Artifacts section
+
+// A harness whose network is a tiny fake of the three routes the section
+// uses: files on `disk` are present, everything else is missing; reviews are
+// kept in `reviewed` like the server keeps them with the chat.
+async function mkArtifactHarness(t, disk = []) {
+  const h = await mkHarness(t);
+  const reviewed = {};
+  const reply = body => ({ ok: true, status: 200, json: async () => body });
+  h.w.fetch = async (url, opts = {}) => {
+    const body = opts.body ? JSON.parse(opts.body) : {};
+    if (url === '/artifacts/check') {
+      const files = {};
+      for (const p of body.paths) files[p] = { file: disk.includes(p) ? 'present' : 'missing', rel: p };
+      return reply({ ok: true, files });
+    }
+    if (String(url).startsWith('/artifact-reviews')) {
+      if (body.state === 'reviewed') reviewed[body.path] = body.n;
+      else if (body.state === 'unreviewed') delete reviewed[body.path];
+      return reply({ ok: true, reviewed: { ...reviewed } });
+    }
+    return reply({ ok: true });
+  };
+  h.reviewed = reviewed;
+  h.C.handle({ type: 'hello', bridge_id: 'b1' });
+  h.C.handle({ type: 'replay_done' });
+  h.said = (speaker, text) => h.C.handle({ type: 'room', speaker, text });
+  h.agentSaid = (id, text, by = 'claude') => h.C.handle({
+    type: 'room', speaker: 'agent', text, stream_id: `${id}:card`,
+    agent: { id, card: 'report', summoned_by: by, label: 'Claude Opus 5.5 (high)', status: 'done', elapsed_s: 30, started_at: 1700000000 },
+  });
+  h.settle = () => new Promise(r => setTimeout(r, 20));
+  h.rows = () => [...h.doc.querySelectorAll('#artifacts-body .art-row')];
+  return h;
+}
+const AD = 'projects/demo/artifacts';
+
+test('artifacts: the list comes from declarations by both bots and by an agent, newest first, each with its author (happy-dom)',
+  { skip: HAPPY ? false : 'happy-dom not installed (cd tests && npm install)' }, async t => {
+  const h = await mkArtifactHarness(t, [`${AD}/page.html`, `${AD}/plot.png`, `${AD}/deck/index.html`, `${AD}/data.csv`]);
+  h.said('claude', `Made the page.\nartifact: ${AD}/page.html`);
+  h.said('codex', `The plot.\n\`artifact: ${AD}/plot.png\``);
+  h.said('claude', 'Summoning.\nsummon: build the deck');
+  h.agentSaid('s1:agent:1', `Built.\nartifact: ${AD}/deck/index.html\n- artifact: ${AD}/data.csv`);
+  h.said('claude', 'Notes:\n```\nartifact: projects/demo/artifacts/in-a-fence.html\n```\nartifact: an idea worth keeping');
+  await h.settle();
+  assert.deepEqual([...h.C.artifactRows().map(r => r.key)],
+    [`${AD}/data.csv`, `${AD}/deck/index.html`, `${AD}/plot.png`, `${AD}/page.html`]);
+  const by = Object.fromEntries(h.C.artifactRows().map(r => [r.key.split('/').pop(), r.by + (r.summoner ? ':' + r.summoner : '')]));
+  assert.deepEqual(by, { 'data.csv': 'agent:claude', 'index.html': 'agent:claude', 'plot.png': 'codex', 'page.html': 'claude' });
+  assert.equal(h.rows().length, 4);
+  assert.match(h.rows()[0].querySelector('.art-meta').textContent, /agent · summoned by Claude/);
+  assert.match(h.rows()[2].querySelector('.art-meta').textContent, /^Codex/);
+  assert.equal(h.doc.getElementById('artifacts-sec').hidden, false);
+  assert.match(h.doc.getElementById('artifacts-meta').textContent, /0 of 4 reviewed/);
+  // each row opens the file through /files/, in a new tab
+  const a = h.rows()[3].querySelector('a.art-name');
+  assert.equal(a.getAttribute('href'), `/files/${AD}/page.html`);
+  assert.equal(a.getAttribute('target'), '_blank');
+});
+
+test('artifacts: a file declared again is one row, moved to the latest position under its newest author (happy-dom)',
+  { skip: HAPPY ? false : 'happy-dom not installed (cd tests && npm install)' }, async t => {
+  const h = await mkArtifactHarness(t, [`${AD}/a.html`, `${AD}/b.html`]);
+  h.said('claude', `artifact: ${AD}/a.html`);
+  h.said('claude', `artifact: ${AD}/b.html`);
+  h.said('codex', `A second version.\nartifact: ./${AD}/a.html`);
+  await h.settle();
+  const rows = h.C.artifactRows();
+  assert.deepEqual(JSON.parse(JSON.stringify(rows.map(r => [r.key, r.n, r.by]))), [[`${AD}/a.html`, 2, 'codex'], [`${AD}/b.html`, 1, 'claude']]);
+  assert.equal(h.rows().length, 2);
+});
+
+test('artifacts: reviewed, then declared again, is unreviewed again; the review is kept on the server (happy-dom)',
+  { skip: HAPPY ? false : 'happy-dom not installed (cd tests && npm install)' }, async t => {
+  const h = await mkArtifactHarness(t, [`${AD}/a.html`]);
+  h.said('claude', `artifact: ${AD}/a.html`);
+  await h.settle();
+  const box = () => h.rows()[0].querySelector('input[type=checkbox]');
+  assert.equal(h.rows()[0].dataset.state, 'unreviewed');
+  box().checked = true;
+  box().dispatchEvent(new h.w.Event('change', { bubbles: true }));
+  await h.settle();
+  assert.deepEqual(h.reviewed, { [`${AD}/a.html`]: 1 });
+  assert.equal(h.rows()[0].dataset.state, 'reviewed');
+  assert.match(h.doc.getElementById('artifacts-meta').textContent, /1 of 1 reviewed/);
+  // another bot hands in a new version: the review no longer covers it
+  h.said('codex', `Revised.\nartifact: ${AD}/a.html`);
+  await h.settle();
+  assert.equal(h.rows().length, 1);
+  assert.equal(h.rows()[0].dataset.state, 'unreviewed');
+  assert.equal(box().checked, false);
+  // reviewing the new version records the new count
+  box().checked = true;
+  box().dispatchEvent(new h.w.Event('change', { bubbles: true }));
+  await h.settle();
+  assert.deepEqual(h.reviewed, { [`${AD}/a.html`]: 2 });
+  assert.equal(h.rows()[0].dataset.state, 'reviewed');
+  // a page opened elsewhere learns the record and shows the same state
+  h.C.setArtifactReviews({ [`${AD}/a.html`]: 2 });
+  h.C.renderArtifacts();
+  assert.equal(h.rows()[0].dataset.state, 'reviewed');
+});
+
+test('artifacts: a missing file is shown as missing, is not a link and cannot be ticked (happy-dom)',
+  { skip: HAPPY ? false : 'happy-dom not installed (cd tests && npm install)' }, async t => {
+  const h = await mkArtifactHarness(t, [`${AD}/here.html`]);
+  h.said('claude', `artifact: ${AD}/here.html\nartifact: ${AD}/gone.html`);
+  await h.settle();
+  const [gone, here] = h.rows();
+  assert.equal(gone.dataset.file, 'missing');
+  assert.equal(gone.querySelector('a'), null);
+  assert.match(gone.querySelector('.art-meta').textContent, /^missing/);
+  assert.equal(gone.querySelector('input').disabled, true);
+  assert.equal(here.dataset.file, 'present');
+  assert.ok(here.querySelector('a.art-name'));
+});
+
+test('artifacts: the empty section says so quietly; no badge, no counter outside the section meta (happy-dom)',
+  { skip: HAPPY ? false : 'happy-dom not installed (cd tests && npm install)' }, async t => {
+  const h = await mkArtifactHarness(t);
+  h.said('claude', 'Nothing to hand over yet.');
+  assert.equal(h.doc.getElementById('artifacts-sec').hidden, true);
+  h.doc.querySelector('[data-apview="artifacts"]').click();
+  assert.equal(h.doc.getElementById('agents-body').getAttribute('data-view'), 'artifacts');
+  assert.equal(h.doc.getElementById('artifacts-none').hidden, false);
+  assert.equal(h.doc.querySelector('[data-apview="artifacts"] .task-dot'), null);
+});
+
+test('artifacts: the state moves through one function, and an illegal move is refused (happy-dom)',
+  { skip: HAPPY ? false : 'happy-dom not installed (cd tests && npm install)' }, async t => {
+  const { C } = await mkHarness(t);
+  assert.deepEqual([...C.ARTIFACT_STATES], ['unreviewed', 'reviewed']);
+  const rec = { state: 'unreviewed', file: 'present' };
+  assert.equal(C.setArtifactState(rec, 'reviewed'), true);
+  assert.equal(rec.state, 'reviewed');
+  assert.equal(C.setArtifactState(rec, 'reviewed'), false, 'already there');
+  assert.equal(C.setArtifactState(rec, 'seen'), false, 'not a state');
+  assert.equal(rec.state, 'reviewed');
+  assert.equal(C.setArtifactState(rec, 'unreviewed'), true);
+  const gone = { state: 'unreviewed', file: 'missing' };
+  assert.equal(C.setArtifactState(gone, 'reviewed'), false, 'nothing to review');
+  assert.equal(gone.state, 'unreviewed');
+  const rec2 = { state: 'unreviewed', file: 'unchecked' };
+  assert.equal(C.setArtifactFile(rec2, 'present'), true);
+  assert.equal(C.setArtifactFile(rec2, 'unchecked'), false, 'a checked file is never unchecked');
+  assert.equal(C.setArtifactFile(rec2, 'lost'), false);
+  assert.equal(rec2.file, 'present');
+  assert.deepEqual([...C.artifactDecls('artifact: a/b.html\nartifact: **a/b.html**\n**artifact:** [x](/files/c/d.png)\nartifact: no path here')],
+    ['a/b.html', 'c/d.png']);
+});
+
+test('artifacts: /artifacts/check reuses the /files/ path rule; reviews are kept per chat and refuse illegal moves', async t => {
+  const s = await startServer({ noauth: true });
+  t.after(() => s.stop());
+  const dir = path.join(s.root, 'projects', 'demo', 'artifacts');
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, 'plot.html'), '<p>x</p>');
+  fs.mkdirSync(path.join(s.root, '.botference'), { recursive: true });
+  fs.writeFileSync(path.join(s.root, '.botference', 'secret.txt'), 'k');
+  const post = (p, body) => fetch(`${s.base}${p}`, {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
+  });
+  const rel = 'projects/demo/artifacts/plot.html';
+  const check = await (await post('/artifacts/check', {
+    paths: [rel, `/files/${rel}`, path.join(s.root, rel), 'projects/demo/artifacts/nope.html',
+      '.botference/secret.txt', '../outside.txt', '/etc/hosts', 'projects/demo/artifacts'],
+  })).json();
+  assert.deepEqual(check.files[rel], { file: 'present', rel });
+  assert.deepEqual(check.files[`/files/${rel}`], { file: 'present', rel });
+  assert.deepEqual(check.files[path.join(s.root, rel)], { file: 'present', rel });
+  assert.equal(check.files['projects/demo/artifacts/nope.html'].file, 'missing');
+  assert.equal(check.files['.botference/secret.txt'].file, 'unserved');
+  assert.equal(check.files['../outside.txt'].file, 'unserved');
+  assert.equal(check.files['/etc/hosts'].file, 'unserved');
+  assert.equal(check.files['projects/demo/artifacts'].file, 'missing', 'a folder is not a file');
+  // a file the check calls present is a file /files/ serves; unserved is refused there too
+  assert.equal((await fetch(`${s.base}/files/${rel}`)).status, 200);
+  assert.equal((await fetch(`${s.base}/files/.botference/secret.txt`)).status, 403);
+
+  const chat = 'chat-one';
+  const get = async c => (await (await fetch(`${s.base}/artifact-reviews?chat=${c}`)).json()).reviewed;
+  assert.deepEqual(await get(chat), {});
+  let r = await post('/artifact-reviews', { chat, path: rel, state: 'reviewed', n: 1 });
+  assert.equal(r.status, 200);
+  assert.deepEqual((await r.json()).reviewed, { [rel]: 1 });
+  assert.deepEqual(await get(chat), { [rel]: 1 });
+  assert.deepEqual(await get('chat-two'), {}, 'reviews belong to one chat');
+  const refused = async (body, why) => {
+    const x = await post('/artifact-reviews', { chat, ...body });
+    assert.equal(x.status, 409, why);
+    assert.deepEqual((await x.json()).reviewed, { [rel]: 1 }, 'a refusal leaves the record alone');
+  };
+  await refused({ path: rel, state: 'reviewed', n: 1 }, 'already reviewed');
+  await refused({ path: rel, state: 'seen', n: 1 }, 'not a state');
+  await refused({ path: 'projects/demo/artifacts/nope.html', state: 'reviewed', n: 1 }, 'missing file');
+  await refused({ path: '.botference/secret.txt', state: 'reviewed', n: 1 }, 'unserved file');
+  await refused({ path: rel, state: 'reviewed' }, 'no declaration count');
+  await refused({ path: 'projects/demo/artifacts/other.html', state: 'unreviewed' }, 'never reviewed');
+  assert.equal((await post('/artifact-reviews', { chat: '../x', path: rel, state: 'reviewed', n: 1 })).status, 400);
+  // declared again: the page asks for the new count
+  r = await post('/artifact-reviews', { chat, path: rel, state: 'reviewed', n: 2 });
+  assert.deepEqual((await r.json()).reviewed, { [rel]: 2 });
+  r = await post('/artifact-reviews', { chat, path: rel, state: 'unreviewed' });
+  assert.deepEqual((await r.json()).reviewed, {});
+  assert.deepEqual(await get(chat), {});
+});
