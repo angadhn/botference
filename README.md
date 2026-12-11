@@ -561,6 +561,15 @@ kept. When you ask to see the list in the chat, the bot puts
 `<!-- tasks:show -->` on the line before it and the list is drawn in that
 message too.
 
+**Artifacts.** The panel's **artifacts** view lists every file the chat has
+declared: each `artifact: <path>` line in a bot's reply or an agent's report
+becomes one row, newest first, with who declared it (Claude, Codex, or an
+agent and its summoner) and when. A file declared again stays one row. A row
+opens the file in a new tab; a file that is gone from disk, or lies outside
+what the council serves, says so and is not a link. Tick a row when you have
+reviewed it: the tick is kept on the server with the chat, so it holds on
+every device, and a file declared again after your tick is unreviewed again.
+
 **Parallel agents side by side.** When the bots summon several agents in one
 round, their cards sit in columns under the round: by which bot summoned them,
 or, when one bot summoned agents that run on both harnesses, by which harness
