@@ -2221,7 +2221,7 @@
     }
     return dirs.map((_, i) => nameOf(i));
   }
-  const BAND_TITLES = { supporting: 'supporting', working: 'working files' };
+  const BAND_TITLES = { primary: 'primary', supporting: 'supporting', working: 'working files' };
   function drawArtifactBand(frag, level, rows) {
     const byDir = new Map();                   // rows are newest first → groups are too
     for (const r of rows) {
@@ -2234,7 +2234,7 @@
     const band = frag.appendChild(mk('section', 'art-band'));
     band.setAttribute('data-level', level);
     let bandOpen = true;
-    if (level !== 'primary') {
+    {   // every band is headed and counted the same way; primary starts open
       bandOpen = artifactFold(`band|${level}`, bandDefault(level)) === 'open';
       const head = band.appendChild(mk('button', 'art-divider'));
       head.type = 'button';

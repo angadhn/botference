@@ -4127,7 +4127,7 @@ test('artifacts: the list comes from declarations by both bots and by an agent, 
   assert.deepEqual(by, { 'data.csv': 'agent:claude', 'index.html': 'agent:claude', 'plot.png': 'codex', 'page.html': 'claude' });
   // data.csv is data: the guess puts it under supporting, which is shut
   assert.equal(h.rows().length, 3);
-  assert.match(h.doc.querySelector('.art-divider').textContent, /supporting · 1/);
+  assert.match(h.doc.querySelector('.art-divider[data-band="supporting"]').textContent, /supporting · 1/);
   h.doc.querySelector('.art-divider[data-band="supporting"]').click();
   assert.equal(h.rows().length, 4);
   const row = name => h.rows().find(r => r.dataset.key.endsWith('/' + name));
@@ -4346,7 +4346,7 @@ test('artifacts: bands (primary open and counted; supporting and working shut wi
   for (const f of files) h.said('claude', `artifact: ${f}`);
   await h.settle();
   const dividers = [...h.doc.querySelectorAll('.art-divider')].map(d => d.textContent.replace('▾', ''));
-  assert.deepEqual(dividers, ['supporting · 7', 'working files · 10']);
+  assert.deepEqual(dividers, ['primary · 17', 'supporting · 7', 'working files · 10']);
   assert.equal(h.doc.getElementById('artifacts-meta').textContent, '0 of 17 reviewed');
   assert.equal(h.doc.querySelectorAll('.art-band[data-level="supporting"][data-fold="closed"]').length, 1);
   assert.equal(h.rows().length, 17, 'only the primary band is drawn until another is opened');

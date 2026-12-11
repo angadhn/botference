@@ -404,6 +404,16 @@ def subagents_note(model: str) -> str:
 # -- Deliverables ------------------------------------------------------------
 
 
+# Said to the room and to every summoned agent: the owner reviews what is made,
+# so each extra file is extra reading.
+FEW_FILES_RULE = (
+    "Make few files. Put related material in one file and extend an existing "
+    "file before starting another; a second file needs a reason the user would "
+    "accept. Keep check screenshots and scratch out of the artifacts folder "
+    "unless the user asks to see them."
+)
+
+
 def deliverables_note(artifacts_dir: str = "", artifacts_link: str = "") -> str:
     """When and how to hand work to a summoned agent, and where it goes.
 
@@ -428,6 +438,7 @@ def deliverables_note(artifacts_dir: str = "", artifacts_link: str = "") -> str:
            "Deliverables go in `projects/<project-id>/artifacts/` (or "
            "`work/artifacts/` with no project) and reach the user as "
            "`/files/<path from the workspace root>`. ")
+        + FEW_FILES_RULE + " "
         + "Declare every file you tell the user about with its own line: "
         "`artifact[primary]: <path>` for what they should read or look at, "
         "`artifact[supporting]:` for data and sources behind it, "

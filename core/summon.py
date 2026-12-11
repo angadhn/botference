@@ -24,7 +24,7 @@ import re
 from pathlib import Path
 from typing import Optional
 
-from room_prompts import EXPLICIT_STATE_RULE, PROPORTIONATE_TESTS_RULE
+from room_prompts import EXPLICIT_STATE_RULE, FEW_FILES_RULE, PROPORTIONATE_TESTS_RULE
 from video_watch import _FENCE_RE, _unwrap_line
 
 # `summon:` on a line of its own (light markdown tolerated), the brief after
@@ -321,7 +321,7 @@ def builder_prompt(
            f"Save the deliverable under `{artifacts_dir}/` (create it if needed). ")
         + "One self-contained file where that is possible — an HTML page carries "
         "its own styles and scripts, reads well in light and dark, and sets its "
-        "own background. Never start a server or a tunnel."),
+        "own background. Never start a server or a tunnel. " + FEW_FILES_RULE),
         deliverables_note,
         ("--- Tests ---\n" + PROPORTIONATE_TESTS_RULE + "\n--- State ---\n" + EXPLICIT_STATE_RULE
          if task != "imagegen" else ""),
