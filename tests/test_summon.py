@@ -26,6 +26,12 @@ class TestParseSummon:
         text = "I have enough.\n\nsummon: build the landing page, dark theme\n"
         assert summon.parse_summon_request(text) == "build the landing page, dark theme"
 
+    def test_a_levelled_artifact_line_ends_a_brief_like_a_plain_one(self):
+        for marker in ("artifact: a/b.html", "artifact[primary]: a/b.html",
+                       "artifact[supporting]: a/b.json", "artifact[working]: a/b.png"):
+            text = f"summon: build the page\n  save it in a/\n{marker}\n"
+            assert summon.parse_summon_request(text) == "build the page save it in a/", marker
+
     def test_continuation_lines_join_the_brief(self):
         text = ("Let me send this out.\n"
                 "summon: build a one-file HTML report\n"
@@ -237,7 +243,8 @@ class TestBuilderSpec:
         assert "summoned by Codex" in p
         assert "build X" in p
         assert "projects/p/artifacts" in p
-        assert "artifact: <path" in p
+        assert "artifact[primary]: <path" in p
+        assert "artifact[supporting]:" in p and "artifact[working]:" in p
         assert "Do not summon anyone yourself" in p
         assert "[User said:]" in p
 
@@ -278,7 +285,7 @@ class TestSiteArtifactsOverride:
         assert "/r/book/.botference/plugin/artifacts/" in p
         assert "not a finished picture" in p
         assert "place it yourself" in p
-        assert "artifact: its absolute path" in p
+        assert "artifact[primary]: its absolute path" in p
         assert "/files/site-artifacts/book-abc/<name>" in p
 
     def test_the_deliverables_note_names_the_site_folder(self):

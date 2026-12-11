@@ -76,6 +76,12 @@ class TestBuildRules:
         assert "Summon when it is worthwhile" in text
         assert "do the work yourself" in text
 
+    def test_summon_note_teaches_the_artifact_levels_in_one_sentence(self):
+        from room_prompts import deliverables_note
+        for text in (deliverables_note(), deliverables_note("/r/site/artifacts", "/files/site")):
+            for tag in ("artifact[primary]: <path>", "artifact[supporting]:", "artifact[working]:"):
+                assert tag in text
+
 
 # -- room_preamble ----------------------------------------------------------
 

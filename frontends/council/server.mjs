@@ -1096,24 +1096,28 @@ function artifactFileState(declared) {
 }
 // Reviews live beside the chat's other state, one small file per chat, so they
 // hold on every device that opens it. Only REVIEWED files are written: a path
-// absent from the file is unreviewed. `n` is how many times the chat had
+// absent from the file is unreviewed. The same file holds the owner's LEVEL
+// for a file (`levels`: path -> primary | supporting | working); a path with
+// no entry has the declarer's word or the page's guess. A new declaration
+// never touches a level. `n` is how many times the chat had
 // declared that file when it was reviewed; the page compares it with the
 // count now, so a file declared again is unreviewed again.
 const ARTIFACT_CHAT_RE = /^[\w-]{1,128}$/;
 const ARTIFACT_REVIEW_STATES = ['unreviewed', 'reviewed'];
 const ARTIFACT_REVIEW_MAX = 2000;
 const artifactReviewFile = chat => path.join(STATE, 'artifact-reviews', `${chat}.json`);
-function readArtifactReviews(chat) {
+function readArtifactRecord(chat) {
   try {
     const d = JSON.parse(fs.readFileSync(artifactReviewFile(chat), 'utf8'));
-    return d && typeof d.reviewed === 'object' && d.reviewed ? d.reviewed : {};
-  } catch { return {}; }
+    const obj = v => (v && typeof v === 'object' && !Array.isArray(v) ? v : {});
+    return { reviewed: obj(d.reviewed), levels: obj(d.levels) };
+  } catch { return { reviewed: {}, levels: {} }; }
 }
-function writeArtifactReviews(chat, reviewed) {
+function writeArtifactRecord(chat, rec) {
   const file = artifactReviewFile(chat);
   fs.mkdirSync(path.dirname(file), { recursive: true });
   const tmp = `${file}.${process.pid}.tmp`;
-  fs.writeFileSync(tmp, JSON.stringify({ reviewed }), { mode: 0o600 });
+  fs.writeFileSync(tmp, JSON.stringify({ reviewed: rec.reviewed, levels: rec.levels }), { mode: 0o600 });
   fs.renameSync(tmp, file);
 }
 // THE ONE FUNCTION that changes a review. A file is `unreviewed` or `reviewed`
@@ -1136,6 +1140,25 @@ function moveArtifactReview(reviewed, declared, to, n) {
     delete reviewed[declared];
   }
   return { ok: true, state: to };
+}
+// THE ONE FUNCTION that changes an owner's level. A level is one of
+// ARTIFACT_LEVELS, or 'auto' (hand the file back to the declarer and the
+// guess, which removes the entry). Refused: a name not on the list, a move to
+// the level already chosen, 'auto' with nothing chosen, and a record past its cap.
+const ARTIFACT_LEVELS = ['primary', 'supporting', 'working'];
+function moveArtifactLevel(levels, declared, to) {
+  if (to !== 'auto' && !ARTIFACT_LEVELS.includes(to)) return { ok: false, error: `unknown level ${JSON.stringify(to)}` };
+  if (!declared || declared.length > 1024) return { ok: false, error: 'no such file' };
+  const has = Object.prototype.hasOwnProperty.call(levels, declared);
+  if (to === 'auto') {
+    if (!has) return { ok: false, error: 'already automatic' };
+    delete levels[declared];
+  } else {
+    if (has && levels[declared] === to) return { ok: false, error: 'already at that level' };
+    if (!has && Object.keys(levels).length >= ARTIFACT_REVIEW_MAX) return { ok: false, error: 'too many levels in this chat' };
+    levels[declared] = to;
+  }
+  return { ok: true, level: to };
 }
 
 export function handler(req, res) {
@@ -1245,22 +1268,26 @@ export function handler(req, res) {
   if (req.method === 'GET' && url === '/artifact-reviews') {
     const chat = String(new URL(req.url, 'http://x').searchParams.get('chat') || '');
     if (!ARTIFACT_CHAT_RE.test(chat)) { res.writeHead(400, JSON_HEAD).end('{"ok":false}'); return; }
-    res.writeHead(200, JSON_HEAD).end(JSON.stringify({ ok: true, reviewed: readArtifactReviews(chat) }));
+    res.writeHead(200, JSON_HEAD).end(JSON.stringify({ ok: true, ...readArtifactRecord(chat) }));
     return;
   }
   if (req.method === 'POST' && url === '/artifact-reviews') {
     readBody(req, res, 10000, data => {
       const chat = String(data.chat || '');
       if (!ARTIFACT_CHAT_RE.test(chat)) { res.writeHead(400, JSON_HEAD).end('{"ok":false}'); return; }
-      const reviewed = readArtifactReviews(chat);
-      const r = moveArtifactReview(reviewed, String(data.path || ''), String(data.state || ''), data.n);
+      const rec = readArtifactRecord(chat);
+      // one route for both choices: a body with `level` moves the level, one
+      // with `state` moves the review
+      const r = data.level !== undefined
+        ? moveArtifactLevel(rec.levels, String(data.path || ''), String(data.level))
+        : moveArtifactReview(rec.reviewed, String(data.path || ''), String(data.state || ''), data.n);
       if (r.ok) {
-        try { writeArtifactReviews(chat, reviewed); }
-        catch (e) { res.writeHead(500, JSON_HEAD).end(JSON.stringify({ ok: false, error: 'could not save', reviewed: readArtifactReviews(chat) })); return; }
+        try { writeArtifactRecord(chat, rec); }
+        catch (e) { res.writeHead(500, JSON_HEAD).end(JSON.stringify({ ok: false, error: 'could not save', ...readArtifactRecord(chat) })); return; }
       }
       // a refusal still carries the record as it stands, so a second device
       // that raced the first one simply catches up
-      res.writeHead(r.ok ? 200 : 409, JSON_HEAD).end(JSON.stringify({ ...r, reviewed }));
+      res.writeHead(r.ok ? 200 : 409, JSON_HEAD).end(JSON.stringify({ ...r, ...rec }));
     }); return;
   }
   // What is actually IN a project: its folder, read-only, shallow.

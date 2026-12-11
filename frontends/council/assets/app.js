@@ -1925,11 +1925,52 @@
     return true;
   }
 
+  // THE LEVEL of a file: how much of the list it is. One field, `level`, one
+  // setter. Where it comes from, in order: the owner's choice for the file in
+  // this chat (kept on the server), the declarer's word (`artifact[primary]:`,
+  // `artifact[supporting]:`, `artifact[working]:`; the latest stated one wins),
+  // then artifactGuess.
+  const ARTIFACT_LEVELS = ['primary', 'supporting', 'working'];
+  function artifactLevelMove(from, to) { return ARTIFACT_LEVELS.includes(to) && to !== from; }
+  function setArtifactLevel(rec, to) {
+    if (!artifactLevelMove(rec.level, to)) return false;
+    rec.level = to;
+    return true;
+  }
+  // THE GUESS, one pure function of the path. Checked in this order:
+  //  working    — a `scratch` folder segment; any folder segment named `src`,
+  //               `shots`, `checks` or starting `browser`; a folder whose name
+  //               has a word check, checks, shot, shots, screenshot(s),
+  //               evidence, run or browser (`history-check-run/`); and by file
+  //               type, helper scripts (sh, cjs, mjs, js, py) and screenshots
+  //               (png, jpg, jpeg, webp) in such a folder.
+  //  supporting — data and source lists: json, csv, tsv, yaml, yml, txt, bib,
+  //               and a .md whose name has a word sources, source, notes,
+  //               note, log, readme or changelog.
+  //  primary    — everything else (html, pdf, md, pptx, docx, svg, and images
+  //               outside a working folder).
+  const WORKING_DIRS = new Set(['src', 'shots', 'checks', 'scratch']);
+  const WORKING_WORDS = /^(checks?|shots?|screenshots?|evidence|run|browser)$/;
+  const SUPPORT_EXT = /\.(json|csv|tsv|ya?ml|txt|bib)$/i;
+  const SUPPORT_MD = /(^|[-_. ])(sources?|notes?|log|readme|changelog)([-_. ]|$)/i;
+  function artifactGuess(path) {
+    const parts = String(path).split('/').filter(Boolean);
+    const name = parts.pop() || '';
+    const inWorking = parts.some(d => WORKING_DIRS.has(d) || /^browser/i.test(d)
+      || d.toLowerCase().split(/[-_. ]+/).some(w => WORKING_WORDS.test(w)));
+    if (parts.includes('scratch') || parts.some(d => WORKING_DIRS.has(d) || /^browser/i.test(d))) return 'working';
+    if (/\.(sh|cjs|mjs|js|py)$/i.test(name)) return 'working';
+    if (inWorking && /\.(png|jpe?g|webp)$/i.test(name)) return 'working';
+    if (SUPPORT_EXT.test(name)) return 'supporting';
+    if (/\.md$/i.test(name) && SUPPORT_MD.test(name.replace(/\.md$/i, ''))) return 'supporting';
+    return 'primary';
+  }
+
   // the declarations in one reply: paths, in order, each once. A line in a
   // code fence is code. The path is whatever the line says after `artifact:`,
   // minus the dressing a bot puts around it (backticks, bold, a markdown link,
   // a /files/ prefix); a value with no `/` and no `.` is a sentence, not a path.
-  const ART_LINE_RE = /^\**artifact\s*:\**\s*(.+)$/i;
+  const ART_LINE_RE = /^\**artifact(?:\[([^\]\n]*)\])?\s*:\**\s*(.+)$/i;
   function cleanArtifactPath(v) {
     let t = String(v).trim();
     const link = /^\[[^\]]*\]\(([^()\s]+)\)$/.exec(t);
@@ -1939,14 +1980,20 @@
     if (!t || t.length > 500 || /:\/\//.test(t) || !/[./]/.test(t)) return '';
     return t;
   }
+  // → [{path, level}]; level is a stated one (`artifact[primary]: …`) or ''
   function artifactDecls(text) {
     const raw = String(text == null ? '' : text).replace(/\r\n?/g, '\n');
     const lines = raw.replace(FENCE_SPAN_RE, m => m.replace(/[^\n]/g, ' ')).split('\n');
     const out = [];
     for (const l of lines) {
       const m = ART_LINE_RE.exec(unwrapLine(l));
-      const p = m ? cleanArtifactPath(m[1]) : '';
-      if (p && !out.includes(p)) out.push(p);
+      const path = m ? cleanArtifactPath(m[2]) : '';
+      if (!path) continue;
+      const lv = String(m[1] || '').trim().toLowerCase();
+      const level = ARTIFACT_LEVELS.includes(lv) ? lv : '';
+      const had = out.find(d => d.path === path);
+      if (!had) out.push({ path, level });
+      else if (level) had.level = level;
     }
     return out;
   }
@@ -1964,7 +2011,7 @@
       div.removeAttribute('data-artifacts');
       return had;
     }
-    div.setAttribute('data-artifacts', JSON.stringify(paths));
+    div.setAttribute('data-artifacts', JSON.stringify(paths.map(d => [d.path, d.level])));
     if (!div.hasAttribute('data-seq')) div.setAttribute('data-seq', String(++artSeq));
     // when a bot declared it: the moment it reached this page live (a replayed
     // message has no time on record). An agent's time is its card's own clock.
@@ -1991,6 +2038,7 @@
   let artRel = new Map();        // declared path → the path /files/ takes
   let artAsked = new Set();      // `${path}#${n}` — asked about once per declaration
   let artReviews = {};           // the server's record: key → n at review
+  let artLevels = {};            // the owner's levels, from the server: key → level
   let artRows = [];              // what is on screen, newest first
   function artifactRows() {
     const out = new Map();
@@ -2000,11 +2048,12 @@
       let paths = [];
       try { paths = JSON.parse(m.getAttribute('data-artifacts')) || []; } catch { }
       const who = artifactAuthor(m);
-      for (const p of paths) {
+      for (const [p, lv] of paths) {
         const key = artRel.get(p) || p;
         const prev = out.get(key);
         out.delete(key);                       // a later declaration moves it to the end
-        out.set(key, { key, path: p, n: (prev ? prev.n : 0) + 1, ...who });
+        // the latest STATED level wins; a plain declaration keeps an earlier one
+        out.set(key, { key, path: p, n: (prev ? prev.n : 0) + 1, stated: lv || (prev ? prev.stated : ''), ...who });
       }
     }
     return [...out.values()];
@@ -2016,12 +2065,14 @@
       // a file first known by the path it was declared under keeps what the
       // check said when the server names it by its served path instead
       let rec = artStore.get(f.key) || artStore.get(f.path);
-      if (!rec) rec = { state: 'unreviewed', file: 'unchecked' };
+      if (!rec) rec = { state: 'unreviewed', file: 'unchecked', level: 'primary' };
       artStore.set(f.key, rec);
       Object.assign(rec, f);
       // reviewed means: reviewed at THIS declaration. Declared again → the
       // server's n is behind and the row falls back to unreviewed.
       setArtifactState(rec, artReviews[f.key] === f.n ? 'reviewed' : 'unreviewed');
+      // level: the owner's word, else the declarer's, else a guess
+      setArtifactLevel(rec, artLevels[f.key] || f.stated || artifactGuess(f.key));
       return rec;
     });
     for (const k of [...artStore.keys()]) if (!live.has(k)) artStore.delete(k);
@@ -2063,6 +2114,21 @@
       meta.appendChild(mk('span', 'art-flag')).textContent = r.file === 'missing' ? 'missing' : 'not served';
       meta.appendChild(document.createTextNode(' · ' + artifactMetaText(r)));
     } else meta.textContent = artifactMetaText(r);
+    const sel = meta.appendChild(mk('select', 'art-level'));
+    sel.setAttribute('data-key', r.key);
+    sel.setAttribute('aria-label', `level of ${name}`);
+    sel.title = 'move this file to another list';
+    // the level is told by the band the row sits in; the control only says
+    // "move" and offers the other places (and, once the owner has chosen, a way
+    // back to automatic)
+    const first = sel.appendChild(mk('option'));
+    first.value = ''; first.textContent = 'move'; first.selected = true; first.disabled = true; first.hidden = true;
+    for (const lv of [...ARTIFACT_LEVELS.filter(x => x !== r.level), ...(artLevels[r.key] ? ['auto'] : [])]) {
+      const o = sel.appendChild(mk('option'));
+      o.value = lv;
+      o.textContent = lv === 'auto' ? 'automatic' : lv;
+    }
+    meta.insertBefore(document.createTextNode(' · '), sel);
     return li;
   }
   function applyArtFold() {
@@ -2080,7 +2146,7 @@
     const chat = taskConv();
     if (chat !== artChat) {                    // another chat: nothing carries over
       artChat = chat;
-      artStore = new Map(); artRel = new Map(); artAsked = new Set(); artReviews = {};
+      artStore = new Map(); artRel = new Map(); artAsked = new Set(); artReviews = {}; artLevels = {};
       if (chat) loadArtifactReviews(chat);
     }
     artRows = reconcileArtifacts(artifactRows());
@@ -2094,53 +2160,46 @@
       return;
     }
     const { shown, review, total } = buildArtifactGroups(artRows);
+    const keep = els.artBody.scrollTop;
     els.artBody.textContent = '';
     els.artBody.appendChild(shown);
+    els.artBody.scrollTop = keep;
     // the bottom line counts what there is to review: deliverables only
-    els.artMeta.textContent = `${review} of ${total} reviewed`;
+    els.artMeta.textContent = total ? `${review} of ${total} reviewed` : '';
     els.artSec.hidden = false;
     applyArtFold();
     syncApView();
   }
-  // ── groups: the declared path's folder ────────────────────────────────────
-  // The folders already carry the structure (a review's documents sit in one
-  // folder, its check screenshots in another), so rows are grouped by folder.
-  // Two KINDS of group, ARTIFACT_GROUP_KINDS, decided by ONE pure function,
-  // artifactKind(dir, names). THE RULE: a group is `working` when its folder
-  // has a path segment named `scratch` (scratch/…, work/scratch/…), or when
-  // ALL its files look like check output: screenshots (png, jpg, jpeg, webp)
-  // and helper scripts (sh, cjs, mjs, js, py). Everything else is a
-  // `deliverable`. A group with one document in it is therefore a deliverable;
-  // a folder of plots only is `working` (it can still be opened and ticked).
-  // Deliverable groups come first, open; working groups follow under one
-  // quiet "working files · N" line, shut by default.
-  const ARTIFACT_GROUP_KINDS = ['deliverable', 'working'];
-  const CHECK_OUTPUT_RE = /\.(png|jpe?g|webp|sh|cjs|mjs|js|py)$/i;
-  function artifactKind(dir, names) {
-    if (String(dir).split('/').includes('scratch')) return 'working';
-    return names.length && names.every(n => CHECK_OUTPUT_RE.test(n)) ? 'working' : 'deliverable';
-  }
-  // a fold is `open` or `closed`, per group, kept per chat on this device;
-  // nothing stored means the kind's default (deliverable open, working closed)
+  // ── bands and groups ──────────────────────────────────────────────────────
+  // Three BANDS, one per level, in this order. PRIMARY is open and grouped by
+  // folder, and its tick boxes are what the bottom line counts. SUPPORTING and
+  // WORKING each sit under one quiet line with a plain total, shut until the
+  // owner opens them. A folder whose files split across levels appears in each
+  // band with only its files of that level.
+  //
+  // A fold is `open` or `closed` (ARTIFACT_FOLDS), for a band or for a group in
+  // a band, kept per chat on this device under one key (`band|<level>` or
+  // `<level>|<folder>`); nothing stored means the default the caller names.
+  // setArtifactFold is the one function that changes it.
   const ARTIFACT_FOLDS = ['open', 'closed'];
   const ART_FOLDS_KEY = 'council-artifacts-folds';
-  const artifactFoldDefault = kind => (kind === 'working' ? 'closed' : 'open');
+  const bandDefault = level => (level === 'primary' ? 'open' : 'closed');
+  const groupDefault = level => (level === 'working' ? 'closed' : 'open');
   function readArtFolds() {
     try { return JSON.parse(localStorage.getItem(ART_FOLDS_KEY)) || {}; } catch { return {}; }
   }
-  function artifactFold(dir, kind) {
+  function artifactFold(key, fallback) {
     const mine = readArtFolds()[artChat || ''] || {};
-    return ARTIFACT_FOLDS.includes(mine[dir]) ? mine[dir] : artifactFoldDefault(kind);
+    return ARTIFACT_FOLDS.includes(mine[key]) ? mine[key] : fallback;
   }
   function artifactFoldMove(from, to) { return ARTIFACT_FOLDS.includes(to) && to !== from; }
-  // THE ONE FUNCTION that changes a fold; false when the move is illegal
-  function setArtifactFold(dir, kind, to) {
-    if (!artifactFoldMove(artifactFold(dir, kind), to)) return false;
+  function setArtifactFold(key, fallback, to) {
+    if (!artifactFoldMove(artifactFold(key, fallback), to)) return false;
     const all = readArtFolds();
-    const key = artChat || '';
-    all[key] = { ...(all[key] || {}), [dir]: to };
-    const keys = Object.keys(all);
-    for (const k of keys.slice(0, Math.max(0, keys.length - TASK_CONV_MAX))) delete all[k];
+    const chat = artChat || '';
+    all[chat] = { ...(all[chat] || {}), [key]: to };
+    const chats = Object.keys(all);
+    for (const k of chats.slice(0, Math.max(0, chats.length - TASK_CONV_MAX))) delete all[k];
     try { localStorage.setItem(ART_FOLDS_KEY, JSON.stringify(all)); } catch { }
     return true;
   }
@@ -2162,7 +2221,8 @@
     }
     return dirs.map((_, i) => nameOf(i));
   }
-  function buildArtifactGroups(rows) {
+  const BAND_TITLES = { supporting: 'supporting', working: 'working files' };
+  function drawArtifactBand(frag, level, rows) {
     const byDir = new Map();                   // rows are newest first → groups are too
     for (const r of rows) {
       const dir = r.key.includes('/') ? r.key.slice(0, r.key.lastIndexOf('/')) : '';
@@ -2171,56 +2231,92 @@
     }
     const dirs = [...byDir.keys()];
     const names = artifactGroupNames(dirs);
-    const groups = dirs.map((dir, i) => ({
-      dir, name: names[i], rows: byDir.get(dir),
-      kind: artifactKind(dir, byDir.get(dir).map(r => r.key.split('/').pop())),
-    }));
-    const frag = document.createDocumentFragment();
-    let review = 0, total = 0, workingFiles = 0;
-    const draw = g => {
-      const open = artifactFold(g.dir, g.kind) === 'open';
-      const sec = frag.appendChild(mk('section', 'art-group'));
-      sec.setAttribute('data-kind', g.kind);
-      sec.setAttribute('data-fold', open ? 'open' : 'closed');
-      const head = sec.appendChild(mk('button', 'art-ghead'));
+    const band = frag.appendChild(mk('section', 'art-band'));
+    band.setAttribute('data-level', level);
+    let bandOpen = true;
+    if (level !== 'primary') {
+      bandOpen = artifactFold(`band|${level}`, bandDefault(level)) === 'open';
+      const head = band.appendChild(mk('button', 'art-divider'));
       head.type = 'button';
-      head.setAttribute('data-dir', g.dir);
-      head.setAttribute('data-kind', g.kind);
-      head.setAttribute('aria-expanded', String(open));
-      head.title = g.dir || 'the workspace root';
+      head.setAttribute('data-band', level);
+      head.setAttribute('aria-expanded', String(bandOpen));
       const ic = head.appendChild(mk('span', 'fold-ic'));
       ic.setAttribute('aria-hidden', 'true');
       ic.textContent = '▾';
-      const done = g.rows.filter(r => r.state === 'reviewed').length;
-      head.appendChild(mk('span', 'art-gname')).textContent = g.name;
-      head.appendChild(mk('span', 'art-gcount')).textContent = g.kind === 'working'
-        ? ` · ${g.rows.length} file${g.rows.length === 1 ? '' : 's'}`
-        : ` · ${done} of ${g.rows.length} reviewed`;
+      head.appendChild(document.createTextNode(`${BAND_TITLES[level]} · ${rows.length}`));
+    }
+    band.setAttribute('data-fold', bandOpen ? 'open' : 'closed');
+    if (!bandOpen) return;
+    dirs.forEach((dir, i) => {
+      const rowsIn = byDir.get(dir);
+      const key = `${level}|${dir}`;
+      const open = artifactFold(key, groupDefault(level)) === 'open';
+      const sec = band.appendChild(mk('section', 'art-group'));
+      sec.setAttribute('data-level', level);
+      sec.setAttribute('data-fold', open ? 'open' : 'closed');
+      const head = sec.appendChild(mk('button', 'art-ghead'));
+      head.type = 'button';
+      head.setAttribute('data-fold-key', key);
+      head.setAttribute('data-fold-default', groupDefault(level));
+      head.setAttribute('aria-expanded', String(open));
+      head.title = dir || 'the workspace root';
+      const ic = head.appendChild(mk('span', 'fold-ic'));
+      ic.setAttribute('aria-hidden', 'true');
+      ic.textContent = '▾';
+      head.appendChild(mk('span', 'art-gname')).textContent = names[i];
+      const done = rowsIn.filter(r => r.state === 'reviewed').length;
+      head.appendChild(mk('span', 'art-gcount')).textContent = level === 'primary'
+        ? ` · ${done} of ${rowsIn.length} reviewed`
+        : ` · ${rowsIn.length} file${rowsIn.length === 1 ? '' : 's'}`;
       if (open) {
         const list = sec.appendChild(mk('ul', 'art-list'));
-        for (const r of g.rows) list.appendChild(buildArtifactRow(r));
+        for (const r of rowsIn) list.appendChild(buildArtifactRow(r));
       }
-    };
-    for (const g of groups.filter(x => x.kind === 'deliverable')) {
-      draw(g);
-      total += g.rows.length;
-      review += g.rows.filter(r => r.state === 'reviewed').length;
+    });
+  }
+  function buildArtifactGroups(rows) {
+    const frag = document.createDocumentFragment();
+    for (const level of ARTIFACT_LEVELS) {
+      const mine = rows.filter(r => r.level === level);
+      if (mine.length) drawArtifactBand(frag, level, mine);
     }
-    const working = groups.filter(x => x.kind === 'working');
-    for (const g of working) workingFiles += g.rows.length;
-    if (working.length) {
-      frag.appendChild(mk('div', 'art-divider')).textContent = `working files · ${workingFiles}`;
-      for (const g of working) draw(g);
-    }
-    return { shown: frag, review, total };
+    // the bottom line counts what there is to review: the primary files
+    const prim = rows.filter(r => r.level === 'primary');
+    return { shown: frag, review: prim.filter(r => r.state === 'reviewed').length, total: prim.length };
   }
   if (els.artBody) {
     els.artBody.addEventListener('click', e => {
-      const h = e.target && e.target.closest ? e.target.closest('button.art-ghead') : null;
-      if (!h) return;
-      const to = h.getAttribute('aria-expanded') === 'true' ? 'closed' : 'open';
-      if (setArtifactFold(h.getAttribute('data-dir'), h.getAttribute('data-kind'), to)) renderArtifacts();
+      const t = e.target && e.target.closest ? e.target : null;
+      const g = t && t.closest('button.art-ghead');
+      const b = t && t.closest('button.art-divider');
+      let ok = false;
+      if (g) {
+        const to = g.getAttribute('aria-expanded') === 'true' ? 'closed' : 'open';
+        ok = setArtifactFold(g.getAttribute('data-fold-key'), g.getAttribute('data-fold-default'), to);
+      } else if (b) {
+        const lv = b.getAttribute('data-band');
+        const to = b.getAttribute('aria-expanded') === 'true' ? 'closed' : 'open';
+        ok = setArtifactFold(`band|${lv}`, bandDefault(lv), to);
+      }
+      if (ok) renderArtifacts();
     });
+    // moving a file between levels: a native menu in the row, chosen by thumb
+    els.artBody.addEventListener('change', e => {
+      const sel = e.target && e.target.closest ? e.target.closest('select.art-level') : null;
+      if (sel) moveArtifactLevel(sel.getAttribute('data-key'), sel.value);
+    });
+  }
+  // the owner's choice of level, saved at once; 'auto' hands the file back to
+  // the declarer's word and the guess
+  async function moveArtifactLevel(key, to) {
+    const rec = artStore.get(key);
+    if (!rec || (to !== 'auto' && !artifactLevelMove(rec.level, to))) { renderArtifacts(); return; }
+    const chat = artChat;
+    const r = await post('/artifact-reviews', { chat, path: key, level: to });
+    if (chat !== artChat) return;
+    if (r && r.levels) artLevels = r.levels;
+    if (!r || !r.ok) toast('could not save that choice');
+    renderArtifacts();
   }
 
   // which declared files are on disk — and the path each one is served under
@@ -2252,7 +2348,7 @@
     try {
       const res = await fetch('/artifact-reviews?chat=' + encodeURIComponent(chat));
       const r = res.ok ? await res.json() : null;
-      if (r && r.ok && chat === artChat) { artReviews = r.reviewed || {}; renderArtifacts(); }
+      if (r && r.ok && chat === artChat) { artReviews = r.reviewed || {}; artLevels = r.levels || {}; renderArtifacts(); }
     } catch { }
   }
   // the owner opens the view: another device may have reviewed something, and a
@@ -2271,6 +2367,7 @@
     const r = await post('/artifact-reviews', { chat, path: key, n: rec.n, state: to });
     if (chat !== artChat) return;
     if (r && r.reviewed) artReviews = r.reviewed;   // a refusal carries the record as it stands
+    if (r && r.levels) artLevels = r.levels;
     if (!r || !r.ok) toast('could not save that review');
     renderArtifacts();
   }
@@ -2940,7 +3037,7 @@
   // ask gemini, lasso, artifact). A line in a code fence is code, an empty
   // brief is no brief, and a brief repeated word for word is one brief.
   const SUMMON_LINE_RE = /^summon\s*:\s*(.*)$/i;
-  const SUMMON_MARKER_RE = /^(summon|watch|ask gemini|lasso|artifact)\s*:/i;
+  const SUMMON_MARKER_RE = /^(summon|watch|ask gemini|lasso|artifact(?:\[[^\]\n]*\])?)\s*:/i;
   const SUMMON_TAG_RE = /^\s*\[(imagegen|ui|logic)\](?:\s|$)/i;
   const FENCE_SPAN_RE = /```[\s\S]*?(?:```|$)/g;
   function unwrapLine(raw) {
@@ -5929,7 +6026,9 @@
     TASK_ATTENTION, setTaskAttention, refreshTaskAttention,
     // the Artifacts section: the declaration reader, the two lists of modes,
     // their pure move rules and the one setter of each
-    artifactKind, ARTIFACT_GROUP_KINDS, ARTIFACT_FOLDS, setArtifactFold, artifactFold, artifactGroupNames,
+    ARTIFACT_LEVELS, artifactGuess, artifactLevelMove, setArtifactLevel,
+    ARTIFACT_FOLDS, setArtifactFold, artifactFold, artifactGroupNames,
+    setArtifactLevels: l => { artLevels = l || {}; },
     artifactDecls, ARTIFACT_STATES, artifactMove, setArtifactState,
     ARTIFACT_FILES, artifactFileMove, setArtifactFile,
     renderArtifacts, artifactRows: () => artRows,

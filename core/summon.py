@@ -120,7 +120,7 @@ def parse_summon_requests(text: str) -> list[str]:
             stripped = _unwrap_line(cont)
             # a footer, a new request, or another marker line ends the brief
             if stripped.startswith("{") or re.match(
-                r"^(summon|watch|ask gemini|lasso|artifact)\s*:", stripped, re.I
+                r"^(summon|watch|ask gemini|lasso|artifact(?:\[[^\]\n]*\])?)\s*:", stripped, re.I
             ):
                 break
             parts.append(stripped)
@@ -328,8 +328,9 @@ def builder_prompt(
         "--- How to report ---\n"
         "When you are done, reply in at most eight short lines: what you built, "
         "where it is, what you left out or could not do. Then END with one line "
-        f"of its own reading `artifact: {report_as}` "
-        "for each file the reader should open — a path that names no file on "
-        "disk is ignored. No JSON footer." + link_line,
+        f"of its own reading `artifact[primary]: {report_as}` "
+        "for each file the reader should open, `artifact[supporting]:` for the "
+        "data and sources behind it, `artifact[working]:` for checks and scratch "
+        "— a path that names no file on disk is ignored. No JSON footer." + link_line,
         f"--- The room, most recent turns ---\n{history}" if history else "",
     ] if p)

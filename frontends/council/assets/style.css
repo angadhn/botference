@@ -895,8 +895,16 @@ li.md-task:hover .task-x, .task-x:focus-visible { opacity: .8 }
 .art-group[data-fold="closed"] .art-ghead .fold-ic { transform: rotate(-90deg) }
 .art-gname { color: var(--fg) }
 .art-gcount { font-weight: 400; white-space: pre-wrap }
-.art-divider { margin: .7rem 0 .1rem; padding-top: .45rem; border-top: 1px solid var(--card-line);
+.art-divider { display: block; width: 100%; text-align: left; margin: .7rem 0 .1rem; padding: .45rem 0 .1rem;
+  border: 0; border-top: 1px solid var(--card-line); background: none; min-height: 0; cursor: pointer;
   font: .66rem var(--sans); color: var(--muted); text-transform: uppercase; letter-spacing: .06em }
+.art-divider:hover { color: var(--accent) }
+.art-divider .fold-ic { display: inline-block; font-size: .8em; margin-right: .3rem; transition: transform .15s ease }
+.art-band[data-fold="closed"] .art-divider .fold-ic { transform: rotate(-90deg) }
+.art-level { font: inherit; color: var(--muted); background: none; border: 0; padding: 0 .1rem;
+  min-height: 0; max-width: 100%; cursor: pointer; }
+.art-level:hover { color: var(--accent) }
+@media (pointer: coarse) { .art-level { font-size: .78rem; padding: .35rem .3rem } }
 .art-row { display: flex; align-items: flex-start; gap: .5rem; padding: .35rem 0;
   border-top: 1px solid var(--card-line); min-width: 0 }
 .art-row:first-child { border-top: 0 }

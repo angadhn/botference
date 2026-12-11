@@ -4077,6 +4077,7 @@ test('council /ws: a Hub live ticket opens Cohere live only — single use, Orig
 async function mkArtifactHarness(t, disk = []) {
   const h = await mkHarness(t);
   const reviewed = {};
+  const levels = {};
   const reply = body => ({ ok: true, status: 200, json: async () => body });
   h.w.fetch = async (url, opts = {}) => {
     const body = opts.body ? JSON.parse(opts.body) : {};
@@ -4086,13 +4087,18 @@ async function mkArtifactHarness(t, disk = []) {
       return reply({ ok: true, files });
     }
     if (String(url).startsWith('/artifact-reviews')) {
-      if (body.state === 'reviewed') reviewed[body.path] = body.n;
+      if (body.level !== undefined) {
+        if (body.level === 'auto') delete levels[body.path]; else levels[body.path] = body.level;
+        h.levelPosts.push(body);
+      } else if (body.state === 'reviewed') reviewed[body.path] = body.n;
       else if (body.state === 'unreviewed') delete reviewed[body.path];
-      return reply({ ok: true, reviewed: { ...reviewed } });
+      return reply({ ok: true, reviewed: { ...reviewed }, levels: { ...levels } });
     }
     return reply({ ok: true });
   };
   h.reviewed = reviewed;
+  h.levels = levels;
+  h.levelPosts = [];
   h.C.handle({ type: 'hello', bridge_id: 'b1' });
   h.C.handle({ type: 'replay_done' });
   h.said = (speaker, text) => h.C.handle({ type: 'room', speaker, text });
@@ -4119,12 +4125,16 @@ test('artifacts: the list comes from declarations by both bots and by an agent, 
     [`${AD}/data.csv`, `${AD}/deck/index.html`, `${AD}/plot.png`, `${AD}/page.html`]);
   const by = Object.fromEntries(h.C.artifactRows().map(r => [r.key.split('/').pop(), r.by + (r.summoner ? ':' + r.summoner : '')]));
   assert.deepEqual(by, { 'data.csv': 'agent:claude', 'index.html': 'agent:claude', 'plot.png': 'codex', 'page.html': 'claude' });
+  // data.csv is data: the guess puts it under supporting, which is shut
+  assert.equal(h.rows().length, 3);
+  assert.match(h.doc.querySelector('.art-divider').textContent, /supporting · 1/);
+  h.doc.querySelector('.art-divider[data-band="supporting"]').click();
   assert.equal(h.rows().length, 4);
   const row = name => h.rows().find(r => r.dataset.key.endsWith('/' + name));
   assert.match(row('data.csv').querySelector('.art-meta').textContent, /agent · summoned by Claude/);
   assert.match(row('plot.png').querySelector('.art-meta').textContent, /^Codex/);
   assert.equal(h.doc.getElementById('artifacts-sec').hidden, false);
-  assert.match(h.doc.getElementById('artifacts-meta').textContent, /^0 of 4 reviewed/);
+  assert.match(h.doc.getElementById('artifacts-meta').textContent, /^0 of 3 reviewed/);
   // each row opens the file through /files/, in a new tab
   const a = row('page.html').querySelector('a.art-name');
   assert.equal(a.getAttribute('href'), `/files/${AD}/page.html`);
@@ -4218,8 +4228,8 @@ test('artifacts: the state moves through one function, and an illegal move is re
   assert.equal(C.setArtifactFile(rec2, 'unchecked'), false, 'a checked file is never unchecked');
   assert.equal(C.setArtifactFile(rec2, 'lost'), false);
   assert.equal(rec2.file, 'present');
-  assert.deepEqual([...C.artifactDecls('artifact: a/b.html\nartifact: **a/b.html**\n**artifact:** [x](/files/c/d.png)\nartifact: no path here')],
-    ['a/b.html', 'c/d.png']);
+  assert.deepEqual(JSON.parse(JSON.stringify(C.artifactDecls('artifact: a/b.html\nartifact: **a/b.html**\n**artifact:** [x](/files/c/d.png)\nartifact: no path here'))),
+    [{ path: 'a/b.html', level: '' }, { path: 'c/d.png', level: '' }]);
 });
 
 test('artifacts: /artifacts/check reuses the /files/ path rule; reviews are kept per chat and refuse illegal moves', async t => {
@@ -4278,53 +4288,149 @@ test('artifacts: /artifacts/check reuses the /files/ path rule; reviews are kept
   assert.deepEqual(await get(chat), {});
 });
 
-test('artifacts: rows are grouped by folder; the kind comes from one pure rule; working groups are shut, counted, and not part of the bottom line (happy-dom)',
+
+const MOON = 'projects/p/artifacts/moon';
+const moonFiles = () => {
+  const f = [];
+  for (let i = 1; i <= 5; i++) f.push(`${MOON}/architecture-review/0${i}.md`);
+  for (let i = 1; i <= 4; i++) f.push(`${MOON}/powered-settlement/doc${i}.md`, `${MOON}/powered-settlement/data${i}.json`);
+  f.push(`${MOON}/powered-settlement/solve.py`, `${MOON}/moon-slides/a.html`, `${MOON}/moon-slides/b.html`,
+    `${MOON}/moon-slides/src/a.html`, `${MOON}/moon-slides/src/b.html`, `${MOON}/moon-slides/src/build.cjs`, `${MOON}/moon-slides/src/x.cjs`,
+    `${MOON}/landing-history/places.json`, `${MOON}/landing-history/sources.md`,
+    `${MOON}/wide-lander-research/one.md`, `${MOON}/wide-lander-research/two.md`, `${MOON}/wide-lander-research/page.html`,
+    `${MOON}/terrain-study/index.html`, `${MOON}/terrain-study/method.md`,
+    `${MOON}/history-check-run/s1.png`, `${MOON}/history-check-run/s2.jpg`, `${MOON}/geometry-browser-review/run-shots.sh`,
+    'scratch/chat-1/browser/page.png', 'work/artifacts/overview.png', 'work/scratch/x.md', `${MOON}/notes-and-log.md`);
+  return f;
+};
+
+test('artifacts: the guess is one pure function of the path (the Moon-like shapes)',
   { skip: HAPPY ? false : 'happy-dom not installed (cd tests && npm install)' }, async t => {
   const { C } = await mkHarness(t);
-  const K = C.artifactKind;
-  assert.deepEqual([...C.ARTIFACT_GROUP_KINDS], ['deliverable', 'working']);
-  assert.equal(K('projects/p/artifacts/topic/architecture-review', ['a.md', 'b.html']), 'deliverable');
-  assert.equal(K('projects/p/artifacts/topic/history-check-run', ['1.png', '2.jpg', '3.webp']), 'working');
-  assert.equal(K('projects/p/artifacts/topic/geometry-browser-review', ['run-shots.sh', 'x.mjs', 'y.py', 'z.cjs', 'w.js']), 'working');
-  assert.equal(K('projects/p/artifacts/topic/mixed', ['a.png', 'report.md']), 'deliverable');
-  assert.equal(K('scratch/chat/x/browser', ['a.md']), 'working');
-  assert.equal(K('work/scratch/y', ['a.html']), 'working');
-  assert.equal(K('work/artifacts', ['a.png']), 'working');
-  assert.equal(K('work/artifacts', ['a.pdf']), 'deliverable');
-  assert.deepEqual([...C.artifactGroupNames(['a/topic/review', 'b/topic/review', 'c/other'])], ['a/topic/review', 'b/topic/review', 'other']);
+  const g = C.artifactGuess;
+  assert.deepEqual([...C.ARTIFACT_LEVELS], ['primary', 'supporting', 'working']);
+  const counts = { primary: 0, supporting: 0, working: 0 };
+  for (const f of moonFiles()) counts[g(f)]++;
+  assert.deepEqual(counts, { primary: 17, supporting: 7, working: 10 });
+  const is = (lv, ...fs_) => fs_.forEach(f => assert.equal(g(f), lv, f));
+  is('primary', `${MOON}/architecture-review/01.md`, `${MOON}/moon-slides/a.html`, 'x/deck.pdf', 'x/s.pptx', 'x/d.docx', 'x/f.svg', 'work/artifacts/overview.png');
+  is('supporting', 'x/data.json', 'x/t.csv', 'x/t.tsv', 'x/c.yaml', 'x/c.yml', 'x/n.txt', 'x/refs.bib', 'x/sources.md', 'x/notes.md', 'x/run-log.md', 'x/README.md', 'x/CHANGELOG.md');
+  is('working', 'x/scratch/a.md', 'work/scratch/a.json', 'x/src/a.html', 'x/shots/a.pdf', 'x/checks/a.md', 'x/browser-run/a.html', 'x/run.sh', 'x/a.cjs', 'x/a.mjs', 'x/a.js', 'x/a.py',
+    'x/history-check-run/a.png', 'x/browser/a.webp');
 });
 
-test('artifacts: group order, per-group counts, the "working files" total, fold defaults and the refused fold move (happy-dom)',
+test('artifacts: level order is owner > declarer > guess; the bracket marker is parsed and the path is clean (happy-dom)',
   { skip: HAPPY ? false : 'happy-dom not installed (cd tests && npm install)' }, async t => {
-  const T = 'projects/p/artifacts/topic';
-  const files = [];
-  for (let i = 1; i <= 5; i++) files.push(`${T}/architecture-review/doc${i}.md`);
-  for (let i = 1; i <= 3; i++) files.push(`${T}/powered-settlement/doc${i}.md`);
-  for (let i = 1; i <= 4; i++) files.push(`${T}/history-check-run/s${i}.png`);
-  files.push(`${T}/geometry-browser-review/run-shots.sh`, 'scratch/c1/browser/a.png', `${T}/gone/missing.md`);
-  const h = await mkArtifactHarness(t, files.filter(f => !f.includes('/gone/')));
+  const h = await mkArtifactHarness(t, [`${AD}/a.md`, `${AD}/b.html`, `${AD}/data.json`]);
+  assert.deepEqual(JSON.parse(JSON.stringify(h.C.artifactDecls(`artifact[Supporting]: ${AD}/data.json\n- artifact[working]: \`${AD}/x.png\`\nartifact[bogus]: ${AD}/y.md`))),
+    [{ path: `${AD}/data.json`, level: 'supporting' }, { path: `${AD}/x.png`, level: 'working' }, { path: `${AD}/y.md`, level: '' }]);
+  h.said('claude', `artifact: ${AD}/a.md\nartifact[working]: ${AD}/b.html\nartifact[primary]: ${AD}/data.json`);
+  await h.settle();
+  const lv = () => Object.fromEntries(h.C.artifactRows().map(r => [r.key.split('/').pop(), r.level]));
+  // declarer beats the guess (json would be supporting, html primary)
+  assert.deepEqual(lv(), { 'a.md': 'primary', 'b.html': 'working', 'data.json': 'primary' });
+  // the latest STATED level wins; a plain redeclaration keeps it
+  h.said('codex', `artifact[supporting]: ${AD}/data.json\nartifact: ${AD}/b.html`);
+  await h.settle();
+  assert.deepEqual(lv(), { 'a.md': 'primary', 'b.html': 'working', 'data.json': 'supporting' });
+  // the owner beats the declarer
+  h.C.setArtifactLevels({ [`${AD}/data.json`]: 'primary' });
+  h.C.renderArtifacts();
+  assert.equal(lv()['data.json'], 'primary');
+});
+
+test('artifacts: bands (primary open and counted; supporting and working shut with totals), and a folder split across bands (happy-dom)',
+  { skip: HAPPY ? false : 'happy-dom not installed (cd tests && npm install)' }, async t => {
+  const files = moonFiles();
+  const h = await mkArtifactHarness(t, files);
   for (const f of files) h.said('claude', `artifact: ${f}`);
   await h.settle();
-  const groups = [...h.doc.querySelectorAll('#artifacts-body .art-ghead')].map(g => g.textContent);
-  assert.deepEqual(groups, [
-    '▾gone · 0 of 1 reviewed', '▾powered-settlement · 0 of 3 reviewed', '▾architecture-review · 0 of 5 reviewed',
-    '▾browser · 1 file', '▾geometry-browser-review · 1 file', '▾history-check-run · 4 files']);
-  // deliverables first; working groups under one line that states the total
-  assert.equal(h.doc.querySelector('.art-divider').textContent, 'working files · 6');
-  // the bottom line counts deliverables only (9 documents)
-  assert.equal(h.doc.getElementById('artifacts-meta').textContent, '0 of 9 reviewed');
-  // working groups are shut by default (no rows drawn), deliverables open
-  assert.equal(h.doc.querySelectorAll('.art-group[data-kind="working"][data-fold="closed"]').length, 3);
-  assert.equal(h.rows().length, 9);
-  // opening one: kept, and its rows can be opened and ticked
-  const head = h.doc.querySelector('.art-ghead[data-kind="working"]');
-  head.click();
-  assert.equal(h.rows().length, 10);
-  assert.equal(h.doc.getElementById('artifacts-meta').textContent, '0 of 9 reviewed');
-  assert.equal(h.C.artifactFold(head.dataset.dir, 'working'), 'open');
-  // the fold moves through one function that refuses an illegal move
-  assert.equal(h.C.setArtifactFold(head.dataset.dir, 'working', 'open'), false, 'already open');
-  assert.equal(h.C.setArtifactFold(head.dataset.dir, 'working', 'ajar'), false);
-  assert.equal(h.C.setArtifactFold(head.dataset.dir, 'working', 'closed'), true);
+  const dividers = [...h.doc.querySelectorAll('.art-divider')].map(d => d.textContent.replace('▾', ''));
+  assert.deepEqual(dividers, ['supporting · 7', 'working files · 10']);
+  assert.equal(h.doc.getElementById('artifacts-meta').textContent, '0 of 17 reviewed');
+  assert.equal(h.doc.querySelectorAll('.art-band[data-level="supporting"][data-fold="closed"]').length, 1);
+  assert.equal(h.rows().length, 17, 'only the primary band is drawn until another is opened');
+  // powered-settlement appears in primary (4 md) with its json in supporting and its .py in working
+  const head = lv => [...h.doc.querySelectorAll(`.art-band[data-level="${lv}"] .art-ghead`)].map(g => g.textContent);
+  assert.ok(head('primary').some(t => /^▾powered-settlement · 0 of 4 reviewed$/.test(t)));
+  h.doc.querySelector('.art-divider[data-band="supporting"]').click();
+  assert.ok(head('supporting').some(t => /^▾powered-settlement · 4 files$/.test(t)));
+  assert.equal(h.rows().length, 17 + 7);
+  assert.equal(h.doc.getElementById('artifacts-meta').textContent, '0 of 17 reviewed', 'supporting is not part of the count');
+  // fold memory: the band stays open across renders; an illegal fold move is refused
+  assert.equal(h.C.artifactFold('band|supporting', 'closed'), 'open');
+  assert.equal(h.C.setArtifactFold('band|supporting', 'closed', 'open'), false);
+  assert.equal(h.C.setArtifactFold('band|supporting', 'closed', 'ajar'), false);
   assert.deepEqual([...h.C.ARTIFACT_FOLDS], ['open', 'closed']);
+  assert.deepEqual([...h.C.artifactGroupNames(['a/topic/review', 'b/topic/review', 'c/other'])], ['a/topic/review', 'b/topic/review', 'other']);
+});
+
+test('artifacts: moving a file saves to the server, a redeclaration keeps the level but clears the tick, an unknown level is refused (happy-dom)',
+  { skip: HAPPY ? false : 'happy-dom not installed (cd tests && npm install)' }, async t => {
+  const h = await mkArtifactHarness(t, [`${AD}/a.md`]);
+  h.said('claude', `artifact: ${AD}/a.md`);
+  await h.settle();
+  const pick = v => {
+    const sel = h.doc.querySelector('select.art-level');
+    sel.value = v;
+    sel.dispatchEvent(new h.w.Event('change', { bubbles: true }));
+  };
+  // review it, then move it to supporting
+  const box = h.doc.querySelector('input[type=checkbox]');
+  box.checked = true; box.dispatchEvent(new h.w.Event('change', { bubbles: true }));
+  await h.settle();
+  assert.equal(h.rows()[0].dataset.state, 'reviewed');
+  pick('supporting');
+  await h.settle();
+  assert.deepEqual(h.levelPosts.map(p => p.level), ['supporting']);
+  assert.deepEqual(h.levels, { [`${AD}/a.md`]: 'supporting' });
+  assert.equal(h.rows().length, 0, 'it left the primary band');
+  assert.equal(h.doc.getElementById('artifacts-meta').textContent, '');
+  h.doc.querySelector('.art-divider[data-band="supporting"]').click();
+  assert.equal(h.rows()[0].dataset.state, 'reviewed');
+  // declared again, by a bot that says "primary": the owner's level stays, the tick goes
+  h.said('codex', `artifact[primary]: ${AD}/a.md`);
+  await h.settle();
+  assert.equal(h.C.artifactRows()[0].level, 'supporting');
+  assert.equal(h.rows()[0].dataset.state, 'unreviewed');
+  // moving to the level it is on, or to one that does not exist, never reaches the server
+  const before = h.levelPosts.length;
+  pick('supporting');
+  h.C.setArtifactLevels(h.levels);
+  assert.equal(h.C.setArtifactLevel({ level: 'working' }, 'bogus'), false);
+  assert.equal(h.C.setArtifactLevel({ level: 'working' }, 'working'), false);
+  assert.equal(h.levelPosts.length, before);
+  // the owner can hand it back to automatic
+  pick('auto');
+  await h.settle();
+  assert.deepEqual(h.levels, {});
+  assert.equal(h.C.artifactRows()[0].level, 'primary', 'back to the declarer\'s word');
+});
+
+test('summon marker: a levelled artifact line ends a brief (happy-dom)',
+  { skip: HAPPY ? false : 'happy-dom not installed (cd tests && npm install)' }, async t => {
+  const { C } = await mkHarness(t);
+  const b = C.summonBriefs('summon: build the page\nsave it in a/\nartifact[primary]: a/b.html\nartifact[working]: a/c.png');
+  assert.deepEqual([...b], ['build the page save it in a/']);
+});
+
+test('artifacts: the server keeps the owner\'s level with the reviews and refuses illegal moves', async t => {
+  const s = await startServer({ noauth: true });
+  t.after(() => s.stop());
+  const post = body => fetch(`${s.base}/artifact-reviews`, {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ chat: 'chat-lv', ...body }),
+  });
+  const get = async () => (await (await fetch(`${s.base}/artifact-reviews?chat=chat-lv`)).json());
+  const f = 'a/b.md';
+  let r = await post({ path: f, level: 'working' });
+  assert.equal(r.status, 200);
+  assert.deepEqual((await r.json()).levels, { [f]: 'working' });
+  assert.deepEqual((await get()).levels, { [f]: 'working' });
+  assert.equal((await post({ path: f, level: 'working' })).status, 409, 'already there');
+  assert.equal((await post({ path: f, level: 'huge' })).status, 409, 'not a level');
+  assert.equal((await post({ path: 'c/d.md', level: 'auto' })).status, 409, 'nothing to reset');
+  assert.deepEqual((await get()).levels, { [f]: 'working' });
+  r = await post({ path: f, level: 'auto' });
+  assert.deepEqual((await r.json()).levels, {});
+  assert.deepEqual((await get()).reviewed, {}, 'reviews are a separate record in the same file');
 });
