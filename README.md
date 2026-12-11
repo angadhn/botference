@@ -564,7 +564,7 @@ message too.
 **Artifacts.** The panel's **artifacts** view lists every file the chat has
 declared: each `artifact: <path>` line in a bot's reply or an agent's report
 becomes one row, newest first, with who declared it (Claude, Codex, or an
-agent and its summoner) and when. A file declared again stays one row. Rows are grouped by folder, each group with its own "n of m reviewed"; folders of check output (screenshots, helper scripts, anything under `scratch/`) sit below a "working files · N" line, shut until you open them, and are not counted in the bottom line. A row
+agent and its summoner) and when. A file declared again stays one row. Each file has a level: **primary** (what you should read or look at; grouped by folder, open, and the only ones the bottom line counts), **supporting** (data and sources behind it) or **working** (checks, helper scripts, scratch). The bots say which with `artifact[primary]:`, `artifact[supporting]:` or `artifact[working]:`; a plain `artifact:` is guessed from the file type and folder. The last two lists sit under a "supporting · N" and a "working files · N" line, shut until you open them. A "move" menu on every row puts a file elsewhere (kept on the server, so on every device, and not undone when the file is declared again). A row
 opens the file in a new tab; a file that is gone from disk, or lies outside
 what the council serves, says so and is not a link. Tick a row when you have
 reviewed it: the tick is kept on the server with the chat, so it holds on
