@@ -2040,7 +2040,6 @@
     li.setAttribute('data-state', r.state);
     li.setAttribute('data-file', r.file);
     const name = r.key.split('/').pop() || r.key;
-    const dir = r.key.slice(0, r.key.length - name.length).replace(/\/$/, '');
     const tick = li.appendChild(mk('label', 'art-tick'));
     const box = tick.appendChild(mk('input'));
     box.type = 'checkbox';
@@ -2059,7 +2058,6 @@
       title = main.appendChild(anchor(artHref(r.key), name));
       title.className = 'art-name';
     }
-    if (dir) main.appendChild(mk('span', 'art-dir')).textContent = dir;
     const meta = main.appendChild(mk('span', 'art-meta'));
     if (closed) {
       meta.appendChild(mk('span', 'art-flag')).textContent = r.file === 'missing' ? 'missing' : 'not served';
@@ -2095,16 +2093,136 @@
       syncApView();
       return;
     }
-    const list = mk('ul', 'art-list');
-    for (const r of artRows) list.appendChild(buildArtifactRow(r));
+    const { shown, review, total } = buildArtifactGroups(artRows);
     els.artBody.textContent = '';
-    els.artBody.appendChild(list);
-    const done = artRows.filter(r => r.state === 'reviewed').length;
-    els.artMeta.textContent = `${done} of ${artRows.length} reviewed`;
+    els.artBody.appendChild(shown);
+    // the bottom line counts what there is to review: deliverables only
+    els.artMeta.textContent = `${review} of ${total} reviewed`;
     els.artSec.hidden = false;
     applyArtFold();
     syncApView();
   }
+  // ── groups: the declared path's folder ────────────────────────────────────
+  // The folders already carry the structure (a review's documents sit in one
+  // folder, its check screenshots in another), so rows are grouped by folder.
+  // Two KINDS of group, ARTIFACT_GROUP_KINDS, decided by ONE pure function,
+  // artifactKind(dir, names). THE RULE: a group is `working` when its folder
+  // has a path segment named `scratch` (scratch/…, work/scratch/…), or when
+  // ALL its files look like check output: screenshots (png, jpg, jpeg, webp)
+  // and helper scripts (sh, cjs, mjs, js, py). Everything else is a
+  // `deliverable`. A group with one document in it is therefore a deliverable;
+  // a folder of plots only is `working` (it can still be opened and ticked).
+  // Deliverable groups come first, open; working groups follow under one
+  // quiet "working files · N" line, shut by default.
+  const ARTIFACT_GROUP_KINDS = ['deliverable', 'working'];
+  const CHECK_OUTPUT_RE = /\.(png|jpe?g|webp|sh|cjs|mjs|js|py)$/i;
+  function artifactKind(dir, names) {
+    if (String(dir).split('/').includes('scratch')) return 'working';
+    return names.length && names.every(n => CHECK_OUTPUT_RE.test(n)) ? 'working' : 'deliverable';
+  }
+  // a fold is `open` or `closed`, per group, kept per chat on this device;
+  // nothing stored means the kind's default (deliverable open, working closed)
+  const ARTIFACT_FOLDS = ['open', 'closed'];
+  const ART_FOLDS_KEY = 'council-artifacts-folds';
+  const artifactFoldDefault = kind => (kind === 'working' ? 'closed' : 'open');
+  function readArtFolds() {
+    try { return JSON.parse(localStorage.getItem(ART_FOLDS_KEY)) || {}; } catch { return {}; }
+  }
+  function artifactFold(dir, kind) {
+    const mine = readArtFolds()[artChat || ''] || {};
+    return ARTIFACT_FOLDS.includes(mine[dir]) ? mine[dir] : artifactFoldDefault(kind);
+  }
+  function artifactFoldMove(from, to) { return ARTIFACT_FOLDS.includes(to) && to !== from; }
+  // THE ONE FUNCTION that changes a fold; false when the move is illegal
+  function setArtifactFold(dir, kind, to) {
+    if (!artifactFoldMove(artifactFold(dir, kind), to)) return false;
+    const all = readArtFolds();
+    const key = artChat || '';
+    all[key] = { ...(all[key] || {}), [dir]: to };
+    const keys = Object.keys(all);
+    for (const k of keys.slice(0, Math.max(0, keys.length - TASK_CONV_MAX))) delete all[k];
+    try { localStorage.setItem(ART_FOLDS_KEY, JSON.stringify(all)); } catch { }
+    return true;
+  }
+  // names a person can read: the folder's own name, with parents added only
+  // while two groups would otherwise share one
+  function artifactGroupNames(dirs) {
+    const segs = dirs.map(d => d.split('/').filter(Boolean));
+    const depth = dirs.map(() => 1);
+    const nameOf = i => (segs[i].slice(-depth[i]).join('/') || 'files');
+    for (let guard = 0; guard < 20; guard++) {
+      const seen = new Map();
+      dirs.forEach((_, i) => { const n = nameOf(i); seen.set(n, [...(seen.get(n) || []), i]); });
+      let moved = false;
+      for (const ix of seen.values()) {
+        if (ix.length < 2) continue;
+        for (const i of ix) if (depth[i] < segs[i].length) { depth[i]++; moved = true; }
+      }
+      if (!moved) break;
+    }
+    return dirs.map((_, i) => nameOf(i));
+  }
+  function buildArtifactGroups(rows) {
+    const byDir = new Map();                   // rows are newest first → groups are too
+    for (const r of rows) {
+      const dir = r.key.includes('/') ? r.key.slice(0, r.key.lastIndexOf('/')) : '';
+      if (!byDir.has(dir)) byDir.set(dir, []);
+      byDir.get(dir).push(r);
+    }
+    const dirs = [...byDir.keys()];
+    const names = artifactGroupNames(dirs);
+    const groups = dirs.map((dir, i) => ({
+      dir, name: names[i], rows: byDir.get(dir),
+      kind: artifactKind(dir, byDir.get(dir).map(r => r.key.split('/').pop())),
+    }));
+    const frag = document.createDocumentFragment();
+    let review = 0, total = 0, workingFiles = 0;
+    const draw = g => {
+      const open = artifactFold(g.dir, g.kind) === 'open';
+      const sec = frag.appendChild(mk('section', 'art-group'));
+      sec.setAttribute('data-kind', g.kind);
+      sec.setAttribute('data-fold', open ? 'open' : 'closed');
+      const head = sec.appendChild(mk('button', 'art-ghead'));
+      head.type = 'button';
+      head.setAttribute('data-dir', g.dir);
+      head.setAttribute('data-kind', g.kind);
+      head.setAttribute('aria-expanded', String(open));
+      head.title = g.dir || 'the workspace root';
+      const ic = head.appendChild(mk('span', 'fold-ic'));
+      ic.setAttribute('aria-hidden', 'true');
+      ic.textContent = '▾';
+      const done = g.rows.filter(r => r.state === 'reviewed').length;
+      head.appendChild(mk('span', 'art-gname')).textContent = g.name;
+      head.appendChild(mk('span', 'art-gcount')).textContent = g.kind === 'working'
+        ? ` · ${g.rows.length} file${g.rows.length === 1 ? '' : 's'}`
+        : ` · ${done} of ${g.rows.length} reviewed`;
+      if (open) {
+        const list = sec.appendChild(mk('ul', 'art-list'));
+        for (const r of g.rows) list.appendChild(buildArtifactRow(r));
+      }
+    };
+    for (const g of groups.filter(x => x.kind === 'deliverable')) {
+      draw(g);
+      total += g.rows.length;
+      review += g.rows.filter(r => r.state === 'reviewed').length;
+    }
+    const working = groups.filter(x => x.kind === 'working');
+    for (const g of working) workingFiles += g.rows.length;
+    if (working.length) {
+      frag.appendChild(mk('div', 'art-divider')).textContent = `working files · ${workingFiles}`;
+      for (const g of working) draw(g);
+    }
+    return { shown: frag, review, total };
+  }
+  if (els.artBody) {
+    els.artBody.addEventListener('click', e => {
+      const h = e.target && e.target.closest ? e.target.closest('button.art-ghead') : null;
+      if (!h) return;
+      const to = h.getAttribute('aria-expanded') === 'true' ? 'closed' : 'open';
+      if (setArtifactFold(h.getAttribute('data-dir'), h.getAttribute('data-kind'), to)) renderArtifacts();
+    });
+  }
+
   // which declared files are on disk — and the path each one is served under
   async function checkArtifacts(paths, marks) {
     if (!paths.length) return;
@@ -5811,6 +5929,7 @@
     TASK_ATTENTION, setTaskAttention, refreshTaskAttention,
     // the Artifacts section: the declaration reader, the two lists of modes,
     // their pure move rules and the one setter of each
+    artifactKind, ARTIFACT_GROUP_KINDS, ARTIFACT_FOLDS, setArtifactFold, artifactFold, artifactGroupNames,
     artifactDecls, ARTIFACT_STATES, artifactMove, setArtifactState,
     ARTIFACT_FILES, artifactFileMove, setArtifactFile,
     renderArtifacts, artifactRows: () => artRows,

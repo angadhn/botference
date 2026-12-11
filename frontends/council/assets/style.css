@@ -886,6 +886,17 @@ li.md-task:hover .task-x, .task-x:focus-visible { opacity: .8 }
   font: .78rem/1.45 var(--sans); max-height: 62vh; overflow-y: auto; overflow-x: hidden }
 #artifacts-meta { font: .66rem var(--sans); color: var(--muted) }
 .art-list { list-style: none; margin: 0; padding: 0 }
+.art-group + .art-group { margin-top: .15rem }
+.art-ghead { display: block; width: 100%; text-align: left;
+  border: 0; background: none; padding: .4rem 0 .15rem; min-height: 0; cursor: pointer;
+  font: 600 .7rem/1.4 var(--sans); color: var(--muted); overflow-wrap: anywhere }
+.art-ghead:hover { color: var(--accent) }
+.art-ghead .fold-ic { display: inline-block; font-size: .8em; margin-right: .3rem; transition: transform .15s ease }
+.art-group[data-fold="closed"] .art-ghead .fold-ic { transform: rotate(-90deg) }
+.art-gname { color: var(--fg) }
+.art-gcount { font-weight: 400; white-space: pre-wrap }
+.art-divider { margin: .7rem 0 .1rem; padding-top: .45rem; border-top: 1px solid var(--card-line);
+  font: .66rem var(--sans); color: var(--muted); text-transform: uppercase; letter-spacing: .06em }
 .art-row { display: flex; align-items: flex-start; gap: .5rem; padding: .35rem 0;
   border-top: 1px solid var(--card-line); min-width: 0 }
 .art-row:first-child { border-top: 0 }
@@ -897,7 +908,7 @@ li.md-task:hover .task-x, .task-x:focus-visible { opacity: .8 }
   overflow-wrap: anywhere; padding: .1rem 0 }
 a.art-name { color: var(--accent) }
 a.art-name:hover { text-decoration: underline }
-.art-dir, .art-meta { font-size: .68rem; color: var(--muted); overflow-wrap: anywhere }
+.art-meta { font-size: .68rem; color: var(--muted); overflow-wrap: anywhere }
 .art-flag { font-style: italic }
 .art-row[data-state="reviewed"] .art-name, .art-row[data-state="reviewed"] a.art-name { font-weight: 400; color: var(--muted) }
 .art-row[data-file="missing"] .art-name, .art-row[data-file="unserved"] .art-name { color: var(--muted); font-weight: 400 }

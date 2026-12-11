@@ -1,5 +1,9 @@
 # CHANGELOG
 
+## 2026-12-12
+
+- **Council: Artifacts are grouped by folder.** Each folder is a fold heading (its own name; the full path on hover) with "n of m reviewed". A folder is *working* when its path has a `scratch` segment or all its files are screenshots (png, jpg, jpeg, webp) or helper scripts (sh, cjs, mjs, js, py); everything else is a deliverable. Deliverable groups come first and open; working groups follow under one line, "working files · N", each shut by default and showing its file count. The bottom line counts deliverables only. Folds are remembered per chat on that device. The bots' deliverables note now also says to declare every file they tell you about with its own `artifact: <path>` line, in the reply that names it (new bot sessions pick this up; the page needs only a refresh).
+
 ## 2026-12-11
 
 - **Council: an Artifacts view in the side panel.** Beside tasks and agents, a list of every file the chat has made: one row per `artifact: <path>` declared in a bot's reply or an agent's report, newest first, with who declared it and when. It is derived in the page from the chat's own transcript, so it is right after a refresh, on another device and in old chats (a message replayed from disk has no time on record, so it shows only who). A file declared again stays one row, moved to the latest place. A row opens the file through `/files/` in a new tab; a file missing from disk, or outside what `/files/` serves, is shown as such and is not a link. Tick a row when you have reviewed it: the tick is kept on the server with the chat (`.botference/council/artifact-reviews/<chat>.json`) and a file declared again afterwards is unreviewed again. New server routes: `POST /artifacts/check` (stats declared paths through the same path rule as `/files/`) and `GET`/`POST /artifact-reviews`. No badge or counter; the section's own line says "N of M reviewed". A page refresh shows it; the server needs a restart for the two routes.

@@ -428,7 +428,9 @@ def deliverables_note(artifacts_dir: str = "", artifacts_link: str = "") -> str:
            "Deliverables go in `projects/<project-id>/artifacts/` (or "
            "`work/artifacts/` with no project) and reach the user as "
            "`/files/<path from the workspace root>`. ")
-        + "No ad-hoc HTTP servers or tunnels."
+        + "Declare every file you tell the user about with its own "
+        "`artifact: <path>` line, in the reply that names it. "
+        "No ad-hoc HTTP servers or tunnels."
     )
 
 

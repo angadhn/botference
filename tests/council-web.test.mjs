@@ -4120,12 +4120,13 @@ test('artifacts: the list comes from declarations by both bots and by an agent, 
   const by = Object.fromEntries(h.C.artifactRows().map(r => [r.key.split('/').pop(), r.by + (r.summoner ? ':' + r.summoner : '')]));
   assert.deepEqual(by, { 'data.csv': 'agent:claude', 'index.html': 'agent:claude', 'plot.png': 'codex', 'page.html': 'claude' });
   assert.equal(h.rows().length, 4);
-  assert.match(h.rows()[0].querySelector('.art-meta').textContent, /agent · summoned by Claude/);
-  assert.match(h.rows()[2].querySelector('.art-meta').textContent, /^Codex/);
+  const row = name => h.rows().find(r => r.dataset.key.endsWith('/' + name));
+  assert.match(row('data.csv').querySelector('.art-meta').textContent, /agent · summoned by Claude/);
+  assert.match(row('plot.png').querySelector('.art-meta').textContent, /^Codex/);
   assert.equal(h.doc.getElementById('artifacts-sec').hidden, false);
-  assert.match(h.doc.getElementById('artifacts-meta').textContent, /0 of 4 reviewed/);
+  assert.match(h.doc.getElementById('artifacts-meta').textContent, /^0 of 4 reviewed/);
   // each row opens the file through /files/, in a new tab
-  const a = h.rows()[3].querySelector('a.art-name');
+  const a = row('page.html').querySelector('a.art-name');
   assert.equal(a.getAttribute('href'), `/files/${AD}/page.html`);
   assert.equal(a.getAttribute('target'), '_blank');
 });
@@ -4275,4 +4276,55 @@ test('artifacts: /artifacts/check reuses the /files/ path rule; reviews are kept
   r = await post('/artifact-reviews', { chat, path: rel, state: 'unreviewed' });
   assert.deepEqual((await r.json()).reviewed, {});
   assert.deepEqual(await get(chat), {});
+});
+
+test('artifacts: rows are grouped by folder; the kind comes from one pure rule; working groups are shut, counted, and not part of the bottom line (happy-dom)',
+  { skip: HAPPY ? false : 'happy-dom not installed (cd tests && npm install)' }, async t => {
+  const { C } = await mkHarness(t);
+  const K = C.artifactKind;
+  assert.deepEqual([...C.ARTIFACT_GROUP_KINDS], ['deliverable', 'working']);
+  assert.equal(K('projects/p/artifacts/topic/architecture-review', ['a.md', 'b.html']), 'deliverable');
+  assert.equal(K('projects/p/artifacts/topic/history-check-run', ['1.png', '2.jpg', '3.webp']), 'working');
+  assert.equal(K('projects/p/artifacts/topic/geometry-browser-review', ['run-shots.sh', 'x.mjs', 'y.py', 'z.cjs', 'w.js']), 'working');
+  assert.equal(K('projects/p/artifacts/topic/mixed', ['a.png', 'report.md']), 'deliverable');
+  assert.equal(K('scratch/chat/x/browser', ['a.md']), 'working');
+  assert.equal(K('work/scratch/y', ['a.html']), 'working');
+  assert.equal(K('work/artifacts', ['a.png']), 'working');
+  assert.equal(K('work/artifacts', ['a.pdf']), 'deliverable');
+  assert.deepEqual([...C.artifactGroupNames(['a/topic/review', 'b/topic/review', 'c/other'])], ['a/topic/review', 'b/topic/review', 'other']);
+});
+
+test('artifacts: group order, per-group counts, the "working files" total, fold defaults and the refused fold move (happy-dom)',
+  { skip: HAPPY ? false : 'happy-dom not installed (cd tests && npm install)' }, async t => {
+  const T = 'projects/p/artifacts/topic';
+  const files = [];
+  for (let i = 1; i <= 5; i++) files.push(`${T}/architecture-review/doc${i}.md`);
+  for (let i = 1; i <= 3; i++) files.push(`${T}/powered-settlement/doc${i}.md`);
+  for (let i = 1; i <= 4; i++) files.push(`${T}/history-check-run/s${i}.png`);
+  files.push(`${T}/geometry-browser-review/run-shots.sh`, 'scratch/c1/browser/a.png', `${T}/gone/missing.md`);
+  const h = await mkArtifactHarness(t, files.filter(f => !f.includes('/gone/')));
+  for (const f of files) h.said('claude', `artifact: ${f}`);
+  await h.settle();
+  const groups = [...h.doc.querySelectorAll('#artifacts-body .art-ghead')].map(g => g.textContent);
+  assert.deepEqual(groups, [
+    '▾gone · 0 of 1 reviewed', '▾powered-settlement · 0 of 3 reviewed', '▾architecture-review · 0 of 5 reviewed',
+    '▾browser · 1 file', '▾geometry-browser-review · 1 file', '▾history-check-run · 4 files']);
+  // deliverables first; working groups under one line that states the total
+  assert.equal(h.doc.querySelector('.art-divider').textContent, 'working files · 6');
+  // the bottom line counts deliverables only (9 documents)
+  assert.equal(h.doc.getElementById('artifacts-meta').textContent, '0 of 9 reviewed');
+  // working groups are shut by default (no rows drawn), deliverables open
+  assert.equal(h.doc.querySelectorAll('.art-group[data-kind="working"][data-fold="closed"]').length, 3);
+  assert.equal(h.rows().length, 9);
+  // opening one: kept, and its rows can be opened and ticked
+  const head = h.doc.querySelector('.art-ghead[data-kind="working"]');
+  head.click();
+  assert.equal(h.rows().length, 10);
+  assert.equal(h.doc.getElementById('artifacts-meta').textContent, '0 of 9 reviewed');
+  assert.equal(h.C.artifactFold(head.dataset.dir, 'working'), 'open');
+  // the fold moves through one function that refuses an illegal move
+  assert.equal(h.C.setArtifactFold(head.dataset.dir, 'working', 'open'), false, 'already open');
+  assert.equal(h.C.setArtifactFold(head.dataset.dir, 'working', 'ajar'), false);
+  assert.equal(h.C.setArtifactFold(head.dataset.dir, 'working', 'closed'), true);
+  assert.deepEqual([...h.C.ARTIFACT_FOLDS], ['open', 'closed']);
 });
