@@ -174,6 +174,19 @@ def stage_attachments(attachments: list[dict]) -> tuple[list[str], list[str]]:
 # ── Input parsing ──────────────────────────────────────────
 
 
+# Who answers first when a turn goes to both bots. A frontend may fix it
+# ("claude", "codex") or ask for "alternate"; nothing said keeps Claude first.
+FIRST_REPLY = ("claude", "codex", "alternate")
+
+
+def resolve_first(first: Optional[str], last: str) -> str:
+    """The bot that opens an @all turn. "alternate" flips from *last* (who
+    opened this chat's previous @all turn; "" for its first, which Claude opens)."""
+    if first == "alternate":
+        return "codex" if last == "claude" else "claude"
+    return "codex" if first == "codex" else "claude"
+
+
 class InputKind(Enum):
     MESSAGE = "message"
     PROJECTS = "projects"
@@ -1822,6 +1835,7 @@ class Botference:
         # per chat, because agreement between two bots reasoning from one
         # context is the failure it exists to catch — and it costs one turn.
         self.verify_enabled: bool = False  # on request: /verify on
+        self._last_first: str = ""  # who opened this chat's last @all turn
         self.session_id = str(uuid.uuid4())
         self.created_at = iso_now()
         self.updated_at = self.created_at
@@ -2544,6 +2558,8 @@ class Botference:
             # non-default in this payload keeps: a chat that never touched
             # /verify costs nothing on disk and needs no migration.
             **({"verify": True} if self.verify_enabled else {}),
+            # who opened the last @all turn, so "alternate" survives a restart
+            **({"last_first": self._last_first} if self._last_first else {}),
             # What has been lassoed into this chat. Written only when there is
             # something, so a chat that never used it costs nothing on disk and
             # no session written before this needs migrating.
@@ -2813,6 +2829,8 @@ class Botference:
             # absent means off: the turn runs only in a chat where the owner
             # asked for it with /verify on
             self.verify_enabled = payload.get("verify") is True
+            lf = payload.get("last_first")
+            self._last_first = lf if lf in ("claude", "codex") else ""
             # A resumed chat keeps what was lassoed into it — that is the whole
             # point of it being on the record rather than in memory. The last
             # search's OFFERS are not restored: they were a menu, not a fact.
@@ -6218,8 +6236,10 @@ class Botference:
         )
         # a frontend may say who answers first on an @all turn (the browser
         # plugin alternates by default); nothing said keeps Claude first
-        if route == "@all" and first == "codex":
-            targets = ["codex", "claude"]
+        if route == "@all":
+            targets = [resolve_first(first, self._last_first)]
+            targets.append("codex" if targets[0] == "claude" else "claude")
+            self._last_first = targets[0]
 
         last_speaker: Optional[str] = None
         last_resp: Optional[AdapterResponse] = None
@@ -7298,6 +7318,7 @@ class Botference:
             "_persisted_activity": (0, ""),
             "router": AutoRouter(),
             "verify_enabled": False,
+            "_last_first": "",
             "_room_history": [],
             "_video_no_key_told": False,
             "_last_watched_url": "",

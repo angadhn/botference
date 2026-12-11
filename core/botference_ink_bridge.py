@@ -30,7 +30,7 @@ from cli_adapters import (
     planner_write_roots_for_env,
 )
 from paths import BotferencePaths
-from botference import Botference, WritePermissionRequest, get_completion_context
+from botference import FIRST_REPLY, Botference, WritePermissionRequest, get_completion_context
 from room_prompts import claude_style_contract
 from ui_types import ProjectPanelState, StatusSnapshot
 from render_blocks import parse_render_blocks
@@ -982,7 +982,7 @@ async def main() -> None:
             turn_queue.submit(
                 text, attachments,
                 watch=watch if isinstance(watch, str) else None,
-                first=first if first in ("claude", "codex") else None,
+                first=first if first in FIRST_REPLY else None,
             )
             continue
 

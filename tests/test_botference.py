@@ -7482,3 +7482,18 @@ class TestRemovedPlanFlow:
         assert any(t.startswith("Resumed session") for s, t in ui.room_entries)
         saved = c._session_payload()
         assert not {"mode", "lead", "writer_votes"} & set(saved)
+
+
+class TestFirstReply:
+    def test_alternate_flips_from_whoever_opened_last(self):
+        from botference import resolve_first
+        assert resolve_first("alternate", "") == "claude"
+        assert resolve_first("alternate", "claude") == "codex"
+        assert resolve_first("alternate", "codex") == "claude"
+
+    def test_fixed_and_unsaid_keep_their_meaning(self):
+        from botference import resolve_first
+        assert resolve_first("codex", "codex") == "codex"
+        assert resolve_first("claude", "claude") == "claude"
+        assert resolve_first(None, "claude") == "claude"
+        assert resolve_first("sideways", "claude") == "claude"

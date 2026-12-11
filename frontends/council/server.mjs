@@ -423,7 +423,8 @@ export class Bridge {
       attachments: attachments.map(a => ({ ...a, url: uploadUrl(a.path) })),
     });
     // the bridge gets exactly the Ink schema — {id, path, type} — no name
-    this.send({ type: 'input', text, attachments: attachments.map(({ id, path: p, type }) => ({ id, path: p, type })) });
+    // a turn to both bots: they take turns going first (the controller keeps count per chat)
+    this.send({ type: 'input', text, first: 'alternate', attachments: attachments.map(({ id, path: p, type }) => ({ id, path: p, type })) });
   }
   subscriberCount() { return this.clients.size + this.wsClients.size; }
   setPhase(to) {
