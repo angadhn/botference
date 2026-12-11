@@ -407,9 +407,12 @@ def subagents_note(model: str) -> str:
 # Said to the room and to every summoned agent: the owner reviews what is made,
 # so each extra file is extra reading.
 FEW_FILES_RULE = (
-    "Make few files. Put related material in one file and extend an existing "
-    "file before starting another; a second file needs a reason the user would "
-    "accept. Keep check screenshots and scratch out of the artifacts folder "
+    "Do not keep adding files. Before you make one, look at what this chat has "
+    "already made, and update, extend or tighten an existing file instead. A "
+    "new file is for a new deliverable the user asked for, not for another "
+    "pass at the same subject. When several files cover one subject, merge "
+    "them into one and delete the rest. Write tersely: the user reads every "
+    "file. Keep check screenshots and scratch out of the artifacts folder "
     "unless the user asks to see them."
 )
 
