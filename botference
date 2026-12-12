@@ -298,7 +298,7 @@ ensure_ink_ui_dist() {
 # ── The chat: Claude + Codex in the Ink TUI, or the Council web app ──
 CLAUDE_MODEL_RESOLVED=$(resolve_model "plan")
 resolve_model_and_effort "$CLAUDE_MODEL_RESOLVED" "plan"
-OPENAI_MODEL="${OPENAI_MODEL:-gpt-6-astra}"
+OPENAI_MODEL="${OPENAI_MODEL:-gpt-6.3-astra}"
 OPENAI_REASONING_EFFORT="${OPENAI_REASONING_EFFORT:-medium}"
 
 PROMPT=""

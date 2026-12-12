@@ -382,8 +382,8 @@ Options:
   --help, -h        Show this help and exit
 
 Supported models:
-  claude-fable-5-2      Anthropic Fable 5.2 (1M context; $8/$40 per MTok, 20% below 5.1)
-  claude-fable-5-1      Anthropic Fable 5.1 (1M context; default Claude participant)
+  claude-fable-5-2      Anthropic Fable 5.2 (1M context; $8/$40 per MTok, 20% below 5.1; default Claude participant)
+  claude-fable-5-1      Anthropic Fable 5.1 (1M context)
   claude-fable-5        Anthropic Fable 5   (1M context)
   claude-opus-5-5       Anthropic Opus 5.5  (1M context; Fable-5.1-class at ~40% lower cost; default effort medium)
   claude-opus-5         Anthropic Opus 5    (1M context)
@@ -392,7 +392,8 @@ Supported models:
   claude-opus-4-6       Anthropic Opus 4.6  (1M context)
   claude-sonnet-4-6     Anthropic Sonnet 4.6 (1M context)
   claude-haiku-4-5      Anthropic Haiku 4.5  (200k context)
-  gpt-6-astra           OpenAI GPT-6 Astra   (1.05M context; default Codex participant)
+  gpt-6.3-astra         OpenAI GPT-6.3 Astra (default Codex participant; effort low..max, ultra)
+  gpt-6-astra           OpenAI GPT-6 Astra   (1.05M context)
   gpt-6-sol             OpenAI GPT-6 Sol     (1.05M context; large; effort low..max, ultra)
   gpt-6-luna            OpenAI GPT-6 Luna    (1.05M context; small, cheapest; effort low..max)
   gpt-5.6-sol           OpenAI GPT-5.6 Sol   (1.05M context)
@@ -414,11 +415,11 @@ Model resolution order:
   1. --anthropic-model flag
   2. ANTHROPIC_MODEL env var
   3. The "plan" entry's model in context-budgets.json
-  4. Default: claude-fable-5-1 (falls back to claude-opus-5 on credit errors)
+  4. Default: claude-fable-5-2 (falls back to claude-opus-5 on credit errors)
 
 Environment variables:
   ANTHROPIC_MODEL          Global Anthropic model override (same as --anthropic-model)
-  OPENAI_MODEL           OpenAI participant model (default: gpt-6-astra)
+  OPENAI_MODEL           OpenAI participant model (default: gpt-6.3-astra)
   OPENAI_REASONING_EFFORT Codex participant reasoning effort in planner sessions (default: medium; low|medium|high|xhigh|max|ultra)
   BOTFERENCE_HOME          Path to botference framework install
   BOTFERENCE_PROJECT_DIR_NAME Project-local state directory slug/name (default: botference)

@@ -158,7 +158,7 @@ def _load_budgets(botference_home: Path | None) -> dict:
 
 
 def builder_spec(summoner: str, botference_home: Path | None = None, *,
-                 task: str = "build", codex_model: str = "gpt-6-astra") -> dict:
+                 task: str = "build", codex_model: str = "gpt-6.3-astra") -> dict:
     """Which agent to run for a summon from *summoner*.
 
     ``context-budgets.json`` may carry::

@@ -99,7 +99,9 @@ BUILTIN: tuple[ModelEntry, ...] = (
     _m("claude-sonnet-4-6", "claude", 1_000_000, (3.0, 15.0, 0.3, 3.75)),
     _m("claude-haiku-4-5", "claude", 200_000, (0.8, 4.0, 0.08, 1.0)),
     _m("gpt-5-latest", "codex", 272_000),
-    _m("gpt-6-astra", "codex", 1_050_000),    # default Codex participant since 2026-09-04
+    # GPT-6.3 Astra: default Codex participant since 2026-12-12 (272k window as the Codex CLI reports it; efforts low..ultra)
+    _m("gpt-6.3-astra", "codex", 272_000),
+    _m("gpt-6-astra", "codex", 1_050_000),    # default Codex participant 2026-09-04 to 2026-12-12
     _m("gpt-6-sol", "codex", 1_050_000),      # GPT-6 Sol (2026-09-22): large; efforts low..max + ultra
     _m("gpt-6-luna", "codex", 1_050_000),     # GPT-6 Luna (2026-09-22): small; efforts low..max
     _m("gpt-5.6-sol", "codex", 1_050_000),

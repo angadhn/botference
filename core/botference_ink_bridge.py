@@ -844,11 +844,11 @@ async def main() -> None:
     import argparse
 
     parser = argparse.ArgumentParser(description="botference ink bridge")
-    parser.add_argument("--anthropic-model", default="claude-fable-5-1")
+    parser.add_argument("--anthropic-model", default="claude-fable-5-2")
     # Both participants run at medium effort by default — explicit rather
     # than trusting each CLI's own default to stay "medium" forever.
     parser.add_argument("--claude-effort", default="medium")
-    parser.add_argument("--openai-model", default="gpt-6-astra")
+    parser.add_argument("--openai-model", default="gpt-6.3-astra")
     parser.add_argument("--openai-effort", default="medium")
     parser.add_argument("--system-prompt-file", required=True)
     parser.add_argument("--task-file", required=True)

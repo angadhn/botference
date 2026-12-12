@@ -1021,7 +1021,7 @@ def _stream_json_user_message(text: str) -> bytes:
 class ClaudeAdapter:
     """Wraps `claude -p` with session continuity via --session-id / --resume."""
 
-    def __init__(self, model: str = "claude-fable-5-1",
+    def __init__(self, model: str = "claude-fable-5-2",
                  tools: Optional[list] = None,
                  effort: str = "",
                  timeout: Optional[int] = None,
@@ -1427,7 +1427,7 @@ class ClaudeInteractiveTmuxAdapter:
 
     abort_all_on_startup_failure = True
 
-    def __init__(self, model: str = "claude-fable-5-1",
+    def __init__(self, model: str = "claude-fable-5-2",
                  tools: Optional[list] = None,
                  effort: str = "",
                  timeout: Optional[int] = None,
@@ -1883,7 +1883,7 @@ class ClaudeInteractiveTmuxAdapter:
 class CodexAdapter:
     """Wraps `codex exec` with session continuity via thread_id resume."""
 
-    def __init__(self, model: str = "gpt-6-astra",
+    def __init__(self, model: str = "gpt-6.3-astra",
                  sandbox: str = "read-only",
                  cwd: str = "",
                  add_dirs: Optional[list[str]] = None,

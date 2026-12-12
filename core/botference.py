@@ -4002,7 +4002,7 @@ class Botference:
         """One build agent, start to report. Returns (label, status)."""
         task = summon.builder_task(brief)
         spec = summon.builder_spec(summoner, self.paths.botference_home, task=task,
-                                   codex_model=getattr(self.codex, "model", "gpt-6-astra"))
+                                   codex_model=getattr(self.codex, "model", "gpt-6.3-astra"))
         self._summon_seq += 1
         agent_id = f"{self.session_id}:agent:{self._summon_seq}"
         label = summon.builder_label(spec)
@@ -6142,7 +6142,7 @@ class Botference:
         """If Claude reported a credit/billing exhaustion, tell the user how to
         fall back to the cheaper Claude Opus 5.
 
-        The default Claude participant is Fable 5.1, which bills at a premium; when
+        The default Claude participant is Fable 5.2, which bills at a premium; when
         its credit balance runs out the raw CLI error is opaque, so surface the
         exact switch command instead. Suppressed once already on Opus 5 (a bare
         balance problem there needs a top-up, not a model switch).

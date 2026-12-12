@@ -82,7 +82,7 @@ OLD_CONTEXT_WINDOWS = {
     "claude-opus-5": 1_000_000, "claude-opus-4-8": 1_000_000,
     "claude-opus-4-6": 1_000_000, "claude-opus-4-7": 1_000_000,
     "claude-sonnet-4-6": 1_000_000, "claude-haiku-4-5": 200_000,
-    "gpt-5-latest": 272_000, "gpt-6-astra": 1_050_000, "gpt-6-sol": 1_050_000,
+    "gpt-5-latest": 272_000, "gpt-6.3-astra": 272_000, "gpt-6-astra": 1_050_000, "gpt-6-sol": 1_050_000,
     "gpt-6-luna": 1_050_000, "gpt-5.6-sol": 1_050_000, "gpt-5.6-terra": 1_050_000,
     "gpt-5.6-luna": 1_050_000, "gpt-5.5": 258_000, "gpt-5.4": 272_000,
     "gpt-4o": 128_000, "gpt-4o-mini": 128_000, "o3": 200_000, "o4-mini": 200_000,
@@ -387,7 +387,7 @@ class TestMerge:
         write(claude, _claude_file([_claude_model("claude-sonnet-5-5")]))
         write(codex, _codex_file([_codex_model("gpt-6.1-sol", 1)]))
         src = Path(binkb.__file__).read_text(encoding="utf-8")
-        assert 'parser.add_argument("--openai-model", default="gpt-6-astra")' in src
+        assert 'parser.add_argument("--openai-model", default="gpt-6.3-astra")' in src
 
     def test_unreadable_source_keeps_todays_order(self, sources):
         claude, codex, write = sources
