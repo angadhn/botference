@@ -448,3 +448,55 @@ test('a store of layout 3 (the engine before this change wrote it) keeps working
   assert.ok(v.older.length >= 2);
   assert.deepEqual(invariants(w, A), []);
 });
+
+test('a blyg newly followed while the Feed holds more unread posts than the target still brings in its newest five; the older ones wait in its queue', async () => {
+  const w = world();
+  publish(w.web.add(A, { title: 'Alpha' }), 30);
+  publish(w.web.add(B, { title: 'Beta' }), 20);
+  const settings = { following_unread_target: 50 };
+  const e = hosted(w, settings);
+  await e.follow(A);
+  await sweep(w, e);
+  settings.following_unread_target = 3; // the owner has 30 unread, ten times the target
+  await e.follow(B);
+  const r = await sweep(w, e);
+  assert.equal(r.new, 5);
+  const beta = Object.values(feedDoc(w, B).items).map(i => num(i.title));
+  assert.deepEqual(beta.sort((a, b) => b - a), [20, 19, 18, 17, 16]);
+  assert.equal(w.store.peek('ledger', N(B)).queue.length, 15, 'the rest is queued, as backfill');
+});
+// a blyg newly followed while the Feed is over its target (30 unread against a target of 3), with B's 20 posts to come
+async function crowdedWorld() {
+  const w = world();
+  publish(w.web.add(A, { title: 'Alpha' }), 30);
+  publish(w.web.add(B, { title: 'Beta' }), 20);
+  const settings = { following_unread_target: 50 };
+  const e = hosted(w, settings);
+  await e.follow(A);
+  await sweep(w, e);
+  settings.following_unread_target = 3;
+  return { w, e };
+}
+test('a blyg whose first posts are all unusable: the fresh loop stops after three, they are remembered and not asked for again', async () => {
+  const { w, e } = await crowdedWorld();
+  const real = w.web.get;
+  const isBroken = u => String(u).startsWith(B) && !String(u).endsWith('index.json') && !String(u).endsWith('blyg.json');
+  w.web.get = async (u, o) => (isBroken(u) ? { status: 200, url: String(u), contentType: 'application/json', text: 'not json at all' } : real(u, o));
+  await e.follow(B);
+  const r = await sweep(w, e);
+  assert.deepEqual([r.refused, r.deferred, r.fresh_failing], [3, 2, 1], 'the fresh loop stops after freshFailuresPerRun; the other two wait');
+  assert.equal(Object.keys(w.store.peek('ledger', N(B)).bad).length, 3);
+  w.web.requests.length = 0;
+  await sweep(w, e);
+  assert.equal(w.web.requests.filter(isBroken).length, 0, 'nothing is asked for again (the back-off and the remembered ids)');
+});
+test('a refollow that kept its ledger does not bring back the posts that were read, while the Feed is over its target', async () => {
+  const { w, e } = await crowdedWorld();
+  await e.follow(B);
+  await sweep(w, e);
+  await e.tickMany(Object.values(feedDoc(w, B).items).map(i => i.key));
+  await e.unfollow(B);
+  await e.follow(B);
+  await sweep(w, e);
+  assert.equal(Object.keys(feedDoc(w, B)?.items || {}).length, 0);
+});

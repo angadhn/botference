@@ -471,6 +471,8 @@ export const LIMITS = Object.freeze({
   indexEntries: 20000,        // more entries than this in one index are not read
   docsPerBlygRun: 50,         // item documents fetched for one blyg in one run
   freshShareMin: 5,           // fresh documents per blyg per run: min(docsPerBlygRun, max(freshShareMin, run requests / blygs due))
+  firstPosts: 5,              // a blyg that never held or archived a post brings in its newest this many as FRESH, whatever the unread
+                              // count (the rest is backfill); bounded by the same fresh share, budget and back-off as any fresh post
   freshFailuresPerRun: 3,     // failed fresh fetches (missing, unusable, host trouble) after which a blyg's fresh loop stops for the
                               // run, and its fresh posts wait (FRESH_MODES failing, back-off backoffMs doubling up to backoffMaxMs)
   followMax: 500,             // blygs followed
@@ -2519,7 +2521,7 @@ export function createFollowing({ file, store = fileStore(file), get = netGet, n
    * the apply on what is stored then): drops what the index no longer lists, marks withdrawals, and sorts every entry into what
    * to fetch. → { led, updates, fresh, archived, backfill, left, paused, waiting }.
    */
-  function indexPass(b, head, cfg) {
+  function indexPass(b, head, cfg, crowded = false) {
     const st = load();
     const led = ledgerFor(b.origin);
     const readAt = head.readAt;
@@ -2539,7 +2541,14 @@ export function createFollowing({ file, store = fileStore(file), get = netGet, n
     const paused = led.backfill === 'paused_bad_documents';
     // FRESH or BACKFILL is decided from dates the Hub stored itself (the blyg's seen-until), never from the index's order (finding 6)
     led.seen_until = Math.max(led.seen_until || 0, ...itemsOf(b.origin).map(i => stamp(i.created, i.fetched_at)).filter(t => t > 0), 0);
-    const isFresh = e => { const c = Date.parse(e.created); return led.seen_until > 0 && Number.isFinite(c) && c > led.seen_until && c <= readAt + LIMITS.skewMs; };
+    // A blyg that has never held or archived a post (seen-until 0, no archived id: both stored) has no "newer than", so all of it is
+    // backfill, which waits while the Feed is at its target: a newly followed blyg would show nothing. So, when the Feed is at its
+    // target (`crowded`, the plan's), its newest few entries count as fresh. Once one is held, seen-until is set and this is empty;
+    // ids marked bad or gone are skipped before this is asked, so they are not fetched again; a paused blyg stays paused.
+    const timely = e => { const c = Date.parse(e.created); return Number.isFinite(c) && c <= readAt + LIMITS.skewMs; };
+    const firstIds = new Set(crowded && !paused && led.seen_until === 0 && led.ids.length === 0
+      ? entries.filter(e => e.kind !== 'withdrawn' && timely(e)).slice(0, LIMITS.firstPosts).map(e => e.id) : []);
+    const isFresh = e => firstIds.has(e.id) || (led.seen_until > 0 && timely(e) && Date.parse(e.created) > led.seen_until);
     const plan = { b, led, updates: [], fresh: [], archived: [], backfill: [], restore: [], left: 0 };
     const marks = threadMarks(entries.filter(e => e.kind === 'thread' && !st.items[identOf(b.origin, e.id)] && !archivedIds.has(e.id)));
     const awaitsOf = e => { const t = nearThreads(marks, Date.parse(e.created))[0]; return t ? t.id : ''; };
@@ -2684,7 +2693,7 @@ export function createFollowing({ file, store = fileStore(file), get = netGet, n
       if (!b || b.epoch !== b0.epoch) return null;
       applyHead(b, head, snapT);
       if (head.kind !== 'ok') return { b: copy(b), plan: null };
-      const plan = indexPass(b, head, cfg);
+      const plan = indexPass(b, head, cfg, run.unread >= cfg.following_unread_target);
       return { b: copy(b), plan, block: editBlock(o, {}, cfg, g), unread: unreadOf(o), total: totalItems(), mode: plan.led.backfill };
     }, { write: false, docs });
     if (!snap) { tally.aborted++; return null; }
