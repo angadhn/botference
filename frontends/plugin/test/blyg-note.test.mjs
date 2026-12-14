@@ -121,6 +121,13 @@ test('the page title a response records is the page\'s text made plain: one line
   assert.ok(!/title:/.test(make({ ...page, export_response: 'not-a-response' }, page.threads).text));
 });
 
+test('a renamed page\'s post answers it under the owner\'s name, still cleaned; clearing the rename gives the scraped title back', () => {
+  const w = webPage([thread('t1', 'x', 'y')], { export_response: 'response', article_meta: { title: 'two words' } });
+  assert.equal(N.stubOfPage({ ...w, custom_title: '  The Real <Title>\n here ' }).title, 'The Real Title here');
+  assert.equal(N.stubOfPage({ ...w, custom_title: null }).title, 'two words');
+  assert.equal(N.stubOfPage({ ...w, custom_title: '  ' }).title, 'two words');
+});
+
 test('a post\'s one target: the same for every version read and every title the page had; none when not a response', () => {
   const t = [thread('t1', 'x', 'y')];
   const w = webPage(t, { export_response: 'response' });

@@ -46,6 +46,7 @@ import { writeJson, readJson } from './fsjson.mjs';
 import { chapterOf } from './chapter-label.mjs';
 import { sha, promptsChangelog, withPrompts } from './hub-posts.mjs';
 import { validateHome, filenameFor, draftsUrlFor, minimalEnv } from './blyg-home.mjs';
+import { ownNameOf } from './note-quotes.mjs';
 import { DEFAULT_TEMPLATE, DEFAULT_PROMPTS, PROMPT_MODES, promptsFactsOf, ESCAPES, DEFAULT_ESCAPE, blygKeyLines, renderFront, ownText, quoteBlock, isPublishableMsg, slugOf, uniqueSlug, newBlygId, dayOf, yamlString, clean } from './blyg-note.mjs';
 
 /** Where a comment goes, one named list; the choice is ONE field per document (`where`), changed only by setWhere. '' (never chosen): `notes` once
@@ -278,7 +279,7 @@ export function createLibraryNotes({ store, home = () => { const v = validateHom
     next.finally(() => { if (queues.get(key) === next) queues.delete(key); }).catch(() => {});
     return next;
   }
-  const docTitle = page => oneLine((page.article_meta && page.article_meta.title) || page.title || '');
+  const docTitle = page => oneLine(ownNameOf(page));
   const rec = (all, key, page) => ({ refused: [], where: '', phase: 'draft', ours: '', release: null, published: null, stale: [],
     ...(all[key] || { file: '', id: '', slug: '', title: defaultTitle(docTitle(page)), entries: [], pending: [] }) });
   const rel = (S, name) => path.relative(S.top, path.join(S.folder, name));

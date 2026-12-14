@@ -223,6 +223,10 @@ export function readVersion(page, item) {
 // ---- small pieces ---------------------------------------------------------------
 const blockquote = q => String(q || '').split('\n')
   .map(l => (l.trim() ? `> ${l}` : '>')).join('\n');
+// The name of a page as its owner knows it, for anything the owner publishes or drafts: their own rename (`custom_title`) first,
+// then the document's own title (`article_meta.title`), then the scraped one (`title`). Unsanitised: each writer cleans it its way.
+export const ownNameOf = page => String((page && page.custom_title) || '').trim()
+  || (page && page.article_meta && page.article_meta.title) || (page && page.title) || '';
 // Where the passage came from, when the document has somewhere to come from:
 // a PDF's page number, or the heading it sat under and which copy of the
 // words it was. Rides inside the blockquote as its attribution line.
@@ -232,7 +236,7 @@ const blockquote = q => String(q || '').split('\n')
 export const bookCiteOf = page => {
   if (!page || page.kind !== 'book') return null;
   const meta = page.article_meta || {};
-  const title = String(meta.title || page.title || '').replace(/\s+/g, ' ').trim();
+  const title = String(ownNameOf(page)).replace(/\s+/g, ' ').trim();
   const author = String(meta.author || '').replace(/\s+/g, ' ').trim();
   return title || author ? { title, author } : null;
 };

@@ -287,3 +287,14 @@ test('slugFor: the name of the running note, reserved before the note exists, ta
   assert.equal(r.file, 'notes-on-slug-book-2.md', 'the note takes the reserved name');
   assert.equal(n.slugFor(k), 'notes-on-slug-book-2');
 });
+
+test('the owner\'s rename of a document names its default note; clearing it goes back to the document\'s own title', () => {
+  const url = 'bfp-pdf://text/' + '7a'.repeat(32);
+  store.upsertPage({ url, title: 'two words', kind: 'pdf', article_meta: { title: 'two words' } });
+  const n = mk(), key = store.pageKey(url);
+  assert.equal(n.status(key).title, 'Notes on two words');
+  store.renamePage(url, '  A Proper Name ');
+  assert.equal(n.status(key).title, 'Notes on A Proper Name');
+  store.renamePage(url, '');
+  assert.equal(n.status(key).title, 'Notes on two words');
+});

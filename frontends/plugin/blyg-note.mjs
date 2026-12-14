@@ -32,7 +32,7 @@ import { withRuns } from './export.mjs';
 import { FIGURE_PATH_RE } from './tk-figures.mjs';
 import { ownerTyped, AGENT_TEXT_MODES, READER_HAND_MODES, generatedLines, studioInstruction, handOf } from './tkgaps.mjs';
 import { urlRefusal } from './netguard.mjs';
-import { bookCiteOf, citationText, escapePassageLine, byReference, labelOf, readVersion, responseOf, RESPONSE_MODES, canRespond, TK_MARK } from './note-quotes.mjs';
+import { ownNameOf, bookCiteOf, citationText, escapePassageLine, byReference, labelOf, readVersion, responseOf, RESPONSE_MODES, canRespond, TK_MARK } from './note-quotes.mjs';
 
 const Grammar = createRequire(import.meta.url)('./extension/tkgrammar.js');
 
@@ -939,7 +939,7 @@ export function stubOfPage(page, { implicit = true } = {}) {
   const webPage = isWebUrl(page.url) ? safeWebUrl(page.url) : '';
   if (!webPage) return null;
   const meta = page.article_meta || {};
-  const title = pageTitleOf({ title: meta.title || page.title });
+  const title = pageTitleOf({ title: ownNameOf(page) });
   const author = pageTitleOf({ title: meta.author });
   const published = typeof meta.published === 'string' && /^\d{4}-\d{2}-\d{2}(?:T.*)?$/.test(meta.published) ? meta.published : '';
   return { url: webPage, ...(title ? { title } : {}), ...(author ? { author } : {}), ...(published ? { published } : {}) };
