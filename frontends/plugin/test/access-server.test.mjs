@@ -17,6 +17,9 @@ import { fileURLToPath } from 'node:url';
 import { createHarness, request, GET, POST, FORM, sleep } from './harness.mjs';
 import { makeKey, mint, keyServer, TEAM, AUD, OWNER, ADA, NOBODY, EXT_ID } from './access-fake.mjs';
 import { ROUTES as FOLLOWING_ROUTES } from '../following.mjs';
+import crypto from 'node:crypto';
+import { main as hubLinkCli } from '../hub-link-cli.mjs';
+import * as HubLink from '../hub-link.mjs';
 
 const TEST = path.dirname(fileURLToPath(import.meta.url));
 const SERVER = path.join(TEST, '..', 'server.mjs');
@@ -194,6 +197,40 @@ try {
       assert.equal(ok.status, 303); assert.match(ok.headers['set-cookie'].join(';'), /Max-Age=0/);
     }
     assert.equal((await request(A.base, 'POST', '/signout', undefined, REMOTE)).status, 404, 'access mode has no sign-out of its own');
+  });
+
+  await test('the Hub\'s signed calls reach /hub-link/ in access mode whatever Access token (a service token, a person\'s, none) rides with them, and open nothing else', async () => {
+    // the Hub function is not a person: through Access it carries a SERVICE token (or, past a bypass rule, none). /hub-link/ is judged by
+    // its own signature before the sign-in gate, in every mode; everything else still refuses a service token (403) and no token (401)
+    const out = [];
+    assert.equal(hubLinkCli(['pair', '--hub', 'https://blog.example.com', '--publish', 'drafts-only', '--companion', 'https://annotations.example'], { dir: A.h.SECRETS, say: s => out.push(s) }), 0, out.join('\n'));
+    const keyFile = JSON.parse(fs.readFileSync(path.join(A.h.SECRETS, 'hub-link.json'), 'utf8'));
+    const ping = async extra => {
+      const text = JSON.stringify({});
+      const sig = HubLink.signedHeaders(keyFile, '/hub-link/ping', text);
+      return request(A.base, 'POST', '/hub-link/ping', {}, { ...REMOTE, ...sig, ...extra });
+    };
+    for (const [name, extra] of [['a service token', T.service()], ['a person\'s token', T.owner()], ['no token', {}]]) {
+      const r = await ping(extra);
+      assert.equal(r.status, 200, `${name}: ${r.body}`);
+      assert.equal(r.json.ok, true, name);
+    }
+    const unsigned = await request(A.base, 'POST', '/hub-link/ping', {}, { ...REMOTE, ...T.service() });
+    assert.equal(unsigned.status, 401, 'a service token alone is not the Hub: the signature is');
+    const sig = HubLink.signedHeaders(keyFile, '/pages', '');
+    assert.equal((await request(A.base, 'GET', '/pages', undefined, { ...REMOTE, ...T.service(), ...sig })).status, 403, 'a service token opens nothing else');
+    assert.equal((await request(A.base, 'GET', '/pages', undefined, { ...REMOTE, ...sig })).status, 401);
+  });
+
+  await test('the review hub\'s approved-device cookie is the owner in password mode and nothing in access mode (the Access login is the one way in)', async () => {
+    const secret = crypto.randomBytes(24).toString('hex');
+    const exp = String(Date.now() + 3600_000), id = 'abcd1234';
+    const mac = crypto.createHmac('sha256', secret).update(`${exp}.${id}`).digest('hex');
+    const cookie = `hub_device=${encodeURIComponent(`${exp}.${id}.${mac}`)}`;
+    for (const r of [P, A]) fs.writeFileSync(path.join(r.h.SECRETS, '.review-hub-device-secret'), secret);
+    assert.equal((await GET(P.base, '/whoami', { ...REMOTE, cookie })).json.owner, true, 'password mode: as before');
+    assert.equal((await GET(A.base, '/whoami', { ...REMOTE, cookie })).status, 401);
+    assert.equal((await GET(A.base, '/whoami', { ...REMOTE, cookie, ...T.owner() })).json.owner, true, 'with the Access login the owner is the owner');
   });
 
   await test('local requests on the loopback stay the owner in every mode and never ask for a token', async () => {
