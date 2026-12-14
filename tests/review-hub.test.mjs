@@ -35,11 +35,12 @@ function freePort() {
 // raw request against the hub with full control of the Host header (the hub
 // routes on it); remote callers are simulated with tunnel headers, exactly
 // like real cloudflared traffic arriving on the loopback hop
-function req(port, { method = 'GET', url = '/', host, ip, body, cookie } = {}) {
+function req(port, { method = 'GET', url = '/', host, ip, body, cookie, token } = {}) {
   return new Promise((resolve, reject) => {
     const headers = { host: host || 'localhost' };
     if (ip) { headers['cf-connecting-ip'] = ip; headers['cf-ray'] = 'test'; }
     if (cookie) headers.cookie = cookie;
+    if (token) headers['cf-access-jwt-assertion'] = token;
     if (body) headers['content-type'] = 'application/x-www-form-urlencoded';
     const r = http.request({ host: '127.0.0.1', port, path: url, method, headers }, res => {
       let text = '';
@@ -1067,5 +1068,97 @@ describe('hub: engine freshness and companion discovery', () => {
     } finally {
       await new Promise(r => srv.close(r));
     }
+  });
+});
+
+// ══ Cloudflare Access sign-in: one login for the owner, no second prompt ══
+describe('hub access mode — a valid Access token for an owner email is the owner', () => {
+  let hubA, portH, portP, paper, keys, key, other, dir;
+  let acc;
+  const nowS = () => Math.floor(Date.now() / 1000);
+  const R = (o = {}) => req(portH, { host: 'review.example.com', ip: '203.0.113.9', ...o });
+
+  before(async () => {
+    acc = await import('../frontends/plugin/test/access-fake.mjs');
+    key = acc.makeKey('k1'); other = acc.makeKey('k1');
+    keys = await acc.keyServer([key]);
+    [portH, portP] = [await freePort(), await freePort()];
+    paper = await fakePaper(portP, 'pw-a', 'PAPER-A');
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'review-hub-access-'));
+    fs.writeFileSync(path.join(dir, 'hub.json'), JSON.stringify({
+      port: portH, host: 'review.example.com', name: 'Test portal',
+      papers: [{ slug: 'alpha', host: 'alpha.example.com', port: portP, title: 'Paper Alpha' }],
+    }));
+    // the Access settings sit beside the hub's config
+    fs.writeFileSync(path.join(dir, 'review-access.json'), JSON.stringify({
+      auth: 'access', team: acc.TEAM, aud: acc.AUD, owner_emails: [acc.OWNER], certs_url_for_tests: keys.url,
+    }));
+    hubA = spawn(process.execPath, [HUB], {
+      env: { ...process.env, REVIEW_HUB_CONFIG: path.join(dir, 'hub.json'), PORT: String(portH), ACCESS_TEST_CERTS: '1', REVIEW_HUB_PASSWORD: 'hub-owner-pw' },
+      stdio: ['ignore', 'pipe', 'inherit'],
+    });
+    await new Promise((resolve, reject) => {
+      hubA.stdout.on('data', d => { if (String(d).includes('review hub on')) resolve(); });
+      hubA.on('exit', c => reject(new Error(`hub exited ${c}`)));
+      setTimeout(() => reject(new Error('hub start timeout')), 8000).unref();
+    });
+  });
+  after(async () => {
+    hubA && hubA.kill();
+    paper && paper.close();
+    keys && await keys.close();
+  });
+
+  test('an owner token opens the owner portal and the owner-only routes with no password', async () => {
+    const token = acc.mint(key);
+    const home = await R({ token });
+    assert.equal(home.status, 200);
+    assert.match(home.text, /Paper Alpha/);
+    assert.doesNotMatch(home.text, /type="password"/);
+    assert.equal((await R({ token, url: '/status.json' })).status, 200);
+  });
+
+  test('no token, a wrong audience, a wrong issuer, an expired token, a bad signature and a service token are refused, with no sign-in form', async () => {
+    const cases = {
+      'no token': undefined,
+      'wrong audience': acc.mint(key, { aud: ['some-other-aud-tag-0123'] }),
+      'wrong issuer': acc.mint(key, { iss: 'https://elsewhere.example.test' }),
+      'expired': acc.mint(key, { exp: nowS() - 30, iat: nowS() - 3600, nbf: nowS() - 3600 }),
+      'bad signature': acc.mint(other),
+      'service token': acc.mint(key, { email: undefined, identity_nonce: undefined, common_name: 'client-id.access' }),
+    };
+    for (const [name, token] of Object.entries(cases)) {
+      for (const url of ['/', '/status.json', '/device/request']) {
+        const r = await R({ token, url });
+        assert.equal(r.status, 401, `${name} ${url}`);
+        assert.doesNotMatch(r.text, /type="password"|Sign in to see the reviews/, `${name} ${url}: no password page`);
+      }
+      const login = await R({ token, method: 'POST', url: '/auth', body: new URLSearchParams({ handle: 'x', password: 'hub-owner-pw', next: '/' }).toString() });
+      assert.equal(login.status, 401, `${name}: the owner password is no way in through the tunnel`);
+      assert.equal(login.headers['set-cookie'], undefined, name);
+    }
+  });
+
+  test('a valid person who is not an owner email goes on to the guest sign-in, never the owner view', async () => {
+    const token = acc.mint(key, { email: acc.ADA });
+    const r = await R({ token });
+    assert.equal(r.status, 401);
+    assert.match(r.text, /Sign in to see the reviews/);
+    assert.equal((await R({ token, url: '/status.json' })).status, 403);
+  });
+
+  test('this machine is unchanged, and a paper hostname still goes to its own server', async () => {
+    const local = await req(portH, { host: 'localhost' });
+    assert.equal(local.status, 200);
+    assert.match(local.text, /Paper Alpha/);
+    const p = await req(portH, { host: 'alpha.example.com', ip: '203.0.113.9' });
+    assert.equal(p.status, 200);
+    assert.match(p.text, /PAPER-A/);
+  });
+
+  test('password mode (no access file) ignores a token: the portal is gated as before', async () => {
+    const r = await req(hubPort, { host: 'review.example.com', ip: '203.0.113.9', token: acc.mint(key) });
+    assert.equal(r.status, 401);
+    assert.match(r.text, /Sign in to see the reviews/);
   });
 });

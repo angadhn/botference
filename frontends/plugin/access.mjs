@@ -25,36 +25,24 @@
 // failed, and the token, the settings and the emails are never logged or sent to a client.
 import fs from 'node:fs';
 import path from 'node:path';
-import { createHash, createPublicKey, timingSafeEqual, verify } from 'node:crypto';
+import { createHash } from 'node:crypto';
 import { secretsDir } from '../shared/secrets.mjs';
+// The token checking itself (key list, key cache, the RS256 checks) is shared with the council and the review hub:
+// frontends/shared/access-verify.mjs. Re-exported here so the companion's own names do not change.
+import {
+  AccessConfigError, ACCESS_HEADER, SKEW_SECONDS, JWKS_TTL_MS, JWKS_STALE_OK_MS, JWKS_REFETCH_MIN_MS, JWKS_TIMEOUT_MS,
+  sameText, defaultGet, fetchKeys, KEY_CACHE_STATES, newKeyCache, keyCacheState, checkAccessToken, verifyAccessToken,
+} from '../shared/access-verify.mjs';
+export {
+  AccessConfigError, ACCESS_HEADER, SKEW_SECONDS, JWKS_TTL_MS, JWKS_STALE_OK_MS, JWKS_REFETCH_MIN_MS, JWKS_TIMEOUT_MS,
+  sameText, defaultGet, fetchKeys, KEY_CACHE_STATES, newKeyCache, keyCacheState, checkAccessToken, verifyAccessToken,
+};
 
 export const HOSTED_AUTH = Object.freeze(['password', 'access', 'either']);
 export const ACCESS_VERDICTS = Object.freeze(['absent', 'invalid', 'service', 'unlisted', 'owner', 'guest']);
-export const ACCESS_HEADER = 'cf-access-jwt-assertion';
 export const ACCESS_FILE = 'plugin-access.json';
 
-export const SKEW_SECONDS = 60;           // for nbf and iat; exp is strict (a stream is closed AT exp)
-export const JWKS_TTL_MS = 10 * 60_000;   // keys are fresh this long
-export const JWKS_STALE_OK_MS = 24 * 3600_000; // if Cloudflare's key list is down, keys this old still verify
-export const JWKS_REFETCH_MIN_MS = 30_000; // an unknown key id never makes us fetch more often than this
-export const JWKS_TIMEOUT_MS = 3000;
-const JWKS_MAX_BYTES = 64 * 1024;
-const MAX_TOKEN_CHARS = 8192;
-const B64URL = /^[A-Za-z0-9_-]+$/;
-
-export class AccessConfigError extends Error { }
-
 const asciiLower = s => String(s).replace(/[A-Z]/g, c => c.toLowerCase());
-export function sameText(a, b) {
-  return timingSafeEqual(createHash('sha256').update(String(a)).digest(), createHash('sha256').update(String(b)).digest());
-}
-const parseJson = b64 => {
-  try {
-    const v = JSON.parse(Buffer.from(b64, 'base64url').toString('utf8'));
-    return v && typeof v === 'object' && !Array.isArray(v) ? v : null;
-  } catch { return null; }
-};
-
 // ---- the settings --------------------------------------------------------
 export function parseHostedAuth(v) {
   if (v === undefined || v === null || v === '') return 'password';
@@ -133,123 +121,6 @@ export function loadHostedAuth({ dir = secretsDir(), ownerHandle = '' } = {}) {
   const mode = parseHostedAuth(raw.hosted_auth);
   return { mode, config: mode === 'password' ? null : buildAccessConfig(raw, { ownerHandle }), file };
 }
-
-// ---- the team's signing keys ---------------------------------------------
-export async function defaultGet(url, { timeoutMs = JWKS_TIMEOUT_MS, maxBytes = JWKS_MAX_BYTES } = {}) {
-  const res = await fetch(url, { redirect: 'error', signal: AbortSignal.timeout(timeoutMs), headers: { accept: 'application/json' } });
-  // bounded by BYTES, while reading: a body is never read whole before its size is known (nor trusted to say how big it is)
-  const declared = Number(res.headers.get('content-length'));
-  if (Number.isFinite(declared) && declared > maxBytes) { try { await res.body?.cancel(); } catch { } throw new Error('key list too large'); }
-  const chunks = [];
-  let total = 0;
-  if (res.body) {
-    const reader = res.body.getReader();
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      total += value.byteLength;
-      if (total > maxBytes) { try { await reader.cancel(); } catch { } throw new Error('key list too large'); }
-      chunks.push(value);
-    }
-  }
-  return { status: res.status, text: Buffer.concat(chunks).toString('utf8') };
-}
-export async function fetchKeys(url, { get = defaultGet } = {}) {
-  const res = await get(url, { timeoutMs: JWKS_TIMEOUT_MS, maxBytes: JWKS_MAX_BYTES });
-  if (Number(res.status) !== 200) throw new Error('key list not available');
-  const doc = JSON.parse(String(res.text));
-  const keys = new Map();
-  for (const jwk of Array.isArray(doc && doc.keys) ? doc.keys : []) {
-    if (!jwk || jwk.kty !== 'RSA' || typeof jwk.kid !== 'string') continue;
-    if (jwk.alg !== undefined && jwk.alg !== 'RS256') continue;
-    if (jwk.use !== undefined && jwk.use !== 'sig') continue;
-    try {
-      const key = createPublicKey({ key: jwk, format: 'jwk' });
-      if ((key.asymmetricKeyDetails?.modulusLength ?? 0) >= 2048) keys.set(jwk.kid, key);
-    } catch { /* an unusable key is not a key */ }
-  }
-  if (!keys.size) throw new Error('no usable key');
-  return keys;
-}
-
-// The key cache holds plain facts: what was fetched, when it was fetched, when a fetch was last tried, and the fetch in flight (so a crowd of
-// requests shares ONE fetch). What the cache IS is worked out by one function, from those facts, and named in one list:
-//   empty     nothing held and nothing being fetched
-//   fresh     held, fetched less than JWKS_TTL_MS ago
-//   stale     held, older than that but within JWKS_STALE_OK_MS (still verifies if Cloudflare's list is down)
-//   expired   held, older than that, or the clock went backwards: trusted for nothing
-//   fetching  a fetch is in flight (it takes precedence: whoever needs the list waits for it)
-export const KEY_CACHE_STATES = Object.freeze(['empty', 'fresh', 'stale', 'expired', 'fetching']);
-export const newKeyCache = () => ({ keys: null, at: 0, triedAt: null, inflight: null });
-function heldAge(cache, t) {
-  if (cache.keys === null) return 'empty';
-  const age = t - cache.at;
-  if (age < 0) return 'expired';
-  return age < JWKS_TTL_MS ? 'fresh' : age < JWKS_STALE_OK_MS ? 'stale' : 'expired';
-}
-export const keyCacheState = (cache, t) => (cache.inflight ? 'fetching' : heldAge(cache, t));
-async function keyFor(kid, { url, cache, now, get }) {
-  const t = now();
-  const held = heldAge(cache, t);                  // what is held, whether or not a fetch is also under way
-  if (held === 'fresh' && cache.keys.has(kid)) return cache.keys.get(kid);
-  const usable = () => (held === 'fresh' || held === 'stale') ? (cache.keys.get(kid) ?? null) : null;
-  if (keyCacheState(cache, t) !== 'fetching') {
-    const mayTry = cache.triedAt === null || t < cache.triedAt || t - cache.triedAt >= JWKS_REFETCH_MIN_MS;
-    // a stale cache that already has the key may keep serving it between attempts; an unknown key id waits for the gap
-    if (!mayTry) return usable();
-    cache.triedAt = t;
-    cache.inflight = fetchKeys(url, { get })
-      .then(keys => { cache.keys = keys; cache.at = t; return keys; })
-      .finally(() => { cache.inflight = null; });
-  }
-  try { return (await cache.inflight).get(kid) ?? null; }
-  catch { return usable(); } // the list is down: a key we already hold still verifies, for up to JWKS_STALE_OK_MS
-}
-
-// ---- the token -------------------------------------------------------------
-/**
- * Checks one token. -> { why: 'ok', claims } | { why: 'invalid' } | { why: 'service', claims }
- * (a service token is a token that is valid in every way except that it names no person.)
- */
-export async function checkAccessToken(token, config, { now = () => Date.now(), cache, get = defaultGet } = {}) {
-  const bad = { why: 'invalid' };
-  try {
-    if (typeof token !== 'string' || !config || token.length > MAX_TOKEN_CHARS) return bad;
-    const parts = token.split('.');
-    if (parts.length !== 3 || !parts.every(p => B64URL.test(p))) return bad;
-    const header = parseJson(parts[0]);
-    // the algorithm is fixed, never read from the token: not "none", not HS256 signed with the public key
-    if (!header || header.alg !== 'RS256' || typeof header.kid !== 'string' || header.kid.length > 200) return bad;
-    if (header.typ !== undefined && header.typ !== 'JWT') return bad;
-    if (header.crit !== undefined || header.jku !== undefined || header.jwk !== undefined || header.x5u !== undefined) return bad;
-    const key = await keyFor(header.kid, { url: config.certsUrl, cache, now, get });
-    if (!key) return bad;
-    if (!verify('RSA-SHA256', Buffer.from(`${parts[0]}.${parts[1]}`), key, Buffer.from(parts[2], 'base64url'))) return bad;
-    const claims = parseJson(parts[1]);
-    if (!claims) return bad;
-    const nowS = Math.floor(now() / 1000);
-    const num = v => typeof v === 'number' && Number.isFinite(v);
-    if (!num(claims.exp) || claims.exp <= nowS) return bad;
-    if (claims.nbf !== undefined && (!num(claims.nbf) || claims.nbf > nowS + SKEW_SECONDS)) return bad;
-    if (claims.iat !== undefined && (!num(claims.iat) || claims.iat > nowS + SKEW_SECONDS)) return bad;
-    if (typeof claims.iss !== 'string' || !sameText(claims.iss, `https://${config.team}`)) return bad;
-    const auds = typeof claims.aud === 'string' ? [claims.aud] : Array.isArray(claims.aud) ? claims.aud : [];
-    let audOk = false;
-    for (const a of auds) if (typeof a === 'string' && sameText(a, config.aud)) audOk = true; // every entry compared
-    if (!audOk) return bad;
-    if (claims.type !== 'app') return bad;
-    if (claims.common_name !== undefined) return { why: 'service', claims };
-    if (typeof claims.identity_nonce !== 'string' || claims.identity_nonce === '') return bad;
-    // exact email: printable ASCII only, no trimming, only A-Z folded: no look-alike, space or zero-width character
-    if (typeof claims.email !== 'string' || !/^[\x21-\x7e]+$/.test(claims.email)) return bad;
-    return { why: 'ok', claims };
-  } catch { return bad; } // anything unexpected, a failed key fetch included, is a refusal
-}
-export async function verifyAccessToken(token, config, deps) {
-  const r = await checkAccessToken(token, config, deps);
-  return r.why === 'ok' ? r.claims : null;
-}
-
 /** The ONE place a checked token becomes a verdict. -> { verdict, handle?, expiresAt? } */
 export function verdictFor(checked, config) {
   if (checked === null) return { verdict: 'absent' };

@@ -44,13 +44,15 @@ function cleanEnv() {
   return e;
 }
 
-async function startServer({ hosted = false, noauth = false, env = {} } = {}) {
+async function startServer({ hosted = false, noauth = false, env = {}, access = null } = {}) {
   const port = await freePort();
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'council-'));
   const rx = path.join(root, 'rx.txt');
   // keys are written to a THROWAWAY secrets dir: no test ever reads or writes
   // the real ~/.botference/discuss-keys.json
   const secrets = path.join(root, 'secrets');
+  // `access`: the council's Cloudflare Access settings, written into the throwaway secrets dir before it starts
+  if (access) { fs.mkdirSync(secrets, { recursive: true }); fs.writeFileSync(path.join(secrets, 'council-access.json'), JSON.stringify(access)); }
   const args = [SERVER];
   if (hosted) args.push('--hosted');
   if (noauth) args.push('--no-auth');
@@ -66,6 +68,7 @@ async function startServer({ hosted = false, noauth = false, env = {} } = {}) {
       // a hosted council starts the Doc-comment watcher: never the real one
       // in a test (tests/council-gdoc-watch.test.mjs checks it with a fake)
       BOTFERENCE_GDOC_WATCH: '0',
+      ...(access ? { ACCESS_TEST_CERTS: '1' } : {}),
       ...env,
     },
   });
@@ -4434,3 +4437,124 @@ test('artifacts: the server keeps the owner\'s level with the reviews and refuse
   assert.deepEqual((await r.json()).levels, {});
   assert.deepEqual((await get()).reviewed, {}, 'reviews are a separate record in the same file');
 });
+
+// ------------------------------------------------------------ Cloudflare Access sign-in (one login, no second prompt)
+
+{
+  const { makeKey, mint, keyServer, TEAM, AUD, OWNER, ADA } = await import('../frontends/plugin/test/access-fake.mjs');
+  const { createServiceAuth, parseServiceSettings, AUTH_MODES, AccessConfigError } = await import('../frontends/shared/access-verify.mjs');
+  const key = makeKey('k1'), other = makeKey('k1');
+  const keys = await keyServer([key]);
+  const TUNNEL = { 'cf-connecting-ip': '203.0.113.9', 'cf-ray': 'test-ray' };   // what cloudflared's hop always carries
+  const via = (token, extra = {}) => ({ ...TUNNEL, ...(token ? { 'cf-access-jwt-assertion': token } : {}), ...extra });
+  const nowS = () => Math.floor(Date.now() / 1000);
+  const settings = { auth: 'access', team: TEAM, aud: AUD, owner_emails: [OWNER], certs_url_for_tests: keys.url };
+  const accessCouncil = t => startServer({ hosted: true, access: settings }).then(s => { t.after(s.stop); return s; });
+  const basic = pw => ({ authorization: `Basic ${Buffer.from(`x:${pw}`).toString('base64')}` });
+
+  test('access mode: a valid Access token for an owner email signs in with no password (HTTP, POST, WebSocket)', async t => {
+    const s = await accessCouncil(t);
+    const h = via(mint(key));
+    assert.equal((await fetch(`${s.base}/presence`, { headers: h })).status, 200);
+    const ok = await post(s.base, '/input', { text: '/status' }, h);
+    assert.deepEqual(await ok.json(), { ok: true });
+    const { wsConnect } = await import('./fixtures/ws-client.mjs');
+    const c = await wsConnect({ host: '127.0.0.1', port: s.port, headers: h });
+    t.after(() => c.close());
+    await c.next(e => e.type === 'hello');
+    await assert.rejects(wsConnect({ host: '127.0.0.1', port: s.port, headers: via(null) }), /401/);
+  });
+
+  test('access mode: no token, a wrong audience, a wrong issuer, an expired token, a bad signature, a service token, or a person who is not an owner are refused with no password page', async t => {
+    const s = await accessCouncil(t);
+    const cases = {
+      'no token': null,
+      'wrong audience': mint(key, { aud: ['some-other-aud-tag-0123'] }),
+      'wrong issuer': mint(key, { iss: 'https://elsewhere.example.test' }),
+      'expired': mint(key, { exp: nowS() - 30, iat: nowS() - 3600, nbf: nowS() - 3600 }),
+      'bad signature': mint(other),
+      'service token': mint(key, { email: undefined, identity_nonce: undefined, common_name: 'client-id.access' }),
+      'not an owner email': mint(key, { email: ADA }),
+      'garbage': 'not.a.token',
+    };
+    for (const [name, token] of Object.entries(cases)) {
+      const json = await fetch(`${s.base}/presence`, { headers: via(token) });
+      assert.equal(json.status, 401, name);
+      const page = await fetch(`${s.base}/`, { headers: via(token, { accept: 'text/html' }) });
+      assert.equal(page.status, 401, name);
+      assert.doesNotMatch(await page.text(), /password/i, `${name}: no password page behind Access`);
+      const inp = await post(s.base, '/input', { text: 'hi' }, via(token));
+      assert.equal(inp.status, 401, name);
+    }
+  });
+
+  test('access mode: through the tunnel the password is no way in (Authorization, login form, cookie), and a token does not need one', async t => {
+    const s = await accessCouncil(t);
+    assert.equal((await fetch(`${s.base}/presence`, { headers: via(null, basic('test-pw')) })).status, 401);
+    const login = await fetch(`${s.base}/auth`, { method: 'POST', body: 'password=test-pw&next=%2F', redirect: 'manual',
+      headers: { ...TUNNEL, 'content-type': 'application/x-www-form-urlencoded' } });
+    assert.equal(login.status, 401);
+    assert.equal(login.headers.get('set-cookie'), null);
+    // a cookie minted on the machine itself is not honoured through the tunnel
+    const local = await fetch(`${s.base}/auth`, { method: 'POST', body: 'password=test-pw&next=%2F', redirect: 'manual',
+      headers: { 'content-type': 'application/x-www-form-urlencoded' } });
+    const cookie = local.headers.get('set-cookie').split(';')[0];
+    assert.equal((await fetch(`${s.base}/presence`, { headers: via(null, { cookie }) })).status, 401);
+  });
+
+  test('access mode: this machine is unchanged (the password page, the cookie and Authorization all still work on 127.0.0.1)', async t => {
+    const s = await accessCouncil(t);
+    const gate = await fetch(`${s.base}/`, { headers: { accept: 'text/html' } });
+    assert.equal(gate.status, 401);
+    assert.match(await gate.text(), /password-protected/);
+    assert.equal((await fetch(`${s.base}/presence`)).status, 401);
+    assert.equal((await fetch(`${s.base}/presence`, { headers: basic('test-pw') })).status, 200);
+    assert.equal((await fetch(`${s.base}/presence`, { headers: basic('wrong') })).status, 401);
+    const good = await fetch(`${s.base}/auth`, { method: 'POST', body: 'password=test-pw&next=%2F', redirect: 'manual',
+      headers: { 'content-type': 'application/x-www-form-urlencoded' } });
+    assert.equal(good.status, 303);
+    assert.equal((await fetch(`${s.base}/presence`, { headers: { cookie: good.headers.get('set-cookie').split(';')[0] } })).status, 200);
+  });
+
+  test('access mode: /transcribe keeps its own Authorization credential through the tunnel, and nothing else does', async t => {
+    const s = await accessCouncil(t);
+    const send = (url, headers) => post(s.base, url, {}, headers);
+    assert.equal((await send('/transcribe', via(null))).status, 401);
+    assert.equal((await send('/transcribe', via(null, basic('wrong')))).status, 401);
+    assert.notEqual((await send('/transcribe', via(null, basic('test-pw')))).status, 401, 'reaches the endpoint (its own 400 for an empty body)');
+    assert.equal((await send('/input', via(null, basic('test-pw')))).status, 401);
+    assert.equal((await send('/dictation/transcribe', via(null, basic('test-pw')))).status, 401);
+  });
+
+  test('password mode is as before: a hosted council with no access file ignores a token and still wants the password', async t => {
+    const s = await startServer({ hosted: true, env: { ACCESS_TEST_CERTS: '1' } });
+    t.after(s.stop);
+    assert.equal((await fetch(`${s.base}/presence`, { headers: via(mint(key)) })).status, 401);
+    const gate = await fetch(`${s.base}/`, { headers: { accept: 'text/html' } });
+    assert.match(await gate.text(), /password-protected/);
+    assert.equal((await fetch(`${s.base}/presence`, { headers: via(null, basic('test-pw')) })).status, 200);
+  });
+
+  test('the auth mode is one named list, changed by one function that refuses an unknown or illegal mode', () => {
+    assert.deepEqual([...AUTH_MODES], ['open', 'password', 'access']);
+    const a = createServiceAuth({ mode: 'password' });
+    assert.equal(a.mode(), 'password');
+    assert.throws(() => a.setMode('either'), AccessConfigError);
+    assert.throws(() => a.setMode(undefined), AccessConfigError);
+    assert.throws(() => a.setMode('access'), AccessConfigError, 'access needs its settings');
+    assert.equal(a.mode(), 'password', 'a refused move changes nothing');
+    const cfg = parseServiceSettings({ auth: 'access', team: TEAM, aud: AUD, owner_emails: [OWNER] }).config;
+    assert.equal(a.setMode('access', cfg), 'access');
+    assert.throws(() => a.setMode('open'), AccessConfigError, 'access never becomes open');
+    assert.equal(a.setMode('password'), 'password');
+    assert.throws(() => createServiceAuth({ mode: 'bogus' }), AccessConfigError);
+    // the settings file may ask for password or access, never open, and access needs all three values
+    assert.throws(() => parseServiceSettings({ auth: 'open' }), AccessConfigError);
+    assert.throws(() => parseServiceSettings({ auth: 'access', team: TEAM, aud: AUD }), /owner_emails/);
+    assert.throws(() => parseServiceSettings({ auth: 'access', aud: AUD, owner_emails: [OWNER] }), /team/);
+    assert.throws(() => parseServiceSettings({ auth: 'access', team: TEAM, owner_emails: [OWNER] }), /aud/);
+    assert.equal(parseServiceSettings({}).mode, 'password');
+  });
+
+  test.after?.(() => keys.close());
+}

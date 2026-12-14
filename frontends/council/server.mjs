@@ -42,6 +42,7 @@ import { cohereTranscribeRequest, cohereStatus, prewarmCohere, cohereBroker } fr
 import { attachCohereLive, liveStatus } from '../shared/cohere-live.mjs';
 import { verifyTicket, createTicketBook, readTicketKey } from '../shared/live-ticket.mjs';
 import { secretsDir } from '../shared/secrets.mjs';
+import { createServiceAuth, loadServiceSettings, AccessConfigError } from '../shared/access-verify.mjs';
 import { claudeDictationStatus, attachClaudeDictation, claudeTranscribeRequest, noteTranscriptionUpload, transcriptionUploadStatus } from '../shared/claude-dictation.mjs';
 import * as projectNetwork from '../shared/project-network.mjs';
 import { Presence } from './presence.mjs';
@@ -81,13 +82,31 @@ if (HOSTED && !NO_AUTH && !PASSWORD) {
   process.exit(1);
 }
 
+// How a hosted council signs people in is ONE named setting, AUTH (frontends/shared/access-verify.mjs AUTH_MODES):
+//   open      not hosted, or --hosted --no-auth: no sign-in at all
+//   password  the shared password, the login page, the cookie (the default, and today's behaviour)
+//   access    a valid Cloudflare Access token for this council's application and an owner email. No login page, no cookie, no
+//             second prompt. What still gets in WITHOUT a token: a request that arrived on this machine itself (isLocalDirect: the
+//             same password rules as before, so Fn Dictate and the owner's own browser on the machine are unchanged) and the
+//             one machine endpoint /transcribe with its Authorization header (the Shortcuts' own credential, unchanged).
+// Settings: council-access.json in the secrets folder ({"auth":"access","team":…,"aud":…,"owner_emails":[…]}); no file = password.
+const AUTH = (() => {
+  if (!(HOSTED && !NO_AUTH)) return createServiceAuth({ mode: 'open' });   // not hosted, or --no-auth: no sign-in at all
+  try {
+    const { mode, config } = loadServiceSettings(path.join(secretsDir(), 'council-access.json'));
+    return createServiceAuth({ mode, config });
+  } catch (e) {
+    if (!(e instanceof AccessConfigError)) throw e;
+    console.error(`council: ${e.message}`);
+    process.exit(1);
+  }
+})();
 // --- hosted auth: in-page password gate + HMAC cookie (same machinery as the
 // review frontend: stateless to validate, survives restarts, no basic-auth popup)
-const GATED = HOSTED && !NO_AUTH;
 const AUTH_TTL_MS = 7 * 24 * 3600 * 1000;
 const secretFile = path.join(STATE, '.auth-secret');
 let AUTH_SECRET = '';
-if (GATED) {
+if (AUTH.mode() !== 'open') {
   try { AUTH_SECRET = fs.readFileSync(secretFile, 'utf8').trim(); } catch { }
   if (!AUTH_SECRET) { AUTH_SECRET = crypto.randomBytes(24).toString('hex'); fs.writeFileSync(secretFile, AUTH_SECRET); }
 }
@@ -108,14 +127,23 @@ function validAuthCookie(req) {
   if (!exp || !mac || !/^\d+$/.test(exp) || Date.now() > Number(exp)) return false;
   return safeEqual(mac, crypto.createHmac('sha256', AUTH_SECRET).update(exp).digest('hex'));
 }
-function authorized(req) {
-  if (!GATED) return true;
+const MACHINE_PATHS = new Set(['/transcribe']);
+function passwordAuthorized(req) {
   const m = /^Basic (.+)$/.exec(req.headers.authorization || '');
   if (m) {
     const pass = Buffer.from(m[1], 'base64').toString('utf8').split(':').slice(1).join(':');
     return safeEqual(pass, PASSWORD);
   }
   return validAuthCookie(req);
+}
+function authorized(req) {
+  if (AUTH.mode() === 'open') return true;
+  if (AUTH.mode() === 'password') return passwordAuthorized(req);
+  if (AUTH.isOwner(req)) return true;
+  if (isLocalDirect(req)) return passwordAuthorized(req);
+  // the machine endpoint keeps its own credential (an Authorization header only: never the cookie, never the page)
+  if (MACHINE_PATHS.has(String(req.url || '').split('?')[0]) && /^Basic /.test(req.headers.authorization || '')) return passwordAuthorized(req);
+  return false;
 }
 const escHtml = s => String(s ?? '').replace(/[&<>"']/g,
   c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -176,6 +204,11 @@ function authEndpoint(req, res) {
   });
 }
 function denied(req, res) {
+  if (AUTH.mode() === 'access' && !isLocalDirect(req)) {
+    // no password page here: the one way in is Cloudflare Access, and nothing says which check failed
+    res.writeHead(401, JSON_HEAD).end('{"ok":false,"error":"sign in through Cloudflare Access"}');
+    return;
+  }
   if (req.method === 'GET' && /text\/html/.test(req.headers.accept || '')) {
     res.writeHead(401, GATE_HEAD).end(gatePage(safeNext(req.url), false));
     return;
@@ -194,7 +227,7 @@ function liveTicketOk(ticket, origin) {
 // rate-limited writes (gated hosted mode only): per-IP sliding minute window
 const RATE = new Map();
 function rateLimited(req) {
-  if (!GATED) return false;
+  if (AUTH.mode() === 'open') return false;
   const ip = req.socket.remoteAddress || '?';
   const now = Date.now();
   const r = RATE.get(ip) || { n: 0, t: now };
@@ -1168,7 +1201,7 @@ export function handler(req, res) {
     res.writeHead(429, JSON_HEAD).end('{"ok":false,"error":"rate limited — slow down"}');
     return;
   }
-  if (GATED && req.method === 'POST' && url === '/auth') { authEndpoint(req, res); return; }
+  if (AUTH.mode() !== 'open' && req.method === 'POST' && url === '/auth' && (AUTH.mode() === 'password' || isLocalDirect(req))) { authEndpoint(req, res); return; }
   if (!authorized(req)) { denied(req, res); return; }
 
   if (req.method === 'GET' && url === '/presence') {
@@ -1545,7 +1578,8 @@ if (process.env.COUNCIL_NO_LISTEN !== '1') {
   ensurePrimary();
   // Doc comments addressed to a bot are answered in the Doc (docs/google-doc-watcher.md)
   if (HOSTED) import('./gdoc-watch.mjs').then(m => m.startGdocWatch({ home: HOME }));
-  const server = http.createServer(handler);
+  // the token is checked once, before the request is routed (the routes ask synchronously)
+  const server = http.createServer(async (req, res) => { await AUTH.resolve(req); handler(req, res); });
   // WS is the browser's primary live-event transport (SSE is the fallback):
   // same auth gate as every request, same hello + history replay as /events
   attachWs(server, {
@@ -1556,7 +1590,7 @@ if (process.env.COUNCIL_NO_LISTEN !== '1') {
       // live dictation and NOTHING else: never the event stream.
       const q = new URL(req.url, 'http://localhost').searchParams;
       if (q.has('ticket')) return q.get('dictation') === 'cohere' && liveTicketOk(q.get('ticket'), req.headers.origin);
-      return authorized(req);
+      return AUTH.resolve(req).then(() => authorized(req));
     },
     onOpen(ws, req) {
       const dictation = new URL(req.url, 'http://localhost').searchParams.get('dictation');
@@ -1585,7 +1619,7 @@ if (process.env.COUNCIL_NO_LISTEN !== '1') {
   server.listen(PORT, '127.0.0.1', () => {
     prewarmCohere();   // only when BOTFERENCE_COHERE_PREWARM=1 (default: lazy)
     console.log(`Council live at http://localhost:${server.address().port} — workspace: ${ROOT}`);
-    if (GATED) console.log('hosted mode: password-gated (COUNCIL_PASSWORD)');
+    if (AUTH.mode() !== 'open') console.log(`hosted mode: ${AUTH.mode() === 'access' ? 'Cloudflare Access sign-in (council-access.json)' : 'password-gated (COUNCIL_PASSWORD)'}`);
     if (NO_AUTH && HOSTED) console.log('WARNING: --no-auth — this server answers ANYONE who reaches it');
   });
   // heartbeat: keeps tunnel/proxy connections warm and lets dead clients

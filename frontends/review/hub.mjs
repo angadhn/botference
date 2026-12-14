@@ -63,6 +63,7 @@ import http from 'node:http';
 import crypto from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { createServiceAuth, loadServiceSettings, AccessConfigError } from '../shared/access-verify.mjs';
 
 const CONFIG_FILE = process.env.REVIEW_HUB_CONFIG
   || path.join(os.homedir(), '.botference', 'review-hub.json');
@@ -173,6 +174,25 @@ const SECRET = persistedSecret(sibling('.review-hub-secret'));
 // (deleting) this file revokes every approved device at once
 const DEVICE_TTL_MS = 365 * 24 * 3600 * 1000;
 const DEVICE_SECRET = persistedSecret(sibling('.review-hub-device-secret'));
+
+// How the PORTAL signs the owner in is ONE named setting, AUTH (frontends/shared/access-verify.mjs AUTH_MODES):
+//   password  today: this machine, an approved device (hub_device), or a name + password (hub_auth). The default.
+//   access    a valid Cloudflare Access token for this application naming an owner email IS the owner: no password, no device
+//             approval. A request through the tunnel with no token (or a bad one, or a service token) is refused outright; the
+//             sign-in page is not shown. A valid token for someone who is not an owner email (the Access policy can be wider
+//             than the owner) goes on to the guest sign-in exactly as before: papers keep their own passwords. This machine
+//             itself (isLocalDirect) is unchanged. Paper hostnames are not touched: their own servers keep their own gate.
+// Settings: review-access.json beside review-hub.json ({"auth":"access","team":…,"aud":…,"owner_emails":[…]}); no file = password.
+const AUTH = (() => {
+  try {
+    const { mode, config } = loadServiceSettings(sibling('review-access.json'));
+    return createServiceAuth({ mode, config });
+  } catch (e) {
+    if (!(e instanceof AccessConfigError)) throw e;
+    console.error(`review hub: ${e.message}`);
+    process.exit(1);
+  }
+})();
 
 // per-paper guest passwords + the one owner password handed to every paper
 // as REVIEW_OWNER_PASSWORD, so the owner signs into any paper from any device
@@ -325,6 +345,7 @@ function deviceCookie(id, req, cfg) {
 // owner outright; an owner-password login carries '*'
 function viewer(cfg, req) {
   if (isLocalDirect(req)) return { owner: true, local: true, handle: 'owner' };
+  if (AUTH.isOwner(req)) return { owner: true, access: true, handle: 'owner' };
   if (deviceSession(req)) return { owner: true, device: true, handle: 'owner' };
   const s = session(req);
   if (!s) return null;
@@ -1209,6 +1230,12 @@ async function portal(cfg, req, res) {
   const v = viewer(cfg, req);
   const remote = !isLocalDirect(req);
 
+  // access mode: through the tunnel the one way in is Cloudflare Access (an owner, or a person who then signs in as a guest)
+  if (remote && AUTH.mode() === 'access' && AUTH.verdictOf(req) !== 'owner' && AUTH.verdictOf(req) !== 'other') {
+    res.writeHead(401, HTML_HEAD).end(page('Sign in', '<main><h1>Sign in through Cloudflare Access</h1><p>This address is only open to people who have signed in there.</p></main>'));
+    return;
+  }
+
   // owner-only: browse whatever a project produced, review or not
   const files = /^\/p\/([\w-]+)\/files(?:\/(.*))?$/.exec(url);
   if (files) {
@@ -1343,7 +1370,8 @@ async function portal(cfg, req, res) {
   return listPage(cfg, mine, v.handle, res, true);
 }
 
-const server = http.createServer((req, res) => {
+const server = http.createServer(async (req, res) => {
+  await AUTH.resolve(req);   // the token is checked once, before the request is routed
   const cfg = config();
   const host = String(req.headers.host || '').replace(/:\d+$/, '').toLowerCase();
   const paper = cfg.papers.find(p => (p.host || '').toLowerCase() === host);
