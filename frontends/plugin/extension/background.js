@@ -1019,6 +1019,10 @@ async function openPage(rawUrl) {
   if (/^bfp-pdf:/i.test(target)) {
     return { ok: false, error: 'this is a PDF on your disk — open the file itself and Discuss will find it' };
   }
+  // a book held on paper has no file to open (the owner reads it in the Hub's Library: its notes were left there)
+  if (/^bfp-book:\/\/physical\//i.test(target)) {
+    return { ok: false, error: 'this is a book you hold on paper: its notes are in the Library on the Hub' };
+  }
   if (/^bfp-book:/i.test(target)) {
     return { ok: false, error: 'this is a book on your disk — open the .epub in the Discuss book reader and it will find its comments' };
   }
