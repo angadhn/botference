@@ -612,6 +612,8 @@ export function deletePage(url) {
   try { fs.unlinkSync(snapshotFile(pageKey(url))); } catch { }
   try { fs.unlinkSync(snapshotSigFile(pageKey(url))); } catch { }
   try { deleteBookFigures(pageKey(url)); } catch { }
+  // …and the cover the book's reader sent (library-cover.mjs `put`)
+  try { fs.unlinkSync(path.join(DIR, 'library-covers', `${pageKey(url)}.own`)); } catch { }
   // …and the pictures of its pages, which are the same kind of thing the
   // snapshot is and go the same way
   try { deletePageImages(pageKey(url)); } catch { }

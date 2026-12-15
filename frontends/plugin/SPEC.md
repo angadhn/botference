@@ -979,6 +979,18 @@ Contract deltas agreed during live testing — authoritative over the sections a
   find a document, and to say so (and answer from memory) when it is not there,
   never to fetch a book from the web. Reads were already unscoped (`Read`
   allow rule; codex's sandbox restricts only writes), so no read root changed.
+  **The book's own cover** (1.3.15): `viewer.js` also passes `epub.js coverOf(book)` to
+  `saveBook(figs, cover)`: the picture the OPF declares (`cover-image` property, else
+  `<meta name="cover">`, else an image item named cover; the first declaration decides),
+  raster only by its first bytes (never SVG), at most `BOOK_COVER_MAX_BYTES` (4 MiB).
+  `content.js saveOpened` sends it with `POST /book-cover {url, data}` (owner-only) BEFORE
+  the already-saved exit, only when `GET /page` says `cover: false` (the companion holds
+  none), so a book opened again later gets one then, and a failed send never fails the save.
+  The companion judges it again (`library-cover.mjs put`: a saved book, sniffed, at most
+  `COVER_LIMITS.ownBytes`) and keeps it as `library-covers/<key>.own`; `createCovers` then
+  prefers it to the EPUB file in `library_books_dir`, which is still the fallback. It is
+  deleted with the page. What is public is unchanged: the `library-cover` route gives a
+  cover only for an item the owner marked.
 
 - **A paper is in the library when it is opened, with a picture of every page**
   (2026-12). `pdf/viewer.js savePaperWhenReady` calls `content.js openedPaper`

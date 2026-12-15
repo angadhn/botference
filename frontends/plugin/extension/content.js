@@ -1123,7 +1123,7 @@
   // vouches for (a paper adds its page count); `extra` rides with the snapshot
   // (a paper's page count and metadata line); `emptyOk` lets a document with no
   // words be told to the companion anyway (a scanned paper: the record says so).
-  async function saveOpened({ site, version, figs = [], sigSuffix = '', extra = {}, emptyOk = false }) {
+  async function saveOpened({ site, version, figs = [], cover = null, sigSuffix = '', extra = {}, emptyOk = false }) {
     if (!SITE || SITE.name !== site) return { saved: false, sent: false, figures: 0, reason: 'not a ' + site };
     await pageSettled;
     const reg = await ensureRegistered();
@@ -1137,8 +1137,15 @@
       return { saved: false, sent: false, figures: 0, reason: 'no text', ...(r0 && r0.ok && r0.data && r0.data.paper ? { paper: r0.data.paper } : {}) };
     }
     const sig = await bookSig(html + sigSuffix, version);
+    // A book's own cover goes with the save, and again on a later opening when the companion says it holds none (`PAGE.cover`):
+    // never a separate step for the reader, and never a reason to hold the text back.
+    let coverSent = false;
+    if (site === 'book' && cover && cover.bytes && cover.bytes.length && !(PAGE && PAGE.cover)) {
+      const rc = await api('POST', '/book-cover', { url: URL_NOW, data: b64Of(cover.bytes) }).catch(() => null);
+      coverSent = !!(rc && rc.ok && rc.data && rc.data.stored);
+    }
     const held = PAGE && PAGE.snapshot;
-    if (held && held.sig === sig) return { saved: true, sent: false, figures: 0 };
+    if (held && held.sig === sig) return { saved: true, sent: false, figures: 0, cover: coverSent };
     let sent = 0;
     let failed = 0;
     for (const f of (figs || [])) {
@@ -1147,10 +1154,10 @@
     }
     const r = await api('POST', '/snapshot', { url: URL_NOW, html, ...extra, ...(failed ? {} : { sig }) }).catch(() => null);
     const stored = !!(r && r.ok && r.data && r.data.stored);
-    return { saved: stored && !failed, sent: stored, figures: sent, ...(r && r.ok && r.data && r.data.paper ? { paper: r.data.paper } : {}),
+    return { saved: stored && !failed, sent: stored, figures: sent, cover: coverSent, ...(r && r.ok && r.data && r.data.paper ? { paper: r.data.paper } : {}),
       ...(failed ? { reason: failed + ' figure(s) not saved' } : {}) };
   }
-  function saveBook(figs) { return saveOpened({ site: 'book', figs }); }
+  function saveBook(figs, cover) { return saveOpened({ site: 'book', figs, cover }); }
 
   // ---- a paper is saved when it is opened ----------------------------------
   // The PDF viewer calls savePaper() once every page's text is laid out

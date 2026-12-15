@@ -5783,7 +5783,9 @@ export function handler(req, res) {
     const pics = kindNow === 'pdf' ? store.pageImagesOf(store.pageKey(page.url)) : null;
     // a paper whose source was asked for but not fetched yet is picked up when it is opened (only when the owner set it to fetch on its own)
     if (kindNow === 'pdf' && paperSourcePolicy() === 'auto' && store.sourceStateOf(page) === 'wanted') paperQueue.enqueue(page.url);
-    const extra = { ...(held ? { snapshot: held } : {}), ...(pics ? { pictures: pics } : {}) };
+    // …and, on a book, whether the companion keeps the cover its reader sent (content.js saveOpened sends one when it does not)
+    const hasCover = kindNow === 'book' ? hubCovers.hasOwn(store.pageKey(page.url)) : null;
+    const extra = { ...(held ? { snapshot: held } : {}), ...(pics ? { pictures: pics } : {}), ...(hasCover !== null ? { cover: hasCover } : {}) };
     return page
       ? sendJson(res, store.chatArchiveOf(page).length
         ? { ...page, chat_archive: store.chatArchiveSummary(page), turns, ...extra }
@@ -5859,6 +5861,25 @@ export function handler(req, res) {
       if (r.ok && r.stored) backOnMachine(data.url);
       if (!r.ok) return ok(res, { stored: false, reason: r.reason });
       return ok(res, { stored: r.stored, name: r.name, bytes: buf.length });
+    });
+  }
+  // --- a book's own cover picture ----------------------------------------------
+  // The EPUB reader holds the file's bytes, so it sends the cover the book declares, once, with the save: a book added from anywhere
+  // has its cover without the file being copied to this machine. Owner-only, like the figures. The bytes are judged here again
+  // (library-cover.mjs `put`): the record must be a saved book, the type is sniffed from the bytes (never SVG), the size is capped.
+  // Whether it reaches the public shelf is still the owner's mark on the item (hub-library.mjs `cover`), not this route's business.
+  if (req.method === 'POST' && url === '/book-cover') {
+    if (notOwner(req, res)) return;
+    return readBody(req, res, data => {
+      if (!data.url) return fail(res, 400, 'url required');
+      const page = store.readPage(data.url);
+      if (!page) return fail(res, 404, 'unknown page');
+      if (store.kindOf(page) !== 'book') return fail(res, 400, 'only a book has a cover');
+      const raw = String(data.data || '').replace(/^data:image\/(?:png|jpe?g|gif|webp);base64,/, '');
+      const buf = Buffer.from(raw, 'base64');
+      if (!buf.length) return fail(res, 400, 'image data required');
+      const r = hubCovers.put(store.pageKey(page.url), buf);
+      return ok(res, r.ok ? { stored: r.stored } : { stored: false, reason: r.reason });
     });
   }
   // --- a picture of one page, for the half of a document that is not text ---

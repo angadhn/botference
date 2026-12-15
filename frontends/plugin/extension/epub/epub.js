@@ -171,6 +171,21 @@
     return m && !/^(?:jr|sr|ii|iii|iv|phd|md)\b/i.test(m[2]) ? m[2].trim() + ' ' + m[1].trim() : String(s).trim();
   };
 
+  // The manifest item the OPF declares as the book's cover picture, or null. ONE answer, by this order and no other: the EPUB 3
+  // `cover-image` property; else the EPUB 2 `<meta name="cover" content="id">`; else, when the book declares neither, the first
+  // picture item whose id or file name says "cover". The FIRST declaration found decides: if it is not a raster (an SVG), there is no
+  // cover, never a second guess. (The bytes are judged later, by their own first bytes: coverOf.)
+  const isPicture = it => /^image\//i.test(it.type);
+  function coverItem(manifest, inMeta) {
+    const items = [...manifest.values()];
+    const byProp = items.find(i => i.props.includes('cover-image'));
+    if (byProp) return byProp;
+    const m = inMeta('meta').find(e => String(e.getAttribute('name') || '').toLowerCase() === 'cover');
+    const byMeta = m ? manifest.get(m.getAttribute('content')) : null;
+    if (byMeta) return byMeta;
+    return items.find(i => isPicture(i) && /cover/i.test(i.id + ' ' + i.path.split('/').pop())) || null;
+  }
+
   function parseOpf(xml, opfPath, DP) {
     const doc = parseXml(xml, DP);
     const pkg = doc.documentElement;
@@ -204,6 +219,7 @@
     const ncxId = spineEl && spineEl.getAttribute('toc');
     const ncxItem = (ncxId && manifest.get(ncxId)) || [...manifest.values()].find(i => /dtbncx/i.test(i.type));
     return {
+      cover: coverItem(manifest, inMeta),
       title: textOf(inMeta('title')[0]),
       authors,
       authorLine: authors.map(personName).join(', '),
@@ -581,7 +597,7 @@
       }
       return docs.get(i);
     };
-    return { meta, toc, files, doc, marks: marksByFile(toc), spineIndex: p => meta.spine.findIndex(s => s.href === p) };
+    return { meta, toc, files, doc, cover: meta.cover, marks: marksByFile(toc), spineIndex: p => meta.spine.findIndex(s => s.href === p) };
   }
 
   // The pictures inside the book that are worth saving for an agent, in reading
@@ -616,7 +632,27 @@
     return out;
   }
 
+  // The book's own cover picture for the Library: {mime, bytes} or null. Raster only, judged by the bytes' own first bytes (never by
+  // the name or the declared type, so an SVG, which a browser could run, never passes), and not over `max` bytes.
+  function sniffRaster(b) {
+    if (!b || b.length < 12) return '';
+    if (b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4e && b[3] === 0x47) return 'image/png';
+    if (b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff) return 'image/jpeg';
+    const at = (i, s) => String.fromCharCode.apply(null, Array.from(b.slice(i, i + s.length))) === s;
+    if (at(0, 'GIF8')) return 'image/gif';
+    if (at(0, 'RIFF') && at(8, 'WEBP')) return 'image/webp';
+    return '';
+  }
+  function coverOf(book, { max = 4 * 1024 * 1024 } = {}) {
+    const it = book && book.cover;
+    const bytes = it && book.files ? book.files.get(it.path) : null;
+    if (!bytes || bytes.length > max) return null;
+    const mime = sniffRaster(bytes);
+    return mime ? { mime, bytes } : null;
+  }
+
   const api = {
+    coverOf, sniffRaster,
     chooseFigures,
     MODES, MOVES, createModes,
     resolvePath, entryIndex, unzip, decodeText, parseXml, parseChapter,

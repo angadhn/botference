@@ -1071,6 +1071,8 @@
   const BOOK_FIGURE_MAX_BYTES = 2 * 1024 * 1024;
   const BOOK_FIGURES_MAX_COUNT = 300;
   const BOOK_FIGURES_MAX_TOTAL = 40 * 1024 * 1024;
+  // a book's own cover picture, sent once with its save (the companion holds its own cap, library-cover.mjs COVER_LIMITS.ownBytes)
+  const BOOK_COVER_MAX_BYTES = 4 * 1024 * 1024;
 
   // → null when `href` is not the book viewer; else {src} where src is the
   // http(s)/file url it was opened on, or '' (a book picked or dropped in).
@@ -1792,7 +1794,7 @@
     pdfPageLabel, PDF_VIEWER_PATH, PDF_PAGE_ATTR,
     // books (EPUB)
     BOOK_VIEWER_PATH, BOOK_CH_ATTR, BOOK_SNAPSHOT_MAX, BOOK_SNAPSHOT_VERSION, PDF_SNAPSHOT_VERSION,
-    BOOK_FIGURE_TYPES, BOOK_FIGURE_MIN_BYTES, BOOK_FIGURE_MAX_BYTES, BOOK_FIGURES_MAX_COUNT, BOOK_FIGURES_MAX_TOTAL, isBookIdentUrl, bookViewerSrc, bookWhere,
+    BOOK_FIGURE_TYPES, BOOK_FIGURE_MIN_BYTES, BOOK_FIGURE_MAX_BYTES, BOOK_FIGURES_MAX_COUNT, BOOK_FIGURES_MAX_TOTAL, BOOK_COVER_MAX_BYTES, isBookIdentUrl, bookViewerSrc, bookWhere,
     bookLines, bookWalk, bookSections, bookChaptersFromDom, bookSnapshotHtml, bookContextText,
     // local PDFs: the durable identity is the words; the byte hash is the
     // scan fallback and the fast-path cache key

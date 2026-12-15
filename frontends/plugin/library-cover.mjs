@@ -1,7 +1,10 @@
 // library-cover.mjs — one cover picture for each saved book or paper, for the public shelf (hub-library.mjs, route `library-cover`).
 //
 // WHERE A PICTURE COMES FROM, by kind (and nothing else is used):
-//   book   the EPUB file's own cover image. The companion keeps a book's text and figures, not the file, so the file is found by the
+//   book   the EPUB's own cover image, from the first of two places. (1) The one the book's reader SENT when the book was opened
+//          (`put`, route POST /book-cover): the reader already holds the file's bytes, so a book dragged in from anywhere, on any computer,
+//          has its cover with no file copied. Kept as `library-covers/<key>.own`, as it was validated. (2) Otherwise the file itself: the
+//          companion keeps a book's text and figures, not the file, so it is found by the
 //          name the record remembers (`file_name`) in the books folder (config `library_books_dir`, default ~/Reading-Library/Books).
 //          The EPUB is a zip; it is read here with node:zlib alone (no dependency): container.xml names the package file, whose
 //          manifest names the cover (the EPUB 3 `cover-image` property, else the EPUB 2 `<meta name="cover">`, else an image called cover).
@@ -26,6 +29,7 @@ const run = promisify(execFile);
 export const COVER_LIMITS = Object.freeze({
   epubBytes: 200 * 1024 * 1024,   // an EPUB larger than this is not opened
   entryBytes: 20 * 1024 * 1024,   // one file inside it, uncompressed
+  ownBytes: 4 * 1024 * 1024,      // a cover the reader sent (it is made smaller, then kept at keptBytes)
   keptBytes: 700 * 1024,          // a stored cover (the shelf shows it small)
   longSide: 760                   // pixels, the longer side after shrinking
 });
@@ -136,6 +140,7 @@ export async function shrinkWithSips(bytes, { tmp = os.tmpdir(), long = COVER_LI
 export function createCovers({ store, dir = store.DIR, booksDir = () => '', shrink = shrinkWithSips, addressOf = () => '', favicon = faviconFor, now = Date.now }) {
   const folder = path.join(dir, 'library-covers');
   const pending = new Map();
+  const ownFile = key => path.join(folder, `${key}.own`);
   const stamp = f => { try { const s = fs.statSync(f); return s.isFile() ? `${s.size}:${Math.round(s.mtimeMs)}` : ''; } catch { return ''; } };
   // the file a record's picture comes from, with a stamp that changes when the file does
   function sourceOf(key) {
@@ -150,19 +155,21 @@ export function createCovers({ store, dir = store.DIR, booksDir = () => '', shri
     const kind = store.kindOf(page);
     if (kind === 'pdf') { const f = store.findPageImage(key, 1); return f ? { file: f, kind, stamp: stamp(f) } : null; }
     if (kind === 'book') {
+      // two places, in this order (never a third): the cover the reader sent, then the EPUB in the books folder
+      const own = ownFile(key), ownStamp = stamp(own);
       const name = String(page.file_name || '');
       const root = booksDir();
-      if (!root || !/^[^/\\]+\.epub$/i.test(name) || name.startsWith('.')) return null;
-      const f = path.join(root, name);
-      const st = stamp(f);
-      return st ? { file: f, kind, stamp: st } : null;
+      const f = root && /^[^/\\]+\.epub$/i.test(name) && !name.startsWith('.') ? path.join(root, name) : '';
+      const st = f ? stamp(f) : '';
+      if (!ownStamp && !st) return null;
+      return { file: st ? f : '', own: ownStamp ? own : '', kind, stamp: ownStamp ? `own:${ownStamp}|${st}` : st };
     }
     return null;
   }
   async function make(key) {
     const src = sourceOf(key);
     const meta = path.join(folder, `${key}.json`), data = path.join(folder, `${key}.img`);
-    if (!src) { for (const f of [meta, data]) { try { fs.unlinkSync(f); } catch { /* none */ } } return null; }
+    if (!src) { for (const f of [meta, data, ...(store.readPageByKey(key) ? [] : [ownFile(key)])]) { try { fs.unlinkSync(f); } catch { /* none */ } } return null; }
     try {
       const m = JSON.parse(fs.readFileSync(meta, 'utf8'));
       // (the same source as last time: the same answer, a picture, or `id: null`, "this source has none")
@@ -181,17 +188,48 @@ export function createCovers({ store, dir = store.DIR, booksDir = () => '', shri
       fs.writeFileSync(meta, JSON.stringify({ stamp: src.stamp, id }));
       return { id, type: MIME[sniff(bytes)], bytes };
     }
-    try {
-      if (src.kind === 'pdf') raw = fs.statSync(src.file).size <= COVER_LIMITS.entryBytes ? fs.readFileSync(src.file) : null;
-      else if (fs.statSync(src.file).size <= COVER_LIMITS.epubBytes) raw = epubCover(fs.readFileSync(src.file));
-    } catch { raw = null; }
-    const bytes = raw ? await shrink(raw) : null;
+    // the places to look, in order; the first that gives a picture wins (a book: the reader's own copy, then the EPUB file)
+    const tries = src.kind === 'pdf'
+      ? [() => (fs.statSync(src.file).size <= COVER_LIMITS.entryBytes ? fs.readFileSync(src.file) : null)]
+      : [() => { if (!src.own) return null; const b = fs.readFileSync(src.own); return b.length <= COVER_LIMITS.ownBytes && sniff(b) ? b : null; },
+        () => (src.file && fs.statSync(src.file).size <= COVER_LIMITS.epubBytes ? epubCover(fs.readFileSync(src.file)) : null)];
+    let bytes = null;
+    for (const t of tries) {
+      let raw = null;
+      try { raw = t(); } catch { raw = null; }
+      const got = raw ? await shrink(raw) : null;
+      if (got && sniff(got)) { bytes = got; break; }
+    }
     fs.mkdirSync(folder, { recursive: true });
-    if (!bytes || !sniff(bytes)) { fs.writeFileSync(meta, JSON.stringify({ stamp: src.stamp, id: null })); try { fs.unlinkSync(data); } catch { /* none */ } return null; }
+    if (!bytes) { fs.writeFileSync(meta, JSON.stringify({ stamp: src.stamp, id: null })); try { fs.unlinkSync(data); } catch { /* none */ } return null; }
     const id = crypto.createHash('sha256').update(bytes).digest('hex').slice(0, 16);
     fs.writeFileSync(data, bytes, { mode: 0o600 });
     fs.writeFileSync(meta, JSON.stringify({ stamp: src.stamp, id }));
     return { id, type: MIME[sniff(bytes)], bytes };
+  }
+  /**
+   * Keep the cover a book's reader sent, for the book `key`. Judged here again, never trusted: the key must be a saved BOOK, the bytes
+   * must be a PNG, JPEG, GIF or WebP by their first bytes (never SVG), and not over COVER_LIMITS.ownBytes.
+   * → { ok: true, stored: boolean } | { ok: false, reason }. The same bytes again store nothing.
+   */
+  function put(key, bytes) {
+    if (!KEY_RE.test(String(key))) return { ok: false, reason: 'not a book' };
+    const page = store.readPageByKey(key);
+    if (!page || store.kindOf(page) !== 'book') return { ok: false, reason: 'not a book' };
+    if (!Buffer.isBuffer(bytes) || !bytes.length) return { ok: false, reason: 'image data required' };
+    if (bytes.length > COVER_LIMITS.ownBytes) return { ok: false, reason: 'cover too large' };
+    if (!sniff(bytes)) return { ok: false, reason: 'not a PNG, JPEG, GIF or WebP' };
+    try { if (fs.readFileSync(ownFile(key)).equals(bytes)) return { ok: true, stored: false }; } catch { /* none yet */ }
+    fs.mkdirSync(folder, { recursive: true });
+    const tmp = `${ownFile(key)}.tmp.${process.pid}`;
+    fs.writeFileSync(tmp, bytes, { mode: 0o600 });
+    fs.renameSync(tmp, ownFile(key));
+    return { ok: true, stored: true };
+  }
+  /** Whether the reader's own cover for this book is kept (what the reader asks before it sends one). */
+  function hasOwn(key) {
+    if (!KEY_RE.test(String(key))) return false;
+    try { return sniff(fs.readFileSync(ownFile(key))) !== ''; } catch { return false; }
   }
   /** The id of the picture already made for this document, when its source is as it was then; else null (nothing is made here). */
   function knownId(key) {
@@ -217,5 +255,5 @@ export function createCovers({ store, dir = store.DIR, booksDir = () => '', shri
     if (!pending.has(key)) pending.set(key, make(key).finally(() => pending.delete(key)));
     return pending.get(key);
   }
-  return { cover, knownId, needs };
+  return { cover, knownId, needs, put, hasOwn };
 }

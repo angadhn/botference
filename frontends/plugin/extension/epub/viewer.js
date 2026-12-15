@@ -234,6 +234,11 @@
     return { map, list: chosen.filter(f => f.bytes) };
   }
 
+  // The book's own cover picture, sent with the save so the Library has it without the file being copied anywhere (epub.js coverOf).
+  function bookCover() {
+    try { return Epub.coverOf(book, { max: (Adapters || {}).BOOK_COVER_MAX_BYTES }); } catch (_) { return null; }
+  }
+
   async function finish() {
     const m = book.meta;
     ownName = m.title || (FILE_NAME || '').replace(/\.epub$/i, '').replace(/[_+]+/g, ' ').trim();
@@ -273,7 +278,7 @@
     // failure is the next opening's retry (content.js saveBook).
     try {
       if (window.__bfp && window.__bfp.saveBook) {
-        window.__BFP_BOOK_SAVED = window.__bfp.saveBook(figs.list)
+        window.__BFP_BOOK_SAVED = window.__bfp.saveBook(figs.list, bookCover())
           .catch(e => ({ saved: false, reason: String((e && e.message) || e) }));
       }
     } catch (_) { /* the book is still readable */ }
