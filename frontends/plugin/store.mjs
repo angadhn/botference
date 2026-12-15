@@ -512,7 +512,7 @@ function moveHolding(key, to) {
 // stale file away under a name of its own and checks it was the stale one it meant (a lock that another process made in that instant is put back); release deletes
 // the lock only if it still holds OUR token. Re-entrant in a process.
 const LOCK_FILE = path.join(DIR, '.store.lock');
-const STALE_LOCK_MS = 10_000, LOCK_WAIT_MS = 150, EMPTY_LOCK_MS = 1000;
+const STALE_LOCK_MS = 10_000, LOCK_WAIT_MS = 150, EMPTY_LOCK_MS = 1000, LOCK_TRIES = 200;
 let lockDepth = 0;
 const nap = ms => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 const pidAlive = pid => { try { process.kill(pid, 0); return true; } catch (e) { return !!e && e.code === 'EPERM'; } };
@@ -526,23 +526,27 @@ export function withStoreLock(fn) {
   if (lockDepth > 0) return fn();
   const token = `${process.pid} ${crypto.randomBytes(8).toString('hex')}`;
   let mine = false;
+  // ONE bounded loop with ONE way out to "go on unlocked": it ends when the lock is ours, or the time is up, or the tries are used, whatever fails inside.
+  // A step that fails for a reason waiting cannot mend (the lock unreadable, a folder in its place, a takeover that is refused) naps like any other and is counted.
   const until = Date.now() + LOCK_WAIT_MS;
-  for (;;) {
-    try { fs.mkdirSync(DIR, { recursive: true }); const fd = fs.openSync(LOCK_FILE, 'wx', 0o600); try { fs.writeSync(fd, token); } finally { fs.closeSync(fd); } mine = true; break; } catch (e) {
-      if (!e || e.code !== 'EEXIST') break;
-      let info = '', age = 0;
-      try { info = fs.readFileSync(LOCK_FILE, 'utf8'); age = Date.now() - fs.statSync(LOCK_FILE).mtimeMs; } catch { continue; }   // gone already: try again
-      if (staleLock(info, age)) {
-        const away = `${LOCK_FILE}.stale.${token.replace(' ', '-')}`;
-        try { fs.renameSync(LOCK_FILE, away); } catch { continue; }
+  for (let tries = 0; !mine && tries < LOCK_TRIES && Date.now() <= until; tries++) {
+    try { fs.mkdirSync(DIR, { recursive: true }); const fd = fs.openSync(LOCK_FILE, 'wx', 0o600); try { fs.writeSync(fd, token); } finally { fs.closeSync(fd); } mine = true; continue; } catch (e) {
+      if (!e || e.code !== 'EEXIST') break;   // cannot make a lock here at all (read-only folder, ...): as before the lock existed, go on without
+    }
+    let info = '', age = 0, readable = true;
+    try { info = fs.readFileSync(LOCK_FILE, 'utf8'); age = Date.now() - fs.statSync(LOCK_FILE).mtimeMs; } catch { readable = false; }
+    if (readable && staleLock(info, age)) {
+      const away = `${LOCK_FILE}.stale.${token.replace(' ', '-')}`;
+      let moved = false;
+      try { fs.renameSync(LOCK_FILE, away); moved = true; } catch { /* refused or gone: the next try looks again */ }
+      if (moved) {
         let taken = ''; try { taken = fs.readFileSync(away, 'utf8'); } catch { /* gone */ }
         if (taken !== info) { try { fs.linkSync(away, LOCK_FILE); } catch { /* another is there already */ } }   // it was a live lock made just then: put it back
         try { fs.unlinkSync(away); } catch { /* gone */ }
         continue;
       }
-      if (Date.now() > until) break;
-      nap(5);
     }
+    nap(5);
   }
   lockDepth++;
   try { return fn(); } finally {
