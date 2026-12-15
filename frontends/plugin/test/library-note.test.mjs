@@ -83,6 +83,7 @@ test('add: tolerant of a line-break hyphen, a ligature, straight and curly quote
   const saved = threadsOf(keyA).find(x => x.id === m.id).quote;
   assert.ok(!saved.includes('stare'), 'the misread word is not kept'); assert.ok(CHAPTERS[0].lines[0].includes(saved));
   assert.match(threadsOf(keyA).find(x => x.id === m.id).quote_given, /spiral stare each/, 'the passage as given is kept beside the book\'s words');
+  assert.match(notes.list(keyA).notes.find(n => n.id === m.id).quote_given, /spiral stare each/, 'and list shows it');
   assert.equal(threadsOf(keyA).find(x => x.id === a.id).quote_given, undefined, 'a whole match keeps no second copy');
 });
 
@@ -371,4 +372,30 @@ test('the store lock: one lock file, re-entrant, taken over when stale, removed 
   await Promise.all([run('1'), run('2'), run('3')]);
   fs.rmSync(file, { force: true });
   assert.equal(Object.keys(store.readIndex()).length - before, 120, 'every row of every writer is in the index');
+});
+
+test('the Library document: every highlight up to 400 (60 cards), what is left out is said, a first message is marked, a full book with no saved text lists its notes, and a row says it has notes while all are resolved', () => {
+  const rowOf = k => { for (let off = 0; off != null;) { const L = library.list({ kind: 'book', offset: off }); const r = L.books.find(b => b.key === k); if (r) return r; off = L.next; } };
+  const key = notes.addBook({ title: 'Many Notes Book' }).key;
+  const rec = store.readPageByKey(key);
+  for (let i = 0; i < 405; i++) store.addThread(rec, { quote: '', text: `note ${i}`, author: 'the owner', page_number: 0 });
+  store.savePage(rec);
+  const d = library.doc(key);
+  assert.deepEqual([d.highlights.length, d.highlights_cut, d.kept.length, d.cards_cut], [400, 5, 60, 345]);
+  assert.equal(d.kept[0].msgs[0].first, true, 'the thread\'s own first message is marked');
+  const few = notes.addBook({ title: 'Some Notes Book' }).key;
+  for (let i = 0; i < 70; i++) assert.equal(notes.add({ book: few, note: `n ${i}`, page: i + 1 }).ok, true);
+  const d2 = library.doc(few);
+  assert.deepEqual([d2.highlights.length, d2.highlights_cut, d2.kept.length, d2.cards_cut], [70, undefined, 60, 10], 'the list names all seventy; the cards stop at sixty, and the doc says so');
+  // a full book whose text was never saved: its notes are in unplaced_threads, as the Hub draws them
+  const bare = mk('bfp-book://isbn/9780000000088', 'Textless Full Book', 'T. Writer');
+  const r = notes.add({ book: bare, quote: 'a line from the paper edition', note: 'kept anyway', page: 4 });
+  assert.equal(r.form, 'placeless');
+  const d3 = library.doc(bare);
+  assert.deepEqual([d3.has_text, d3.holding, d3.unplaced_threads.map(t => [t.id, t.label, t.msgs[0].first, t.msgs[0].mine])], [false, 'full', [[r.id, 'p. 4', true, true]]]);
+  // every comment resolved: the row still offers the list (has_notes), and counts nothing open
+  const page = store.readPageByKey(bare); page.threads.forEach(t => { t.status = 'resolved'; }); store.savePage(page);
+  assert.deepEqual([rowOf(bare).open_threads, rowOf(bare).has_notes], [0, true]);
+  assert.equal(rowOf(few).has_notes, true);
+  assert.equal(rowOf(keyDup1).has_notes, undefined, 'a book with no comment has no link');
 });

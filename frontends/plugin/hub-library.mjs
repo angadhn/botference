@@ -93,7 +93,7 @@ export const LIBRARY_LIMITS = Object.freeze({
   partBytes: 60 * 1024,          // the most text expandSections puts in one section of a long chapter
   partLines: 1500,               // …and the most lines (the Hub reader keeps 4000)
   lineChars: 4000,               // a longer line is cut at a space into pieces (the Hub reader cuts one at 6000 characters)
-  threadsMax: 60, msgsMax: 30, msgChars: 6000, quoteChars: 600,
+  threadsMax: 60, highlightsMax: 400, msgsMax: 30, msgChars: 6000, quoteChars: 600,
   threadsBytes: 140 * 1024,      // every thread of one section answer, as JSON (the link's whole answer is read back to 320 KB)
   figuresMax: 40,
   figureBytes: 2 * 1024 * 1024,  // a picture sent whole or not at all (the companion's own book-figure limit)
@@ -340,13 +340,15 @@ export function createLibrary({ store, blocksOf = () => ({ blocks: [], cut: fals
       const page = store.readPageByKey(key);
       const pub = visibilityOf(key, marks);
       const open = page ? (page.threads || []).filter(isOpen).length : 0;
+      // (any comment at all, resolved or not: the row's link to its list of highlights is there while there is one, with no count)
+      const hasNotes = !!page && (page.threads || []).some(t => t && !t.deleted && (t.msgs || []).length);
       // (only in a list of the marked, only a paper's, only when it has a real address: what the owner's Read on the shelf opens)
       const source = visibility === 'public' && pub === 'public' && v.kind === 'pdf' ? webAddress(v.url) : '';
       return { key, title: line(v.title, LIBRARY_LIMITS.titleChars) || '(untitled)', ...(v.author ? { author: line(v.author, LIBRARY_LIMITS.authorChars) } : {}), kind: v.kind,
         shelf: shelfOf(key, shelves), visibility: pub, ...(yearOf(page) ? { year: yearOf(page) } : {}),
         // (a marked item's cover picture, by the name of its bytes: what the public shelf's Hub asks for; prepareCovers makes them before a marked list)
         ...(pub === 'public' && covers && covers.knownId(key) ? { cover: covers.knownId(key) } : {}), ...(source ? { source } : {}),
-        ...(store.holdingOf(key) !== 'full' ? { holding: store.holdingOf(key) } : (freeable[key] > 0 ? { freeable: freeable[key] } : {})), ...(shownPlaceLabel(places[key]) ? { place: line(shownPlaceLabel(places[key]), 90) } : {}), open_threads: open, has_text: store.hasSnapshot(key) && textSections(docOf(key)).length > 0, updated_at: String(v.updated_at || '') };
+        ...(store.holdingOf(key) !== 'full' ? { holding: store.holdingOf(key) } : (freeable[key] > 0 ? { freeable: freeable[key] } : {})), ...(shownPlaceLabel(places[key]) ? { place: line(shownPlaceLabel(places[key]), 90) } : {}), open_threads: open, ...(hasNotes ? { has_notes: true } : {}), has_text: store.hasSnapshot(key) && textSections(docOf(key)).length > 0, updated_at: String(v.updated_at || '') };
     });
     return { total, next: from + n < total ? from + n : null, books: [...shown, ...essayRows] };
   }
@@ -423,13 +425,13 @@ export function createLibrary({ store, blocksOf = () => ({ blocks: [], cut: fals
   function highlightsOf(page, kind, d, placed, physical) {
     const first = t => line(t.quote, 90) || line(((t.msgs || []).find(m => m && m.text) || {}).text, 90);
     const row = (t, extra) => ({ id: String(t.id), first: first(t), ...extra });
-    if (physical) return givenOrder(placed.filter(({ t }) => !t.deleted).map(({ t }, i) => ({ t, i }))).slice(0, LIBRARY_LIMITS.threadsMax).map(({ t }) => row(t, { label: givenLabel(t) }));
+    if (physical) return givenOrder(placed.filter(({ t }) => !t.deleted).map(({ t }, i) => ({ t, i }))).map(({ t }) => row(t, { label: givenLabel(t) }));
     const order = new Map(textSections(d).map((s, i) => [s.n, i]));
     const live = placed.filter(({ t }) => !t.deleted).map(({ t, where }, i) => ({ t, where, i }));
     const here = live.filter(x => x.where.sec && !x.where.unanchored).sort((a, b) => order.get(a.where.sec.n) - order.get(b.where.sec.n) || a.where.start - b.where.start);
     const loose = givenOrder(live.filter(x => !(x.where.sec && !x.where.unanchored)));
     return [...here.map(x => row(x.t, { n: x.where.sec.n, label: [line(x.where.sec.title, 60), printedPageOf(x.t) ? `p. ${printedPageOf(x.t)}` : ''].filter(Boolean).join(', ') })),
-      ...loose.map(x => row(x.t, { label: givenLabel(x.t) }))].slice(0, LIBRARY_LIMITS.threadsMax);
+      ...loose.map(x => row(x.t, { label: givenLabel(x.t) }))];
   }
   function placements(page, doc, kind) {
     return (page.threads || []).filter(t => t && (t.msgs || []).length).map(t => ({ t, where: place(t, doc, kind) }));
@@ -453,12 +455,17 @@ export function createLibrary({ store, blocksOf = () => ({ blocks: [], cut: fals
       if (where.sec) counts[where.sec.n] = (counts[where.sec.n] || 0) + 1; else { unplaced += 1; loose.push(t); }
     }
     const pics = kind === 'pdf' ? store.pageImagesOf(key) : [];
+    const allHighlights = highlightsOf(page, kind, d, placed, store.holdingOf(key) === 'physical');
+    const keptAll = (page.threads || []).filter(t => t && (t.msgs || []).length && !t.deleted).length;
+    const cardsCut = store.holdingOf(key) === 'full' ? Math.max(0, loose.length - LIBRARY_LIMITS.threadsMax) : Math.max(0, keptAll - LIBRARY_LIMITS.threadsMax);
     return { key, kind, title: line(page.title, LIBRARY_LIMITS.titleChars) || '(untitled)',
       ...(page.article_meta && page.article_meta.author ? { author: line(page.article_meta.author, LIBRARY_LIMITS.authorChars) } : {}),
       holding: store.holdingOf(key), ...(store.holdingOf(key) === 'trimmed' ? { kept: keptThreads(page, kind) } : store.holdingOf(key) === 'physical' ? { kept: keptThreads(page, kind, { byPrintedPage: true }) } : {}),
       // (a comment whose place the text does not name, a passage not found in it: listed here with the place the owner gave, as the Hub lists the ones it could not place)
-      highlights: highlightsOf(page, kind, d, placed, store.holdingOf(key) === 'physical'),
+      // (the jump list names every comment up to highlightsMax; the cards below it are drawn up to threadsMax: `highlights_cut` and `cards_cut` say how many are left out, so the page says so)
+      highlights: allHighlights.slice(0, LIBRARY_LIMITS.highlightsMax), ...(allHighlights.length > LIBRARY_LIMITS.highlightsMax ? { highlights_cut: allHighlights.length - LIBRARY_LIMITS.highlightsMax } : {}),
       ...(loose.length && store.holdingOf(key) === 'full' ? { unplaced_threads: loose.slice(0, LIBRARY_LIMITS.threadsMax).map(t => ({ ...threadView(t, { unanchored: true }), label: givenLabel(t) })) } : {}),
+      ...(cardsCut > 0 ? { cards_cut: cardsCut } : {}),
       has_text: secs.length > 0, notice: d.notice,
       sections: secs.slice(0, LIBRARY_LIMITS.sectionsMax).map(s => ({ n: s.n, title: s.title, ...(counts[s.n] ? { open: counts[s.n] } : {}) })),
       sections_cut: secs.length > LIBRARY_LIMITS.sectionsMax, unplaced, pictures: pics.length,

@@ -162,7 +162,7 @@ export function createLibraryNote({ store, library, author = () => '', hubOrigin
     const notes = d.highlights.map(h => {
       const t = byId.get(h.id) || {};
       const first = ((t.msgs || []).find(m => m && m.text) || {}).text || '';
-      return { id: h.id, where: h.label, quote: String(t.quote || ''), note: String(first), ...(t.printed_page ? { page: t.printed_page } : {}), ...(t.chapter_given ? { chapter: t.chapter_given } : {}),
+      return { id: h.id, where: h.label, quote: String(t.quote || ''), note: String(first), ...(t.quote_given ? { quote_given: String(t.quote_given) } : {}), ...(t.printed_page ? { page: t.printed_page } : {}), ...(t.chapter_given ? { chapter: t.chapter_given } : {}),
         placed: h.n !== undefined, address: addressOf(got.row.key, h.id) };
     });
     return { ok: true, book: got.row, notes };
