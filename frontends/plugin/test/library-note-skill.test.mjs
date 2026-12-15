@@ -20,6 +20,9 @@ test('it names no tool or product of only one agent, and runs plain node by a pa
   const only = /\b(claude|codex|anthropic|openai|gpt|SendMessage|TodoWrite|WebFetch|WebSearch|NotebookEdit|apply_patch|update_plan|view_image|AskUserQuestion|Bash tool|Read tool|Edit tool|Write tool|subagent)\b/i;
   assert.ok(!only.test(s), 'names: ' + (only.exec(s) || [])[0]);
   assert.ok(!/(^|[\s`])botference library-note/.test(s), 'the command is not a shell function or an alias');
-  assert.match(s, /node \$\(cd "\$\(dirname "\$\(realpath <this SKILL\.md>\)"\)\/\.\.\/\.\.\/\.\.".*frontends\/plugin\/library-note-cli\.mjs/);
+  assert.match(s, /CLI="\$\(cd "\$\(dirname "\$\(realpath <this SKILL\.md>\)"\)\/\.\.\/\.\.\/\.\."[^\n]*frontends\/plugin\/library-note-cli\.mjs"/);
+  assert.match(s, /node "\$CLI"/, 'the path is quoted: the repo may sit in a folder with spaces');
+  assert.ok(!/--(quote|note|title|author|chapter) "/.test(s), 'no page text on a command line: values go in a file, with --from');
+  assert.match(s, /--from/); assert.match(s, /placed on N of M words/);
   assert.ok(fs.existsSync(path.join(REPO, 'frontends', 'plugin', 'library-note-cli.mjs')), 'the command is where the path says, from either copy');
 });
