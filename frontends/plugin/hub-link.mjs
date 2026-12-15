@@ -185,6 +185,7 @@ export const HUB_LINK_ROUTES = Object.freeze({
   library: Object.freeze({ path: '/hub-link/library', does: 'a page of the saved books and papers (kind book or pdf only), newest first' }),
   'library-doc': Object.freeze({ path: '/hub-link/library-doc', does: 'one saved book or paper: its facts, its sections and where the owner left off' }),
   'library-section': Object.freeze({ path: '/hub-link/library-section', does: 'one section\'s text (a PDF page, a book chapter) with the threads placed in it' }),
+  'clipping-threads': Object.freeze({ path: '/hub-link/clipping-threads', does: 'the comments on one page of a saved essay: the threads of the page record for the essay\'s own address, placed in that page\'s text (read only; none while the address is unconfirmed)' }),
   'library-figure': Object.freeze({ path: '/hub-link/library-figure', does: 'one raster picture of a book (a figure) or of a PDF page, whole or refused, in base64' }),
   'library-place': Object.freeze({ path: '/hub-link/library-place', does: 'keeps where the owner is in a book or paper (section and offset)' }),
   'library-holding': Object.freeze({ path: '/hub-link/library-holding', does: 'frees up space for a document on the Not reading shelf by moving its saved text and pictures to a trash folder (plan, trim, restore), or lists and empties the old trash' }),
@@ -199,7 +200,7 @@ export const HUB_LINK_ROUTES = Object.freeze({
   image: Object.freeze({ path: '/hub-link/image', does: 'saves a picture into the site\'s image folder (metadata taken out) and answers its address for the markdown', body: 'image' }),
 });
 /** The routes of the Library's reader: read only (a place is the one write, to its own file). */
-export const LIBRARY_ROUTE_NAMES = Object.freeze(['library', 'library-doc', 'library-section', 'library-figure', 'library-place', 'library-shelf', 'library-visibility', 'library-cover', 'library-notes', 'library-bookmark', 'library-holding', 'library-gap']);
+export const LIBRARY_ROUTE_NAMES = Object.freeze(['library', 'library-doc', 'library-section', 'clipping-threads', 'library-figure', 'library-place', 'library-shelf', 'library-visibility', 'library-cover', 'library-notes', 'library-bookmark', 'library-holding', 'library-gap']);
 /** The routes that only read, and are asked once per drawn picture or plot: they share the Library's per-minute allowance and need no readable reply records. */
 export const READ_ROUTE_NAMES = Object.freeze([...LIBRARY_ROUTE_NAMES, 'figure']);
 const ROUTE_BY_PATH = new Map(Object.entries(HUB_LINK_ROUTES).map(([name, r]) => [r.path, name]));
@@ -988,6 +989,13 @@ export function createHubLink(deps) {
       if (!deps.library) return { status: 404, body: { ok: false, error: 'not found' } };
       if (!(typeof data.key === 'string' && /^[0-9a-f]{40}$/.test(data.key)) || !Number.isInteger(data.n) || data.n < 0) return { status: 400, body: { ok: false, error: 'key and n required' } };
       const r = deps.library.section(data.key, data.n);
+      return r.code ? { status: 404, body: { ok: false, error: r.code, say: HUB_LINK_SAY['unknown-library'] } } : { status: 200, body: { ok: true, ...r } };
+    },
+    // the comments on one page of a saved essay (hub-library.mjs clipThreads): read from the page record of its source address, never kept anywhere else
+    async 'clipping-threads'(data) {
+      if (!deps.library || !deps.library.clipThreads) return { status: 404, body: { ok: false, error: 'not found' } };
+      if (!(typeof data.id === 'string' && CLIPPING_ID_RE.test(data.id)) || !Number.isInteger(data.page) || data.page < 1) return { status: 400, body: { ok: false, error: 'id and page required' } };
+      const r = deps.library.clipThreads(data.id, data.page);
       return r.code ? { status: 404, body: { ok: false, error: r.code, say: HUB_LINK_SAY['unknown-library'] } } : { status: 200, body: { ok: true, ...r } };
     },
     async 'library-figure'(data) {

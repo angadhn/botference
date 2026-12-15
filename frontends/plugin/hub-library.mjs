@@ -470,6 +470,47 @@ export function createLibrary({ store, blocksOf = () => ({ blocks: [], cut: fals
       ...(picture ? { picture } : {}), threads, ...(threadsCut ? { threads_cut: true } : {}) };
   }
 
+  // ---- an essay's comments: the threads of the page record for the essay's own address, placed in one page of its text ----
+  // An essay (a clipping) has no record of its own: its comments are the threads of the PAGE RECORD for its canonical source address, the one the
+  // extension keeps for the live page and the one a reply from the Hub is filed on (server.mjs bindClipping). They are read from there each time, and copied
+  // nowhere. `clips.threadsOf(id)` says: null (no such essay) | { address: 'unconfirmed' } (the address lost a secret on the way in and the owner has not
+  // confirmed it: no comments until then, as no reply goes until then) | { address: 'confirmed', page (the record, or null when none exists yet), parts }
+  // where parts are the essay's pages as { text, start } (the whole text is the pages' texts joined by a blank line; `start` is where each begins in it).
+  // A thread is placed by the extension's own `locate` over that whole text, so the page it belongs on is the page that holds its words, the same page whatever
+  // the Hub is showing; on the page being shown it is `anchored` with start/end in THAT PAGE's text. A thread whose words are not in the saved text (the live
+  // page may differ from what was saved) is listed on every page, `anchored: false`, with its quote.
+  function clipThreads(id, n) {
+    const where = identityKind(id) === 'clipping' && clips && clips.threadsOf ? clips.threadsOf(id) : null;
+    if (!where) return { code: 'unknown' };
+    if (where.address !== 'confirmed') return { key: id, n, address: where.address, threads: [] };
+    const parts = where.parts || [];
+    const at = Number(n) - 1;
+    if (!Number.isInteger(at) || at < 0 || at >= parts.length) return { code: 'no-such-section' };
+    const whole = parts.map(p => p.text).filter(Boolean).join('\n\n');
+    const live = ((where.page && where.page.threads) || []).filter(t => t && (t.msgs || []).length && !t.deleted);
+    const shown = [];
+    for (const t of live) {
+      const anchor = { quote: t.quote, prefix: t.prefix, suffix: t.suffix, ordinal: t.ordinal, occurrences: t.occurrences };
+      const r = Anchor.normalize(t.quote || '') ? Anchor.locate(whole, anchor) : { ok: false };
+      if (!r.ok) { shown.push({ t, w: { unanchored: true }, order: Infinity }); continue; }
+      let k = 0;
+      parts.forEach((p, i) => { if (p.text && p.start <= r.start) k = i; });
+      if (k !== at) continue;
+      const base = parts[k].start;
+      shown.push({ t, w: { start: Math.max(0, r.start - base), end: Math.min(parts[k].text.length, r.end - base) }, order: r.start });
+    }
+    shown.sort((a, b) => a.order - b.order);
+    const threads = [];
+    let tbytes = 0, cut = shown.length > LIBRARY_LIMITS.threadsMax;
+    for (const { t, w } of shown.slice(0, LIBRARY_LIMITS.threadsMax)) {
+      const v = threadView(t, w);
+      const size = Buffer.byteLength(JSON.stringify(v));
+      if (tbytes + size > LIBRARY_LIMITS.threadsBytes) { cut = true; break; }
+      tbytes += size; threads.push(v);
+    }
+    return { key: id, n: Number(n), address: 'confirmed', threads, ...(cut ? { threads_cut: true } : {}) };
+  }
+
   // ---- a picture: a book's figure or a PDF's page picture, whole or refused ----
   function figure(key, { file, page: pageNo } = {}) {
     const rec = pageOf(key);
@@ -677,5 +718,5 @@ export function createLibrary({ store, blocksOf = () => ({ blocks: [], cut: fals
 
   /** The keys now put away, read once (for a list that leaves them out). */
   const putAwayKeys = () => { const all = readJson(shelvesFile, {}) || {}; return new Set(Object.keys(all).filter(k => shelfOf(k, all) === PUT_AWAY)); };
-  return { putAwayKeys, has: key => kindOk(pageOf(key)), known: key => (identityKind(key) === 'clipping' ? identityLive(key) : kindOk(pageOf(key))), list, doc, section, figure, getPlace, setPlace, bookmark, bookmarksOf, dropBookmarks, setShelf, shelfOf, setVisibility, visibilityOf, cover, prepareCovers, bind, docOf };
+  return { putAwayKeys, has: key => kindOk(pageOf(key)), known: key => (identityKind(key) === 'clipping' ? identityLive(key) : kindOk(pageOf(key))), list, doc, section, clipThreads, figure, getPlace, setPlace, bookmark, bookmarksOf, dropBookmarks, setShelf, shelfOf, setVisibility, visibilityOf, cover, prepareCovers, bind, docOf };
 }

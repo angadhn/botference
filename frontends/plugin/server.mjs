@@ -3471,7 +3471,15 @@ const hubClips = (() => {
       // where a (part, offset) is in the whole plain text, which does not depend on how the essay is split; and where an older one is now
       whole: (id, n, off) => { const c = get(id); return c ? wholeOf(c.splitInfo, n, off) : null; },
       splitName: id => { const c = get(id); return c ? c.splitInfo.split : ''; },
-      carry: (id, b) => { const c = get(id); return c ? carryPlace(c, b) : null; }
+      carry: (id, b) => { const c = get(id); return c ? carryPlace(c, b) : null; },
+      // the page record for the essay's own address (the extension's record of the live page, and where a Hub reply is filed), for the comments shown beside its text; none until an address with a secret taken out is confirmed
+      threadsOf: id => {
+        const s = clippingSettings(), c = s ? findClipping(s, id) : null;
+        if (!c) return null;
+        if (!clippingPublishable(s, c)) return { address: 'unconfirmed' };
+        const page = store.readPage(c.facts.source);
+        return { address: 'confirmed', page: page && mayRead(page, true) ? page : null, parts: c.splitInfo.parts.map(p => ({ text: p.text, start: p.start })) };
+      }
     };
 })();
 // the public shelf's pictures (library-cover.mjs): an EPUB's own cover from the books folder, a paper's saved first page, an essay's site favicon
