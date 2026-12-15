@@ -27,10 +27,12 @@ test('BFP_TEST_BROWSER wins when it is a file, and is ignored when it is not', (
   assert.equal(chooseBrowser({ BFP_TEST_BROWSER: mine }, home, 'darwin'), mine);
   assert.match(chooseBrowser({ BFP_TEST_BROWSER: path.join(home, 'no') }, home, 'darwin'), /chromium-1255/);
 });
-test('no test file names an installed browser or picks its own', () => {
-  const dir = path.dirname(fileURLToPath(import.meta.url));
-  for (const f of fs.readdirSync(dir).filter(x => x.endsWith('.mjs') && !/^test-browser(\.test)?\.mjs$/.test(x))) {
-    const src = fs.readFileSync(path.join(dir, f), 'utf8').split('\n').filter(l => !/^\s*\/\//.test(l)).join('\n');
-    assert.ok(!/Brave Browser|Google Chrome\.app|\/usr\/bin\/(google-chrome|chromium)|findChrome\(/.test(src), `${f} names a browser`);
+test('no test file names an installed browser or picks its own (the plugin\'s tests, and the repo\'s tests/ folder)', () => {
+  const here = path.dirname(fileURLToPath(import.meta.url));
+  for (const dir of [here, path.join(here, '..', '..', '..', 'tests')]) {
+    for (const f of fs.readdirSync(dir).filter(x => x.endsWith('.mjs') && !/^test-browser(\.test)?\.mjs$/.test(x))) {
+      const src = fs.readFileSync(path.join(dir, f), 'utf8').split('\n').filter(l => !/^\s*\/\//.test(l)).join('\n');
+      assert.ok(!/Brave Browser|Google Chrome\.app|\/usr\/bin\/(google-chrome|chromium)|findChrome\(|chromePresent|'google-chrome'/.test(src), `${path.basename(dir)}/${f} names a browser`);
+    }
   }
 });

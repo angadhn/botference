@@ -7,7 +7,7 @@
 // deadlock Chrome waiting on a page the server can never send.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFile, spawnSync } from 'node:child_process';
+import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
 import net from 'node:net';
@@ -18,15 +18,10 @@ import { fileURLToPath } from 'node:url';
 const HOME = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const BOTFERENCE = path.join(HOME, 'botference');
 
-function chromePresent() {
-  if (process.env.BOTFERENCE_CHROME && fs.existsSync(process.env.BOTFERENCE_CHROME)) return true;
-  if (fs.existsSync('/Applications/Google Chrome.app/Contents/MacOS/Google Chrome')) return true;
-  for (const c of ['google-chrome', 'chromium', 'chromium-browser', 'chrome']) {
-    if (spawnSync('command', ['-v', c], { shell: true }).status === 0) return true;
-  }
-  return false;
-}
-const CHROME = chromePresent();
+// The browser is chosen in ONE place for every browser test (frontends/plugin/test/test-browser.mjs: BFP_TEST_BROWSER, else the Playwright Chrome for Testing,
+// else none): never an installed Brave or Chrome. `botference see` is handed it as BOTFERENCE_CHROME, the variable it looks at first.
+import { browserPath } from '../frontends/plugin/test/test-browser.mjs';
+const CHROME = !!browserPath;
 
 function freePort() {
   return new Promise(resolve => {
@@ -41,7 +36,7 @@ function freePort() {
 // async spawn: resolves {status, stdout, stderr}, never rejects on rc≠0
 function see(args, opts = {}) {
   return new Promise(resolve => {
-    execFile(BOTFERENCE, ['see', ...args], { encoding: 'utf8', timeout: 90_000, ...opts },
+    execFile(BOTFERENCE, ['see', ...args], { encoding: 'utf8', timeout: 90_000, ...opts, env: { ...process.env, ...(browserPath ? { BOTFERENCE_CHROME: browserPath } : {}), ...(opts.env || {}) } },
       (err, stdout, stderr) => resolve({ status: err ? (err.code ?? 1) : 0, stdout, stderr }));
   });
 }
@@ -56,7 +51,7 @@ function serve(port, html) {
 }
 
 test('see renders a URL at phone + desktop viewports by default',
-  { skip: CHROME ? false : 'no Chrome/Chromium installed' }, async t => {
+  { skip: CHROME ? false : 'no headless browser (set BFP_TEST_BROWSER)' }, async t => {
   const port = await freePort();
   const srv = await serve(port, '<body style="background:#d97757"><h1>seen</h1></body>');
   t.after(() => srv.close());
@@ -76,7 +71,7 @@ test('see renders a URL at phone + desktop viewports by default',
 });
 
 test('see accepts a bare :port and a single custom viewport',
-  { skip: CHROME ? false : 'no Chrome/Chromium installed' }, async t => {
+  { skip: CHROME ? false : 'no headless browser (set BFP_TEST_BROWSER)' }, async t => {
   const port = await freePort();
   const srv = await serve(port, '<h1>port form</h1>');
   t.after(() => srv.close());
@@ -90,7 +85,7 @@ test('see accepts a bare :port and a single custom viewport',
 });
 
 test('a phone viewport narrower than 500 px yields a PNG of exactly that size',
-  { skip: CHROME ? false : 'no Chrome/Chromium installed' }, async t => {
+  { skip: CHROME ? false : 'no headless browser (set BFP_TEST_BROWSER)' }, async t => {
   // Headless Chrome will not make a window narrower than 500 px; a plain
   // --window-size=390,844 shot is a 500 px layout cut off at the right.
   // see emulates the phone screen instead, so the PNG (and the page's
@@ -158,7 +153,7 @@ head -c 2048 /dev/zero > "$f"
 });
 
 test('see renders a local file via file:// — no server needed',
-  { skip: CHROME ? false : 'no Chrome/Chromium installed' }, async () => {
+  { skip: CHROME ? false : 'no headless browser (set BFP_TEST_BROWSER)' }, async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'see-file-'));
   fs.writeFileSync(path.join(dir, 'chart report.html'),
     '<body style="background:#333"><svg width="200" height="100"><rect width="200" height="100" fill="#d97757"/></svg></body>');
