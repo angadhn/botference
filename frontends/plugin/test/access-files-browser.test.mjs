@@ -1,8 +1,8 @@
 // access-files-browser.test.mjs — a REAL browser opens a hostile file the companion serves, with the person's Access sign-in attached.
 //
-//   node test/access-files-browser.test.mjs        (skipped, with a message, when no Chrome or Brave is found; set BFP_TEST_BROWSER)
+//   node test/access-files-browser.test.mjs        (skipped, with a message, when no Chrome for Testing is found; set BFP_TEST_BROWSER)
 //
-// A file a bot or a site's sources put in work/ is served by the companion (GET /files/). Headless Brave/Chrome opens it at the companion's
+// A file a bot or a site's sources put in work/ is served by the companion (GET /files/). Headless Chrome for Testing opens it at the companion's
 // own address (a name mapped to the loopback; no other name resolves: no network) with the assertion header Cloudflare would attach to every
 // request the browser makes, and the script in it tries to read the page, the cookies, the companion's API and to POST as the person.
 //   · served as the companion serves it (CSP sandbox, nosniff): the script does not run at all, and nothing is created;
@@ -22,9 +22,9 @@ import { makeKey, mint, keyServer, TEAM, AUD, OWNER, EXT_ID } from './access-fak
 
 const TEST = path.dirname(fileURLToPath(import.meta.url));
 const SERVER = path.join(TEST, '..', 'server.mjs');
-const BROWSER = [process.env.BFP_TEST_BROWSER, '/Applications/Brave Browser.app/Contents/MacOS/Brave Browser', '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', '/usr/bin/google-chrome', '/usr/bin/chromium']
-  .filter(Boolean).find(c => { try { return fs.statSync(c).isFile(); } catch { return false; } }) || '';
-if (!BROWSER) { console.log('skipped: no Chrome or Brave found (set BFP_TEST_BROWSER)'); process.exit(0); }
+import { browserPath } from './test-browser.mjs';
+const BROWSER = browserPath;
+if (!BROWSER) { console.log('skipped: no headless browser (set BFP_TEST_BROWSER, or install the Playwright Chrome for Testing)'); process.exit(0); }
 const WebSocket = createRequire(path.join(TEST, '..', '..', '..', 'tests', 'x.js'))('ws');
 
 const NAME = 'annotations.example.test';

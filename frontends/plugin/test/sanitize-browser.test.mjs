@@ -3,7 +3,7 @@
 //   node --test test/sanitize-browser.test.mjs
 //
 // A tokenizer that agrees with a browser about what is a tag is not the same as an output a browser parses the way it was written.
-// happy-dom is not the parser that matters here, so this runs headless Chrome or Brave (network blocked: no host resolves, every
+// happy-dom is not the parser that matters here, so this runs headless Chrome for Testing (network blocked: no host resolves, every
 // request is blocked) over a corpus: the hand-written cases in fixtures/following/sanitize-corpus.json (attribute tricks,
 // self-closing slashes, raw-text elements, comments, tables, lists, headings, nesting) plus a seeded fuzz of a few thousand tag
 // soups. For each, the sanitiser's output is parsed inside a card (<main><article><div id=b>OUT</div></article><p>page text</p></main>)
@@ -113,12 +113,8 @@ test('HTML\'s implied end tags are applied by the sanitiser itself: li, dt/dd, p
 });
 
 // ---- the browser --------------------------------------------------------------
-function findBrowser() {
-  const candidates = [process.env.BFP_TEST_BROWSER, '/Applications/Brave Browser.app/Contents/MacOS/Brave Browser',
-    '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', '/usr/bin/google-chrome', '/usr/bin/chromium', '/usr/bin/chromium-browser'].filter(Boolean);
-  return candidates.find(c => { try { return fs.statSync(c).isFile(); } catch { return false; } }) || '';
-}
-const BROWSER = findBrowser();
+import { browserPath } from './test-browser.mjs';
+const BROWSER = browserPath;
 
 // runs in the page: the structural checks, over every output
 const PAGE_CHECK = `(function(){
@@ -203,7 +199,7 @@ async function browserEval(pageHtml, expression, wait = 1500) {
 const browserCheck = cases => browserEval(`<!doctype html><meta charset="utf-8"><script id="d" type="application/json">${JSON.stringify(cases).replace(/</g, '\\u003c')}</script>`, PAGE_CHECK);
 
 {
-  test('a real browser parses a post read here with every hostile post in place: the text in the article, the controls outside it', { skip: BROWSER ? false : 'no Chrome or Brave found (set BFP_TEST_BROWSER to run the browser-parser corpus check)', timeout: 120000 }, async () => {
+  test('a real browser parses a post read here with every hostile post in place: the text in the article, the controls outside it', { skip: BROWSER ? false : 'no headless browser (set BFP_TEST_BROWSER to run the browser-parser corpus check)', timeout: 120000 }, async () => {
     const posts = INPUTS.slice(0, 400);
     {
       let bad = 0; const sample = [];
@@ -240,7 +236,7 @@ const browserCheck = cases => browserEval(`<!doctype html><meta charset="utf-8">
 }
 
 for (const [label, mode] of [['a followed post (landmarks unwrapped)', { landmarks: false }], ['a capture (landmarks kept)', {}]]) {
-  test(`a real browser parses the output of ${label} with nothing moved, nothing escaping its card, nothing outside the allow-list`, { skip: BROWSER ? false : 'no Chrome or Brave found (set BFP_TEST_BROWSER to run the browser-parser corpus check)', timeout: 120000 }, async () => {
+  test(`a real browser parses the output of ${label} with nothing moved, nothing escaping its card, nothing outside the allow-list`, { skip: BROWSER ? false : 'no headless browser (set BFP_TEST_BROWSER to run the browser-parser corpus check)', timeout: 120000 }, async () => {
     const cases = INPUTS.map(src => ({ src, out: sanitizeStable(src, mode).html, land: !mode.landmarks === false ? true : false }));
     for (const c of cases) c.land = mode.landmarks !== false;
     const r = await browserCheck(cases);

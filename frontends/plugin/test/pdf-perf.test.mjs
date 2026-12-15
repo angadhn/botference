@@ -188,19 +188,12 @@ function loudSkip(why) {
   console.log('0 passed, 0 failed  (skipped)');
 }
 
-const CHROMES = [
-  process.env.BOTFERENCE_CHROME,
-  '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
-  '/Applications/Brave Browser.app/Contents/MacOS/Brave Browser',
-  '/Applications/Chromium.app/Contents/MacOS/Chromium',
-  '/usr/bin/google-chrome', '/usr/bin/chromium', '/usr/bin/chromium-browser',
-].filter(Boolean);
-const chromePath = CHROMES.find(p => { try { return fs.statSync(p).isFile(); } catch { return false; } });
+import { browserPath as chromePath } from './test-browser.mjs';
 if (!chromePath) {
   // LOUD, deliberately. This suite is the ONLY guard on anchor.js's
   // quadratic-anchoring fix, so a run that skips it proves nothing about the
   // perf-critical path — and a quiet `exit 0` reads exactly like a pass.
-  loudSkip('no Chromium found; set BOTFERENCE_CHROME to one');
+  loudSkip('no headless browser; set BFP_TEST_BROWSER to one');
   server.close();
   process.exit(0);
 }
@@ -221,6 +214,8 @@ const cleanup = () => {
   try { fs.rmSync(profile, { recursive: true, force: true }); } catch { /* temp dir */ }
 };
 process.on('exit', cleanup);
+// (a run stopped from outside, by Ctrl-C or the runner's timeout, closes its browser and removes its profile too)
+for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(sig, () => process.exit(130));
 
 let targets = null;
 for (let i = 0; i < 80 && !targets; i++) {

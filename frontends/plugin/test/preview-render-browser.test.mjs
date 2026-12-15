@@ -1,13 +1,14 @@
 // preview-render-browser.test.mjs — the picture of a draft, made by a REAL headless browser (throwaway profile) from a fixture page
 // served on 127.0.0.1: cropped to the post's element, at 2x, JavaScript off, and nothing fetched from any other origin.
 //
-//   node --test frontends/plugin/test/preview-render-browser.test.mjs      (skipped when no Chromium is found; set BOTFERENCE_CHROME)
+//   node --test frontends/plugin/test/preview-render-browser.test.mjs      (skipped when no Chromium is found; set BFP_TEST_BROWSER)
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
-import { renderPreview, findChrome, WIDTH_CSS, DPR } from '../preview-render.mjs';
+import { renderPreview, WIDTH_CSS, DPR } from '../preview-render.mjs';
+import { browserPath } from './test-browser.mjs';
 
-const CHROME = findChrome();
+const CHROME = browserPath;
 const serve = handler => new Promise(r => { const s = http.createServer(handler); s.listen(0, '127.0.0.1', () => r(s)); });
 const pngSize = buf => ({ w: buf.readUInt32BE(16), h: buf.readUInt32BE(20) });
 

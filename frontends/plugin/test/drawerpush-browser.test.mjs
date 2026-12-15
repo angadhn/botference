@@ -1,6 +1,6 @@
 // drawerpush-browser.test.mjs — the drawer's PUSH layout, measured in a REAL headless Chromium-family browser (throwaway profile, no window).
 //
-//   node --test frontends/plugin/test/drawerpush-browser.test.mjs      (skipped when no browser is found; set BOTFERENCE_CHROME)
+//   node --test frontends/plugin/test/drawerpush-browser.test.mjs      (skipped when no browser is found; set BFP_TEST_BROWSER)
 //
 // jsdom/happy-dom have no layout, so the claims that need one are made here: opening in push mode narrows the page by the drawer's width,
 // a fixed element anchored to the right edge ends up fully visible LEFT of the drawer, a fixed bar across the window is narrowed, a
@@ -15,11 +15,11 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFile } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { findChrome } from '../preview-render.mjs';
+import { browserPath } from './test-browser.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const ext = f => fs.readFileSync(path.join(here, '..', 'extension', f), 'utf8');
-const CHROME = findChrome();
+const CHROME = browserPath;
 
 // The page the drawer is put on: a theme-toggle-like button fixed top right (inline style, and one from a stylesheet), a fixed bar across
 // the top, an ordinary article. `?case=` picks what the script does; the result is written into <pre id=out> as JSON.

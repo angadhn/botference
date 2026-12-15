@@ -50,16 +50,9 @@ const ok = (name, cond, detail) => {
 const eq = (name, got, want) => ok(name, JSON.stringify(got) === JSON.stringify(want),
   'got  ' + JSON.stringify(got) + '\n      want ' + JSON.stringify(want));
 
-const CHROMES = [
-  process.env.BOTFERENCE_CHROME,
-  '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
-  '/Applications/Brave Browser.app/Contents/MacOS/Brave Browser',
-  '/Applications/Chromium.app/Contents/MacOS/Chromium',
-  '/usr/bin/google-chrome', '/usr/bin/chromium', '/usr/bin/chromium-browser',
-].filter(Boolean);
-const chromePath = CHROMES.find(p => { try { return fs.statSync(p).isFile(); } catch { return false; } });
+import { browserPath as chromePath } from './test-browser.mjs';
 if (!chromePath) {
-  console.log('- pdf-render.test.mjs — skipped (no Chromium found; set BOTFERENCE_CHROME)');
+  console.log('- pdf-render.test.mjs — skipped (no headless browser; set BFP_TEST_BROWSER)');
   process.exit(0);
 }
 
@@ -200,6 +193,8 @@ const cleanup = () => {
   try { fs.rmSync(localDir, { recursive: true, force: true }); } catch { /* likewise */ }
 };
 process.on('exit', cleanup);
+// (a run stopped from outside, by Ctrl-C or the runner's timeout, closes its browser and removes its profile too)
+for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(sig, () => process.exit(130));
 
 let targets = null;
 for (let i = 0; i < 80 && !targets; i++) {
