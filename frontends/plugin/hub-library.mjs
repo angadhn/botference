@@ -392,7 +392,9 @@ export function createLibrary({ store, blocksOf = () => ({ blocks: [], cut: fals
       const blocks = hasGaps ? blocksOf(m).blocks : null;
       // `mine`: the owner's own words, typed through the link (the only message whose agent passages may be asked again from the Hub)
       const mine = t.via === 'hub-link' && m.provenance === 'owner-typed' && !m.origin && !agentAuthor(m.author);
-      return { by: agentAuthor(m.author) ? 'agent' : 'owner', author: line(m.author, 40), ts: String(m.ts || ''), text, ...(mine ? { mine: true } : {}), ...(blocks && blocks.length ? { blocks } : {}) };
+      // `first`: this is the thread's own first message in the store (the list here leaves tool messages out and keeps only the last few, so its first may not be it);
+      // `gapped`: it asks an agent for a passage that is still there. Only a first, ungapped, `mine` message is the Hub's to edit.
+      return { by: agentAuthor(m.author) ? 'agent' : 'owner', author: line(m.author, 40), ts: String(m.ts || ''), text, ...(mine ? { mine: true } : {}), ...(m === (t.msgs || [])[0] ? { first: true } : {}), ...(hasGaps ? { gapped: true } : {}), ...(blocks && blocks.length ? { blocks } : {}) };
     });
     // (a note left by `library-note add`: the page printed on the paper and the chapter as the owner typed it, shown as given)
     return { id: String(t.id), status: store.isResolved(t) ? 'resolved' : 'open', quote: String(t.quote || '').slice(0, LIBRARY_LIMITS.quoteChars),
@@ -749,9 +751,9 @@ export function createLibrary({ store, blocksOf = () => ({ blocks: [], cut: fals
   }
 
   /**
-   * WHERE A PASSAGE THE OWNER POINTED AT SITS IN THIS BOOK'S TEXT (place-passage.mjs: exact, folded, or the longest reliable run of its words), and the
-   * anchor the extension would have cut for it there (bind). `chapter` (free text, "7" or part of a chapter's title) narrows where it is looked for first;
-   * not found there, the whole book is searched. → { placed: true, method, say, anchor, url, section } | { placed: false, say }. A document with no saved text
+   * WHERE A PASSAGE THE OWNER POINTED AT SITS IN THIS BOOK'S TEXT (place-passage.mjs: exact, folded, or most of its words with one gap), and the
+   * anchor the extension would have cut for it there (bind). `chapter` (free text, "7" or part of a chapter's title) only chooses between repeats of the
+   * passage: the whole book is always searched. → { placed: true, method, say, anchor, url, section } | { placed: false, say }. A document with no saved text
    * places nothing. The quote kept is the TEXT's own words at that place, so the extension finds it again by its own `locate`.
    */
   function placeQuote(key, passage, { chapter = '' } = {}) {
@@ -764,14 +766,8 @@ export function createLibrary({ store, blocksOf = () => ({ blocks: [], cut: fals
       const t = Anchor.normalize(sec.chTitle || sec.title).toLowerCase();
       return /^\d+$/.test(want) ? new RegExp(`^(chapter |ch )?${want}(?!\\d)`).test(t) : t.includes(want);
     });
-    let r = { ok: false, why: 'not-found' }, narrowed = false;
-    for (const sec of named) {
-      const slot = d.at.find(a => a.n === sec.n);
-      if (!slot) continue;
-      const q = placePassage(d.raw.slice(slot.start, slot.end), passage);
-      if (q.ok && !q.repeats) { r = { ...q, start: q.start + slot.start, end: q.end + slot.start }; narrowed = true; break; }
-    }
-    if (!r.ok) { r = placePassage(d.raw, passage); if (r.ok && r.repeats) r = { ok: false, why: 'ambiguous' }; }
+    // the chapter named only CHOOSES between places the passage is found at: the whole book is searched first (place-passage.mjs)
+    const r = placePassage(d.raw, passage, { within: named.map(sec => d.at.find(a => a.n === sec.n)).filter(Boolean) });
     if (!r.ok) return { placed: false, say: placeSay(r) };
     const slot = d.at.find(a => r.start >= a.start && r.start < a.end) || null;
     const sec = slot ? d.sections.find(x => x.n === slot.n) : null;
@@ -780,7 +776,7 @@ export function createLibrary({ store, blocksOf = () => ({ blocks: [], cut: fals
     const end = Math.min(r.end, slot.end), quote = d.raw.slice(r.start, end).slice(0, LIBRARY_LIMITS.quoteChars);
     const b = bind(key, { section: sec.n, quote, start: r.start - slot.start });
     if (!b.ok) return { placed: false, say: 'its words could not be anchored in the text, so it was kept without a place' };
-    return { placed: true, method: r.method, say: `${placeSay(r)}${narrowed ? ` (looked for in the chapter you named)` : chapter && named.length === 0 ? ' (no chapter matched what you typed, so the whole book was searched)' : ''}`, anchor: b.anchor, url: b.url, section: sec.title, quote };
+    return { placed: true, method: r.method, say: `${placeSay(r)}${r.chose === 'chapter' ? ' (it occurs more than once: the chapter you named decided which)' : ''}`, anchor: b.anchor, url: b.url, section: sec.title, quote, ...(r.words ? { words: r.words } : {}) };
   }
   /** The keys now put away, read once (for a list that leaves them out). */
   const putAwayKeys = () => { const all = readJson(shelvesFile, {}) || {}; return new Set(Object.keys(all).filter(k => shelfOf(k, all) === PUT_AWAY)); };
