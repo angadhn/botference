@@ -974,10 +974,11 @@ export function createHubLink(deps) {
     },
     async 'library-edit'(data) {
       if (!deps.libraryEdit) return { status: 404, body: { ok: false, error: 'not found' } };
-      if (!(typeof data.key === 'string' && /^[0-9a-f]{40}$/.test(data.key)) || !/^[A-Za-z0-9_-]{1,64}$/.test(String(data.thread_id ?? '')) || typeof data.text !== 'string' || data.text.length > 4000) return { status: 400, body: { ok: false, error: 'key, thread_id and text (at most 4000 characters) required' } };
-      const r = deps.libraryEdit({ key: data.key, thread_id: data.thread_id, text: data.text });
+      if (!(typeof data.key === 'string' && /^[0-9a-f]{40}$/.test(data.key)) || !/^[A-Za-z0-9_-]{1,64}$/.test(String(data.thread_id ?? '')) || typeof data.text !== 'string' || data.text.length > 4000
+        || typeof data.ts !== 'string' || !data.ts || data.ts.length > 40) return { status: 400, body: { ok: false, error: 'key, thread_id, ts (the time of the first message) and text (at most 4000 characters) required' } };
+      const r = deps.libraryEdit({ key: data.key, thread_id: data.thread_id, text: data.text, ts: data.ts });
       if (r.ok) return { status: 200, body: { ok: true } };
-      return { status: { unknown: 404, 'unknown-thread': 404, 'not-yours': 403, 'bad-text': 400 }[r.code] || 400, body: { ok: false, error: r.code, say: r.say || '' } };
+      return { status: { unknown: 404, 'unknown-thread': 404, 'not-yours': 403, 'bad-text': 400, 'has-passage': 409 }[r.code] || 400, body: { ok: false, error: r.code, say: r.say || '' } };
     },
     async 'library-notes'(data) {
       if (!deps.library || !deps.libraryNotes) return { status: 404, body: { ok: false, error: 'not found' } };

@@ -76,18 +76,26 @@ await test('a note left by the command is an ordinary thread the Hub reads: anch
   assert.deepEqual([t.anchored, t.msgs[0].text, t.msgs[0].mine, t.printed_page], [true, 'The moth again.', true, 31]);
 });
 
-await test('the Hub\'s edit changes only the owner\'s first message; the companion refuses a stranger\'s message, an empty id and an over-long text', async () => {
-  const ok = await send('library-edit', { key: bookKey, thread_id: first.id, text: 'The moth again, and why it leaves.' });
+await test('the Hub\'s edit changes only the owner\'s first message, named by its time; the companion refuses a stranger\'s message, a wrong time, an empty id and an over-long text', async () => {
+  const sectionOf = async () => (await send('library-section', { key: bookKey, n: (await send('library-doc', { key: bookKey })).json.highlights[0].n })).json;
+  const view = (await sectionOf()).threads.find(x => x.id === first.id).msgs[0];
+  assert.deepEqual([view.first, view.mine, typeof view.ts], [true, true, 'string'], 'the page is told which message is the first');
+  assert.equal((await send('library-edit', { key: bookKey, thread_id: first.id, text: 'no time' })).status, 400);
+  assert.equal((await send('library-edit', { key: bookKey, thread_id: first.id, text: 'wrong time', ts: '1999' })).status, 404);
+  const ok = await send('library-edit', { key: bookKey, thread_id: first.id, text: 'The moth again, and why it leaves.', ts: view.ts });
   assert.equal(ok.status, 200, ok.body);
-  assert.equal((await send('library-section', { key: bookKey, n: (await send('library-doc', { key: bookKey })).json.highlights[0].n })).json.threads[0].msgs[0].text, 'The moth again, and why it leaves.');
-  assert.equal((await send('library-edit', { key: bookKey, thread_id: 'nope', text: 'x' })).status, 404);
-  assert.equal((await send('library-edit', { key: bookKey, thread_id: first.id, text: 'x'.repeat(4001) })).status, 400);
-  assert.equal((await send('library-edit', { key: bookKey, thread_id: first.id })).status, 400);
-  assert.equal((await send('library-edit', { key: 'short', thread_id: first.id, text: 'x' })).status, 400);
-  // a comment typed in the extension is not the Hub's to edit
-  await POST(S, '/thread', { url: URL, quote: 'The lamp was lit at dusk.', comment: 'my own', author: 'the owner' });
+  assert.equal((await sectionOf()).threads.find(x => x.id === first.id).msgs[0].text, 'The moth again, and why it leaves.');
+  assert.equal((await send('library-edit', { key: bookKey, thread_id: 'nope', text: 'x', ts: view.ts })).status, 404);
+  assert.equal((await send('library-edit', { key: bookKey, thread_id: first.id, text: 'x'.repeat(4001), ts: view.ts })).status, 400);
+  assert.equal((await send('library-edit', { key: bookKey, thread_id: first.id, ts: view.ts })).status, 400);
+  assert.equal((await send('library-edit', { key: 'short', thread_id: first.id, text: 'x', ts: view.ts })).status, 400);
+  // a comment typed in the extension is not the Hub's to edit: it must be THERE (checked first, so the test cannot pass by finding nothing)
+  const made = await POST(S, '/thread', { url: URL, quote: 'The lamp was lit at dusk.', prefix: '', suffix: '', msg: { text: 'my own' }, section: 'The Lamp', chapter_no: 1 });
+  assert.equal(made.status, 200, JSON.stringify(made.json));
   const ext = (await send('library-doc', { key: bookKey })).json.highlights.find(h => h.first === 'The lamp was lit at dusk.');
-  if (ext) assert.equal((await send('library-edit', { key: bookKey, thread_id: ext.id, text: 'changed' })).status, 403);
+  assert.ok(ext, 'the extension\'s comment is in the book\'s list');
+  const extTs = (await send('library-section', { key: bookKey, n: ext.n })).json.threads.find(x => x.id === ext.id).msgs[0].ts;
+  assert.equal((await send('library-edit', { key: bookKey, thread_id: ext.id, text: 'changed', ts: extTs })).status, 403);
 });
 
 await test('a book held on paper only: added by the command, listed with no text, and its reader list is the notes by page, then chapter as typed, then when added', async () => {

@@ -23,7 +23,11 @@ export const PHYSICAL_URL = 'bfp-book://physical/';
 export const NOTE_FORMS = Object.freeze(['placed', 'unplaced', 'placeless']);
 const KEY_RE = /^[0-9a-f]{40}$/;
 const one = (s, n) => String(s == null ? '' : s).replace(/[\u0000-\u001f\u007f\u2028\u2029\u202a-\u202e\u2066-\u2069]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, n);
-const fold = s => String(s || '').normalize('NFKD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+// Letters and digits of ANY script, lower case, accents set aside (a title in Greek or Devanagari folds to itself, not to nothing).
+const fold = s => String(s || '').normalize('NFKD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^\p{L}\p{N}\p{M}]+/gu, ' ').trim();
+/** The same words, or (when there are no letters at all, so folding says nothing) the same characters. */
+const sameWords = (a, b) => { const x = fold(a), y = fold(b); return x === y && (x !== '' || one(a, 2000) === one(b, 2000)); };
+const TK_LINE = /(^|\n)\s*\/tk-/;
 
 /** The ISBN as typed, made plain, or '' (hyphens and spaces dropped; ten or thirteen digits, the last of a ten may be X). */
 export function isbnOf(raw) {
@@ -58,10 +62,10 @@ export function createLibraryNote({ store, library, author = () => '', hubOrigin
   /** The record a name means: a 40-hex key, or an exact title. → { ok: true, row } | { ok: false, code: 'not-found' | 'ambiguous', candidates }. */
   function resolve(book) {
     const b = String(book == null ? '' : book).trim();
-    if (!b) return { ok: false, code: 'not-found', candidates: [] };
+    if (!b || (!KEY_RE.test(b) && !fold(b))) return { ok: false, code: 'not-found', candidates: [] };
     const rows = all();
     if (KEY_RE.test(b)) { const r = rows.find(x => x.key === b); return r ? { ok: true, row: r } : { ok: false, code: 'not-found', candidates: [] }; }
-    const hits = rows.filter(x => fold(x.title) === fold(b));
+    const hits = rows.filter(x => sameWords(x.title, b));
     if (hits.length === 1) return { ok: true, row: hits[0] };
     if (hits.length > 1) return { ok: false, code: 'ambiguous', candidates: hits.slice(0, NOTE_LIMITS.found) };
     return { ok: false, code: 'not-found', candidates: find(b) };
@@ -84,6 +88,7 @@ export function createLibraryNote({ store, library, author = () => '', hubOrigin
     const pg = pageNo(page);
     if (!pg.ok) return { ok: false, code: 'bad-page', say: 'A page is a whole number from 1 to 9999.' };
     const q = one(quote, NOTE_LIMITS.quoteChars), n = one(note, NOTE_LIMITS.noteChars), ch = one(chapter, NOTE_LIMITS.chapterChars);
+    if (TK_LINE.test(String(note == null ? '' : note))) return { ok: false, code: 'bad-text', say: 'A note cannot start a line with /tk-.' };
     const hasText = got.row.held === 'text';
     if (hasText && !q) return { ok: false, code: 'needs-quote', say: 'This book has text: give the passage with --quote. (A book with no text takes a note with only a page or a chapter.)' };
     if (!hasText && !q && !n) return { ok: false, code: 'nothing', say: 'Give a note, or a passage, to keep.' };
@@ -94,43 +99,56 @@ export function createLibraryNote({ store, library, author = () => '', hubOrigin
     const placed = hasText ? library.placeQuote(key, q, { chapter: ch }) : { placed: false, say: 'this book has no text, so the note is kept with the page or chapter you gave' };
     const kept = placed.placed ? placed.quote : q;
     // the same note again: the same words at the same place (the text's own words when it was placed)
-    const same = (rec.threads || []).find(t => t && !t.deleted && fold(t.quote) === fold(kept) && fold(((t.msgs || [])[0] || {}).text) === fold(n)
-      && (Number(t.printed_page) || 0) === pg.n && fold(t.chapter_given) === fold(ch));
+    const same = (rec.threads || []).find(t => t && !t.deleted && sameWords(t.quote, kept) && sameWords(((t.msgs || [])[0] || {}).text, n)
+      && (Number(t.printed_page) || 0) === pg.n && sameWords(t.chapter_given, ch));
     if (same) return { ok: true, duplicate: true, id: same.id, form: hasText ? (placed.placed ? 'placed' : 'unplaced') : 'placeless', say: 'Already there: nothing was written.', where: '', address: addressOf(key, same.id) };
-    const thread = store.addThread(rec, { ...(placed.placed ? placed.anchor : { quote: kept }), text: n, author: author() });
-    thread.via = 'hub-link';
-    if (pg.n) thread.printed_page = pg.n;
-    if (ch) thread.chapter_given = ch;
-    const msg = thread.msgs[0];
-    msg.provenance = OWNER_TYPED; msg.channel = 'hub-link';
-    store.savePage(rec);
+    // a placed note whose words were only partly matched keeps the passage AS GIVEN beside the text's own words (the owner can check one against the other)
+    const partial = placed.placed && placed.words && placed.words.used < placed.words.of;
+    const made = { id: '' };
+    const write = () => {
+      const r = made.id ? store.readPage(url) : rec;
+      const thread = store.addThread(r, { ...(placed.placed ? placed.anchor : { quote: kept }), text: n, author: author() });
+      thread.via = 'hub-link';
+      if (pg.n) thread.printed_page = pg.n;
+      if (ch) thread.chapter_given = ch;
+      if (partial) thread.quote_given = q;
+      thread.msgs[0].provenance = OWNER_TYPED; thread.msgs[0].channel = 'hub-link';
+      made.id = thread.id;
+      store.savePage(r);
+    };
+    write();
+    // The companion may have saved this record in the same instant (it keeps no lock around a whole read-change-write): read it back, and once more if the note is not there.
+    const there = () => ((store.readPage(url) || {}).threads || []).some(t => t && t.id === made.id);
+    if (!there()) { const first = made.id; made.id = ''; write(); if (!there()) return { ok: false, code: 'not-saved', say: `The note was not kept (the record changed under it: ${first}). Run it again.` }; }
+    const thread = { id: made.id };
     const form = hasText ? (placed.placed ? 'placed' : 'unplaced') : 'placeless';
     const where = placed.placed ? placed.section : [ch ? (/^\d+$/.test(ch) ? `chapter ${ch}` : ch) : '', pg.n ? `page ${pg.n}` : ''].filter(Boolean).join(', ');
     const shape = n ? '' : ' (a highlight with no note)';
     const say = form === 'placed' ? `Saved${shape} in the text, ${where}: ${placed.say}.`
       : form === 'unplaced' ? `Saved${shape} but NOT placed in the text: ${placed.say}. Kept with its quote${where ? ` and ${where}` : ''}.`
         : `Saved${shape} as a note${where ? ` (${where})` : ''}.`;
-    return { ok: true, id: thread.id, form, say, where, address: addressOf(key, thread.id), ...(placed.placed ? { quote: kept } : {}) };
+    return { ok: true, id: thread.id, form, say, where, address: addressOf(key, thread.id), ...(placed.placed ? { quote: kept } : {}), ...(partial ? { words: placed.words, quote_given: q } : {}) };
   }
 
   /** A book held on paper only: no text; its notes are threads with a quote and a page or chapter. → { ok: true, key, existing? } | { ok: false, code, say }. */
   function addBook({ title, author: by, year, isbn }) {
     const t = one(title, NOTE_LIMITS.titleChars), a = one(by, NOTE_LIMITS.authorChars);
-    if (!t) return { ok: false, code: 'no-title', say: 'A book needs a title.' };
+    if (!fold(t)) return { ok: false, code: 'no-title', say: 'A book needs a title with letters or digits in it.' };
     let y = 0;
     if (year !== undefined && year !== null && String(year).trim() !== '') { y = Number(String(year).trim()); if (!Number.isInteger(y) || y < 1000 || y > 2999) return { ok: false, code: 'bad-year', say: 'The year must be a whole number from 1000 to 2999.' }; }
     let id = '';
     if (isbn !== undefined && isbn !== null && String(isbn).trim() !== '') { id = isbnOf(isbn); if (!id) return { ok: false, code: 'bad-isbn', say: 'An ISBN is ten or thirteen digits (the last of ten may be X).' }; }
     const mine = Object.entries(store.readIndex()).filter(([, v]) => v && String(v.url).startsWith(PHYSICAL_URL));
-    const same = mine.find(([, v]) => fold(v.title) === fold(t) && fold(v.author) === fold(a));
+    const same = mine.find(([, v]) => sameWords(v.title, t) && sameWords(v.author, a));
     if (same) return { ok: true, key: same[0], existing: true, say: 'That book is already in your Library: nothing was written.' };
     if (mine.length >= NOTE_LIMITS.physicalMax) return { ok: false, code: 'too-many', say: 'There are too many books held on paper.' };
     const rec = store.upsertPage({ url: `${PHYSICAL_URL}${crypto.randomBytes(12).toString('hex')}`, title: t, site: 'physical book', kind: 'book',
       article_meta: { title: t, ...(a ? { author: a } : {}), ...(y ? { published: String(y) } : {}) },
       ...(a || id ? { book: { ...(a ? { authors: [a] } : {}), ...(id ? { identifier: `isbn:${id}` } : {}) } } : {}) });
     const key = store.pageKey(rec.url);
-    const moved = store.setHolding(key, 'physical');
-    if (!moved.ok) return { ok: false, code: 'not-made', say: 'The book could not be added.' };
+    let moved = { ok: false };
+    try { moved = store.setHolding(key, 'physical'); } catch { /* the record is taken away below */ }
+    if (!moved.ok) { try { store.deletePage(rec.url); } catch { /* nothing more to do */ } return { ok: false, code: 'not-made', say: 'The book could not be added: nothing was kept.' }; }
     return { ok: true, key, say: `Added "${t}", held on paper: it has no text, so its notes are kept with a page or a chapter.` };
   }
 
@@ -153,16 +171,20 @@ export function createLibraryNote({ store, library, author = () => '', hubOrigin
    * The owner's own first message of a thread, changed (the Hub's Edit). Only a message the owner wrote through the Hub or `add` (owner-typed, channel hub-link),
    * the first of its thread; its words only (an empty text makes the thread a bare highlight). → { ok: true } | { ok: false, code: 'unknown' | 'unknown-thread' | 'not-yours' | 'bad-text', say }.
    */
-  function edit({ key, thread_id: id, text }) {
+  function edit({ key, thread_id: id, text, ts }) {
     if (!KEY_RE.test(String(key)) || !library.has(key)) return { ok: false, code: 'unknown', say: 'That book is no longer in your Library.' };
-    if (typeof text !== 'string' || text.length > NOTE_LIMITS.noteChars || /(^|\n)\s*\/tk-/.test(text)) return { ok: false, code: 'bad-text', say: `A note is text of at most ${NOTE_LIMITS.noteChars} characters, with no /tk line.` };
+    if (typeof text !== 'string' || text.length > NOTE_LIMITS.noteChars || TK_LINE.test(text)) return { ok: false, code: 'bad-text', say: `A note is text of at most ${NOTE_LIMITS.noteChars} characters, with no /tk line.` };
     const rec = store.readPage((store.readPageByKey(key) || {}).url);
     const t = rec && (rec.threads || []).find(x => x && String(x.id) === String(id) && !x.deleted);
     if (!t || !(t.msgs || []).length) return { ok: false, code: 'unknown-thread', say: 'That comment is no longer there.' };
     const m = t.msgs[0];
+    // the page named which message it means by its time: it is the first of the thread as the STORE has it (the page's own copy is a slice of it)
+    if (typeof ts !== 'string' || !ts || String(m.ts || '') !== ts) return { ok: false, code: 'unknown-thread', say: 'That comment has changed: reload the page.' };
+    if ((m.gaps || []).some(g => g && g.mode !== 'removed')) return { ok: false, code: 'has-passage', say: 'This comment asks an agent for a passage: change it where it was written.' };
     if (t.via !== 'hub-link' || m.provenance !== OWNER_TYPED || m.origin || /^(claude|codex)\b/i.test(String(m.author || ''))) return { ok: false, code: 'not-yours', say: 'Only a note you wrote here, or left through an agent, can be edited from the Hub.' };
     const clean = text.replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, '').replace(/\r\n?/g, '\n').trim();
     if (clean === String(m.text || '')) return { ok: true, same: true };
+    if (!clean && !String(t.quote || '').trim()) return { ok: false, code: 'bad-text', say: 'A note with no passage needs some words.' };
     m.text = clean;
     m.edited_at = new Date().toISOString();
     store.savePage(rec);

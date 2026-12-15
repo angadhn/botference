@@ -486,7 +486,8 @@ const HOLDINGS_FILE = path.join(DIR, 'library-holdings.json');
 const readHoldings = () => { const h = readJson(HOLDINGS_FILE, {}); return h && typeof h === 'object' && !Array.isArray(h) ? h : {}; };
 export const holdingOf = key => { const h = readHoldings()[safeKey(key)]; return h === 'trimmed' || h === 'physical' ? h : 'full'; };
 /** The one place a holding changes. → { ok, from, to } | { ok: false, reason }. Moving to where it already is is refused, never silent. */
-export function setHolding(key, to) {
+export function setHolding(key, to) { return withStoreLock(() => moveHolding(key, to)); }
+function moveHolding(key, to) {
   const k = safeKey(key);
   if (k.length !== 40) return { ok: false, reason: 'not a document key' };
   if (!HOLDINGS.includes(to)) return { ok: false, reason: `no such holding: ${String(to).slice(0, 20)}` };
@@ -502,9 +503,38 @@ export function setHolding(key, to) {
   return { ok: true, from, to };
 }
 
+// THE STORE LOCK. The companion and a command-line tool (library-note-cli.mjs) are two processes that both read the index and the holdings file, change a row and
+// write the whole file back; with no lock, two saves in the same instant keep only the later one's row. So the writes of those two files (savePage's index row,
+// setHolding, deletePage) take ONE lock file, beside them, made with O_EXCL and removed when done. It is held for the few milliseconds of one synchronous
+// read-change-write, so waiting for it is a short sleep; a lock older than STALE_LOCK_MS is a crashed holder's and is taken over; and a lock that cannot be had in
+// LOCK_WAIT_MS is gone on without (the write is still atomic, as it always was: it only loses the guarantee against that one race). Re-entrant in a process.
+const LOCK_FILE = path.join(DIR, '.store.lock');
+const STALE_LOCK_MS = 10_000, LOCK_WAIT_MS = 3000;
+let lockDepth = 0;
+const nap = ms => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+export function withStoreLock(fn) {
+  if (lockDepth > 0) return fn();
+  let fd = -1;
+  const until = Date.now() + LOCK_WAIT_MS;
+  for (;;) {
+    try { fs.mkdirSync(DIR, { recursive: true }); fd = fs.openSync(LOCK_FILE, 'wx', 0o600); break; } catch (e) {
+      if (!e || e.code !== 'EEXIST') break;
+      try { if (Date.now() - fs.statSync(LOCK_FILE).mtimeMs > STALE_LOCK_MS) { fs.unlinkSync(LOCK_FILE); continue; } } catch { /* gone already: try again */ }
+      if (Date.now() > until) break;
+      nap(10);
+    }
+  }
+  lockDepth++;
+  try { return fn(); } finally {
+    lockDepth--;
+    if (fd >= 0) { try { fs.closeSync(fd); } catch { /* closed */ } try { fs.unlinkSync(LOCK_FILE); } catch { /* gone */ } }
+  }
+}
+
 // the index is derived state: rewritten from the page record on every save,
 // so a hand-deleted page file can never leave a phantom row behind
-export function savePage(page) {
+export function savePage(page) { return withStoreLock(() => writePage(page)); }
+function writePage(page) {
   page.updated_at = nowIso();
   // `status` is the truth: a stray old `resolved` / `addressed` flag is not saved
   for (const t of page.threads || []) normalizeThreadStatus(t);
@@ -625,9 +655,14 @@ export function deletePage(url) {
   // serialization of this record, worthless the moment the record is gone
   try { deleteDecisionLog(pageKey(url)); } catch { }
   try { fs.rmSync(runsDir(pageKey(url)), { recursive: true, force: true }); } catch { }
-  const idx = readIndex();
-  delete idx[pageKey(url)];
-  writeIndex(idx);
+  withStoreLock(() => {
+    const idx = readIndex();
+    delete idx[pageKey(url)];
+    writeIndex(idx);
+    // …and its holding (a book held on paper, or trimmed): the key must not outlive the record
+    const held = readHoldings();
+    if (Object.hasOwn(held, pageKey(url))) { delete held[pageKey(url)]; writeJson(HOLDINGS_FILE, held, { mode: 0o600 }); }
+  });
 }
 
 // --- article snapshots ---------------------------------------------------

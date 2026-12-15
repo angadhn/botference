@@ -7,12 +7,18 @@
 //   botference library-note add-book --title <t> [--author <a>] [--year <y>] [--isbn <i>]     a book held on paper only (no text)
 //   botference library-note list --book <key|exact title>      the book's notes in reading order
 //   add --json to any of them for one JSON object on stdout.
+//   --from <file.json | ->  take the values from a JSON object in a file (or standard input) instead of the command line: the way for an agent, because text read
+//   off a page then never passes through a shell (a `$(...)`, a backtick or a `$5` in it is only text). The options stay for a person typing.
 // Exit 0: done (a passage that could not be placed is still saved: the answer says so); 1: refused, nothing written; 2: usage.
+import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const VALUE_FLAGS = ['book', 'quote', 'note', 'page', 'chapter', 'title', 'author', 'year', 'isbn'];
-const USAGE = 'Usage: node library-note-cli.mjs find <words> | add --book <key|title> [--quote <passage>] [--note <text>] [--page <n>] [--chapter <text>] | add-book --title <t> [--author <a>] [--year <y>] [--isbn <i>] | list --book <key|title>   (add --json for JSON)';
+const VALUE_FLAGS = ['book', 'quote', 'note', 'page', 'chapter', 'title', 'author', 'year', 'isbn', 'from'];
+// What each command takes from a --from file (a JSON object: the same names as the options; `find` takes `words`).
+const FROM_KEYS = { find: ['words'], add: ['book', 'quote', 'note', 'page', 'chapter'], 'add-book': ['title', 'author', 'year', 'isbn'], list: ['book'] };
+const FROM_MAX = 200_000;
+const USAGE = 'Usage: node library-note-cli.mjs (any of these with --from <file.json|->)  find <words> | add --book <key|title> [--quote <passage>] [--note <text>] [--page <n>] [--chapter <text>] | add-book --title <t> [--author <a>] [--year <y>] [--isbn <i>] | list --book <key|title>   (add --json for JSON)';
 
 /** → { cmd, flags, rest } | { error }. A flag's value is the next argument, whatever it starts with; `--json` takes none. */
 export function parseArgs(argv) {
@@ -38,6 +44,16 @@ export async function main(argv, { note = null, say = s => process.stdout.write(
   if (p.error) return bad(p.error);
   const { cmd, flags, rest } = p;
   if (!['find', 'add', 'add-book', 'list'].includes(cmd)) return bad('Say what to do.');
+  if (flags.from !== undefined) {
+    const got = readFrom(cmd, flags.from);
+    if (got.error) return bad(got.error);
+    for (const [k, v] of Object.entries(got.values)) {
+      if (k === 'words') { if (rest.length) return bad('words were given twice'); rest.push(v); continue; }
+      if (Object.hasOwn(flags, k)) return bad(`${k} was given twice (in --from and as --${k})`);
+      flags[k] = v;
+    }
+    delete flags.from;
+  }
   if (cmd !== 'find' && rest.length) return bad('Unexpected extra words: put values after their --option.');
   const lib = note || await build();
   const out = (obj, lines, code = 0) => { if (flags.json) say(JSON.stringify(obj)); else for (const l of lines) say(l); return code; };
@@ -64,6 +80,24 @@ export async function main(argv, { note = null, say = s => process.stdout.write(
   const r = lib.add({ book: flags.book, quote: flags.quote, note: flags.note, page: flags.page, chapter: flags.chapter });
   if (!r.ok) return out(r, [`Refused: ${r.say}`, ...cands(r.candidates)], 1);
   return out(r, [r.say, ...(r.address ? [`Open: ${r.address}`] : [])]);
+}
+
+/** The values of a --from file or stdin ('-'): → { values } | { error }. A JSON object of the command's own names, with text or whole numbers only. */
+function readFrom(cmd, where) {
+  let raw;
+  try { raw = where === '-' ? fs.readFileSync(0, 'utf8') : fs.readFileSync(where, 'utf8'); } catch (e) { return { error: `--from: cannot read ${where === '-' ? 'standard input' : 'that file'}` }; }
+  if (raw.length > FROM_MAX) return { error: '--from: too large' };
+  let obj;
+  try { obj = JSON.parse(raw); } catch { return { error: '--from: not JSON' }; }
+  if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return { error: '--from: a JSON object is needed' };
+  const values = {};
+  for (const [k, v] of Object.entries(obj)) {
+    if (!FROM_KEYS[cmd].includes(k)) return { error: `--from: ${cmd} does not take "${k.slice(0, 20)}"` };
+    if (typeof v === 'number' && Number.isFinite(v)) values[k] = String(v);
+    else if (typeof v === 'string') values[k] = v;
+    else return { error: `--from: "${k}" must be text` };
+  }
+  return { values };
 }
 
 // the real store, library and Hub address (nothing is read at import: the tests give `note` of their own)

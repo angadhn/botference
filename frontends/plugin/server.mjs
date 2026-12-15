@@ -3613,8 +3613,8 @@ const hubLink = createHubLink({
   // message the owner's own (a reply by an agent or anyone else is refused), the same gap moves as the drawer's (`POST /gap` refill; the message edit that rewords
   // a /tk line). When the passage has been written again the comment's entry in the document's running note is made again in place (library-notes refresh).
   // the owner's own first message of a comment on a book or paper, changed from the Hub (library-note.mjs edit); the comment's entry in the running note follows
-  libraryEdit: ({ key, thread_id, text }) => {
-    const r = createLibraryNote({ store, library: hubLibrary }).edit({ key, thread_id, text });
+  libraryEdit: ({ key, thread_id, text, ts }) => {
+    const r = createLibraryNote({ store, library: hubLibrary }).edit({ key, thread_id, text, ts });
     if (r.ok && !r.same) {
       const page = store.readPageByKey(key);
       if (page) broadcast({ type: 'page', url: page.url });

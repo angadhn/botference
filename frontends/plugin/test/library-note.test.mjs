@@ -9,6 +9,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createRequire } from 'node:module';
+import { spawn, spawnSync } from 'node:child_process';
 
 process.env.BOTFERENCE_PROJECT_ROOT = fs.mkdtempSync(path.join(os.tmpdir(), 'bfp-libnote-'));
 const store = await import('../store.mjs');
@@ -78,9 +79,11 @@ test('add: tolerant of a line-break hyphen, a ligature, straight and curly quote
   const q = notes.add({ book: keyA, quote: 'She said, “The sea keeps its own accounts”, and nobody on the quay argued', note: 'quotes' });
   assert.equal(q.form, 'placed');
   const m = notes.add({ book: keyA, quote: 'The keeper of the lighthouse counted every step of the spiral stare each evening before he lit the lamp.', note: 'misread' });
-  assert.equal(m.form, 'placed'); assert.match(m.say, /longest reliable run of its words/);
+  assert.equal(m.form, 'placed'); assert.match(m.say, /placed on \d+ of \d+ words/);
   const saved = threadsOf(keyA).find(x => x.id === m.id).quote;
   assert.ok(!saved.includes('stare'), 'the misread word is not kept'); assert.ok(CHAPTERS[0].lines[0].includes(saved));
+  assert.match(threadsOf(keyA).find(x => x.id === m.id).quote_given, /spiral stare each/, 'the passage as given is kept beside the book\'s words');
+  assert.equal(threadsOf(keyA).find(x => x.id === a.id).quote_given, undefined, 'a whole match keeps no second copy');
 });
 
 test('add: a passage that is not in the text, or in it twice, is kept UNPLACED with its quote and page, and says so', () => {
@@ -95,7 +98,7 @@ test('add: a passage that is not in the text, or in it twice, is kept UNPLACED w
   assert.ok(d.highlights.some(h => h.id === nf.id && h.n === undefined));
 });
 
-test('add: --chapter narrows the search first (a repeated passage in the named chapter is the one), and falls back to the whole book when it does not match', () => {
+test('add: --chapter only chooses between repeats (a repeated passage in the named chapter is the one); the whole book is always searched', () => {
   const r = notes.add({ book: keyA, quote: 'Nobody on the quay said anything about it that year.', note: 'hint', chapter: '2' });
   assert.equal(r.form, 'placed'); assert.match(r.say, /chapter you named/); assert.match(r.say, /Chapter 2: The Tide/);
   const t2 = notes.add({ book: keyA, quote: 'Nobody on the quay said anything about it that year.', note: 'by title', chapter: 'the tide' });
@@ -189,21 +192,25 @@ test('the running note cites the page and the chapter as given', () => {
 
 test('edit: the owner\'s own first message is changed from the Hub; an empty text makes a bare highlight; another\'s message, a /tk line and an unknown thread are refused', () => {
   const r = notes.add({ book: keyB, quote: 'A moth came to the lamp and stayed until morning.', note: 'first words' });
-  assert.deepEqual(notes.edit({ key: keyB, thread_id: r.id, text: 'second thoughts\nover two lines' }), { ok: true });
+  const tsOf = (key, id) => threadsOf(key).find(x => x.id === id).msgs[0].ts;
+  const ts = tsOf(keyB, r.id);
+  assert.equal(notes.edit({ key: keyB, thread_id: r.id, text: 'no time given' }).code, 'unknown-thread', 'the page says which message it means, by its time');
+  assert.equal(notes.edit({ key: keyB, thread_id: r.id, text: 'wrong time', ts: 'x' }).code, 'unknown-thread');
+  assert.deepEqual(notes.edit({ key: keyB, thread_id: r.id, text: 'second thoughts\nover two lines', ts }), { ok: true });
   const t = threadsOf(keyB).find(x => x.id === r.id);
   assert.deepEqual([t.msgs[0].text, typeof t.msgs[0].edited_at], ['second thoughts\nover two lines', 'string']);
-  assert.equal(notes.edit({ key: keyB, thread_id: r.id, text: 'second thoughts\nover two lines' }).same, true);
-  assert.equal(notes.edit({ key: keyB, thread_id: r.id, text: '' }).ok, true);
+  assert.equal(notes.edit({ key: keyB, thread_id: r.id, text: 'second thoughts\nover two lines', ts }).same, true);
+  assert.equal(notes.edit({ key: keyB, thread_id: r.id, text: '', ts }).ok, true);
   assert.equal(threadsOf(keyB).find(x => x.id === r.id).msgs[0].text, '');
-  assert.equal(notes.edit({ key: keyB, thread_id: r.id, text: '/tk-claude explain' }).code, 'bad-text');
-  assert.equal(notes.edit({ key: keyB, thread_id: r.id, text: 'x'.repeat(4001) }).code, 'bad-text');
-  assert.equal(notes.edit({ key: keyB, thread_id: 'nope', text: 'x' }).code, 'unknown-thread');
-  assert.equal(notes.edit({ key: 'z', thread_id: r.id, text: 'x' }).code, 'unknown');
+  assert.equal(notes.edit({ key: keyB, thread_id: r.id, text: '/tk-claude explain', ts }).code, 'bad-text');
+  assert.equal(notes.edit({ key: keyB, thread_id: r.id, text: 'x'.repeat(4001), ts }).code, 'bad-text');
+  assert.equal(notes.edit({ key: keyB, thread_id: 'nope', text: 'x', ts }).code, 'unknown-thread');
+  assert.equal(notes.edit({ key: 'z', thread_id: r.id, text: 'x', ts }).code, 'unknown');
   // a comment made in the extension (not through the Hub) is not edited from here
   const page = store.readPageByKey(keyB);
   const other = store.addThread(page, { quote: 'The tide came in', text: 'typed in the extension', author: 'the owner' });
   store.savePage(page);
-  assert.equal(notes.edit({ key: keyB, thread_id: other.id, text: 'changed' }).code, 'not-yours');
+  assert.equal(notes.edit({ key: keyB, thread_id: other.id, text: 'changed', ts: other.msgs[0].ts }).code, 'not-yours');
 });
 
 test('the command line: parsing, find/add/add-book/list with --json, exit codes, and usage', async () => {
@@ -229,4 +236,139 @@ test('the command line: parsing, find/add/add-book/list with --json, exit codes,
   assert.equal((await run([])).code, 2);
   assert.equal((await run(['add', '--book', keyB, 'stray'])).code, 2);
   assert.equal((await run(['find'])).code, 2);
+});
+
+// ---- the reviewer's findings -------------------------------------------------------------------------------------------------------------------------
+const GREEK = [{ index: 0, title: 'Κεφάλαιο 1', lines: ['Η θάλασσα ήταν ήσυχη εκείνο το πρωί και ο φύλακας μέτρησε τα σκαλιά.', 'Κανείς δεν είπε τίποτα εκείνη τη χρονιά στην προβλήτα του λιμανιού.'] }];
+const HINDI = [{ index: 0, title: 'अध्याय 1', lines: ['समुद्र उस सुबह शांत था और रखवाले ने सीढ़ियाँ गिनीं।', 'उस साल घाट पर किसी ने कुछ नहीं कहा।'] }];
+const keyGreek = mk('bfp-book://isbn/9780000000057', 'Βιβλίο πρώτο', 'Συγγραφέας', GREEK);
+const keyHindi = mk('bfp-book://isbn/9780000000064', 'पहली किताब', 'लेखक', HINDI);
+
+test('a title in another script is found, resolved only when it is that title, and never "resolves" to some other book in that script', () => {
+  assert.deepEqual(notes.find('Βιβλίο').map(b => b.key), [keyGreek]);
+  assert.deepEqual(notes.find('किताब').map(b => b.key), [keyHindi]);
+  assert.equal(notes.resolve('Βιβλίο πρώτο').ok, true);
+  const before = threadsOf(keyGreek).length + threadsOf(keyHindi).length;
+  for (const book of ['Ένα άλλο βιβλίο που δεν υπάρχει', 'दूसरी किताब', '???', '   ']) {
+    const r = notes.add({ book, quote: 'Η θάλασσα ήταν ήσυχη εκείνο το πρωί', note: 'x' });
+    assert.deepEqual([r.ok, r.code], [false, 'not-found'], book);
+  }
+  assert.equal(threadsOf(keyGreek).length + threadsOf(keyHindi).length, before, 'nothing was written to another book');
+});
+test('different highlights in another script are different notes, and the same one again is a duplicate', () => {
+  const a = notes.add({ book: keyGreek, quote: 'Η θάλασσα ήταν ήσυχη εκείνο το πρωί', note: 'α' });
+  const b = notes.add({ book: keyGreek, quote: 'Κανείς δεν είπε τίποτα εκείνη τη χρονιά', note: 'α' });
+  assert.deepEqual([a.form, b.form, b.duplicate], ['placed', 'placed', undefined]);
+  assert.equal(notes.add({ book: keyGreek, quote: 'Η θάλασσα ήταν ήσυχη εκείνο το πρωί', note: 'α' }).duplicate, true);
+  const h = notes.add({ book: keyHindi, quote: 'उस साल घाट पर किसी ने कुछ नहीं कहा', note: 'ख' });
+  assert.equal(h.form, 'placed');
+});
+test('books held on paper with titles in other scripts are different books; a title with no letters at all is refused', () => {
+  const p = notes.addBook({ title: 'Ψ', author: '' }), o = notes.addBook({ title: 'Ω', author: '' });
+  assert.deepEqual([p.ok, o.ok, p.existing, o.existing], [true, true, undefined, undefined]);
+  assert.notEqual(p.key, o.key);
+  assert.equal(notes.addBook({ title: 'Ψ', author: '' }).existing, true);
+  assert.equal(notes.addBook({ title: '!!! ???' }).code, 'no-title');
+  const x = notes.add({ book: p.key, note: 'α', page: 1 }), y = notes.add({ book: p.key, note: 'β', page: 1 });
+  assert.equal(y.duplicate, undefined, 'two different notes in Greek on one page');
+  assert.ok(x.ok && y.ok);
+});
+
+const HOSTILE = 'He wrote $(touch /tmp/never-made) and `id` and "$5" and \'x\' \\ done';
+test('--from: text with $( ), backticks, $5, both kinds of quote and a newline is saved and matched byte for byte, because it never passes a shell', async () => {
+  const keyH = mk('bfp-book://isbn/9780000000071', 'Shell Hostile Book', 'H. Writer', [{ index: 0, title: 'Chapter 1', lines: [`${HOSTILE} and then it ended.`, 'Another line follows here.'] }]);
+  const file = path.join(os.tmpdir(), `bfp-from-${process.pid}.json`);
+  const note = 'My note: $(whoami) `date` $5 "q"\nsecond line';
+  fs.writeFileSync(file, JSON.stringify({ book: 'Shell Hostile Book', quote: `${HOSTILE}\nand then it ended.`, note, page: 7, chapter: '1' }));
+  const lines = []; const code = await main(['add', '--from', file, '--json'], { note: notes, say: s => lines.push(s) });
+  fs.rmSync(file, { force: true });
+  const r = JSON.parse(lines.join('\n'));
+  assert.deepEqual([code, r.ok, r.form], [0, true, 'placed']);
+  const t = threadsOf(keyH).find(x => x.id === r.id);
+  assert.equal(t.quote, `${HOSTILE} and then it ended.`, 'the book\'s own bytes');
+  assert.equal(t.msgs[0].text, note.replace(/\s+/g, ' '), 'the note as given (whitespace made plain)');
+  assert.equal(fs.existsSync('/tmp/never-made'), false);
+});
+test('--from: only the command\'s own names, text or whole numbers, a JSON object; a value in both places is refused; flags still work', async () => {
+  const run = async argv => { const lines = []; const code = await main(argv, { note: notes, say: s => lines.push(s) }); return { code, text: lines.join('\n') }; };
+  const f = (o, raw) => { const file = path.join(os.tmpdir(), `bfp-from-${process.pid}-${Math.random().toString(36).slice(2)}.json`); fs.writeFileSync(file, raw === undefined ? JSON.stringify(o) : raw); return file; };
+  assert.equal((await run(['add', '--from', f({ book: keyA, quote: 'x', bogus: 1 })])).code, 2);
+  assert.equal((await run(['add', '--from', f(null, '[1]')])).code, 2);
+  assert.equal((await run(['add', '--from', f(null, 'not json')])).code, 2);
+  assert.equal((await run(['add', '--from', f({ book: keyA, quote: { a: 1 } })])).code, 2);
+  assert.equal((await run(['add', '--from', '/no/such/file.json'])).code, 2);
+  assert.match((await run(['add', '--book', keyA, '--from', f({ book: keyA, quote: 'x' })])).text, /twice/);
+  const found = await run(['find', '--from', f({ words: 'invented lighthouse' }), '--json']);
+  assert.equal(JSON.parse(found.text).books.length >= 2, true);
+  const ab = await run(['add-book', '--from', f({ title: 'From File Book', author: '$(x)', year: 1999 }), '--json']);
+  assert.equal(JSON.parse(ab.text).ok, true);
+  assert.equal(store.readPageByKey(JSON.parse(ab.text).key).article_meta.author, '$(x)');
+  assert.equal((await run(['list', '--from', f({ book: keyA })])).code, 0);
+});
+test('--from -: a real process reads standard input, whatever the working directory', () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'bfp-from-proc-'));
+  const cli = path.join(path.dirname(new URL(import.meta.url).pathname), '..', 'library-note-cli.mjs');
+  const r = spawnSync(process.execPath, [cli, 'find', '--from', '-', '--json'], { input: JSON.stringify({ words: '$(whoami) `id`' }), cwd: '/', encoding: 'utf8', env: { ...process.env, BOTFERENCE_PROJECT_ROOT: home } });
+  assert.equal(r.status, 0, r.stderr);
+  assert.deepEqual(JSON.parse(r.stdout), { ok: true, books: [] });
+});
+
+test('a note whose text starts a line with /tk- is refused by add, as edit refuses it', () => {
+  const n = threadsOf(keyA).length;
+  const r = notes.add({ book: keyA, quote: 'A moth came to the lamp', note: 'fine\n/tk-claude explain this' });
+  assert.deepEqual([r.ok, r.code], [false, 'bad-text']);
+  assert.equal(threadsOf(keyA).length, n);
+});
+test('edit: an empty text on a note with no passage is refused, not saved as a blank thread; a first message with a live agent passage is refused', () => {
+  const key = notes.addBook({ title: 'Blank Guard Book' }).key;
+  const r = notes.add({ book: key, note: 'only words', page: 3 });
+  const ts = store.readPageByKey(key).threads.find(x => x.id === r.id).msgs[0].ts;
+  assert.equal(notes.edit({ key, thread_id: r.id, text: '   ', ts }).code, 'bad-text');
+  assert.equal(store.readPageByKey(key).threads.find(x => x.id === r.id).msgs[0].text, 'only words');
+  const page = store.readPageByKey(key);
+  page.threads.find(x => x.id === r.id).msgs[0].gaps = [{ id: 'g1', mode: 'pending', kind: 'tk' }];
+  store.savePage(page);
+  assert.equal(notes.edit({ key, thread_id: r.id, text: 'new words', ts }).code, 'has-passage');
+  page.threads.find(x => x.id === r.id).msgs[0].gaps[0].mode = 'removed';
+  store.savePage(page);
+  assert.equal(notes.edit({ key, thread_id: r.id, text: 'new words', ts }).ok, true);
+});
+test('edit: the time of the first message is checked against the store\'s own first message (a page that names a later message is refused)', () => {
+  const key = notes.addBook({ title: 'Second Message Book' }).key;
+  const r = notes.add({ book: key, note: 'first', page: 1 });
+  const page = store.readPageByKey(key); const t = page.threads.find(x => x.id === r.id);
+  t.msgs.push({ id: 'm2', ts: '2030-01-01T00:00:00.000Z', author: 'someone', text: 'a later message', provenance: 'owner-typed', channel: 'hub-link' });
+  store.savePage(page);
+  assert.equal(notes.edit({ key, thread_id: r.id, text: 'overwritten', ts: '2030-01-01T00:00:00.000Z' }).code, 'unknown-thread');
+  assert.equal(store.readPageByKey(key).threads.find(x => x.id === r.id).msgs[0].text, 'first');
+});
+test('add-book leaves no half-made record when the holding cannot be set; a deleted page leaves no holding behind', () => {
+  const failing = { ...store, setHolding: () => ({ ok: false, reason: 'no' }) };
+  const n = Object.keys(store.readIndex()).length;
+  const r = createLibraryNote({ store: failing, library }).addBook({ title: 'Never Made Book' });
+  assert.deepEqual([r.ok, r.code], [false, 'not-made']);
+  assert.equal(Object.keys(store.readIndex()).length, n, 'no record, no index row');
+  const b = notes.addBook({ title: 'Deleted Paper Book' });
+  const url = store.readPageByKey(b.key).url;
+  assert.equal(store.holdingOf(b.key), 'physical');
+  store.deletePage(url);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(store.DIR, 'library-holdings.json'), 'utf8'))[b.key], undefined);
+});
+
+test('the store lock: one lock file, re-entrant, taken over when stale, removed when done; three processes saving at once lose no index row', async () => {
+  const lock = path.join(store.DIR, '.store.lock');
+  assert.equal(store.withStoreLock(() => store.withStoreLock(() => fs.existsSync(lock))), true, 'held inside, and re-entered');
+  assert.equal(fs.existsSync(lock), false, 'removed when done');
+  fs.writeFileSync(lock, '999999'); const old = new Date(Date.now() - 60_000); fs.utimesSync(lock, old, old);
+  assert.equal(store.withStoreLock(() => 'ran'), 'ran', 'a crashed holder\'s lock is taken over');
+  const worker = `
+    process.env.BOTFERENCE_PROJECT_ROOT = ${JSON.stringify(process.env.BOTFERENCE_PROJECT_ROOT)};
+    const s = await import(${JSON.stringify(new URL('../store.mjs', import.meta.url).href)});
+    for (let i = 0; i < 40; i++) s.upsertPage({ url: 'bfp-book://isbn/' + process.argv[2] + String(i).padStart(4, '0') + '000', title: 'W' + process.argv[2] + i, kind: 'book' });`;
+  const file = path.join(os.tmpdir(), `bfp-lock-worker-${process.pid}.mjs`); fs.writeFileSync(file, worker);
+  const before = Object.keys(store.readIndex()).length;
+  const run = tag => new Promise(res => { const c = spawn(process.execPath, [file, tag], { stdio: 'inherit' }); c.on('exit', res); });
+  await Promise.all([run('1'), run('2'), run('3')]);
+  fs.rmSync(file, { force: true });
+  assert.equal(Object.keys(store.readIndex()).length - before, 120, 'every row of every writer is in the index');
 });
