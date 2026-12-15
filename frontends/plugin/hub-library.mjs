@@ -24,9 +24,13 @@
 // BOOKMARK_LIMITS.perDocument a document. `snippet` is the words at that spot, cut on the computer from the saved text (never taken from the
 // request), so a bookmark can be shown and found again by its words when the text has moved. Dropped with the index like the others.
 //
-// WHERE A SHELF LIVES. A document is on one of two shelves, one field with one named list (SHELVES): `reading` or `not-reading`. A document with no
-// stored shelf is `reading`. It is kept in its OWN small file beside the records (`library-shelves.json`, 0600), holding only the documents
-// put on the other shelf: { <page key>: 'not-reading' }. Not on the page record: the extension rewrites records wholesale (and a write there
+// WHERE A SHELF LIVES. A document is on one of three shelves, one field with one named list (SHELVES): `reading`, `not-reading` or `put-away`. A document
+// with no stored shelf is `reading`; a stored value that is not on the list (a newer computer's) is read as `put-away`, which no list shows. `put-away`
+// is for a book or paper the owner never wants to see in a list but whose record is kept (nothing of it is deleted): the Hub's Library does not list it
+// under its two shelves (only in its own "Put away" view), it is never on the public shelf (putting it away makes it `private` through setVisibility, and
+// visibilityOf says `private` for it whatever a file says), and the pages list of the companion does not list it; its address still opens.
+// It is kept in its OWN small file beside the records (`library-shelves.json`, 0600), holding only the documents
+// put on another shelf: { <page key>: 'not-reading' | 'put-away' }. Not on the page record: the extension rewrites records wholesale (and a write there
 // bumps `updated_at`, every list's order), so a field the extension does not know could be lost; not in the places file, which a place save
 // rewrites on every scroll and which is a place's alone. Entries for records that no longer exist are dropped at the next write. The one
 // function that changes a shelf is setShelf, which refuses anything not in SHELVES.
@@ -57,9 +61,10 @@ export const LIBRARY_KINDS = Object.freeze(['book', 'pdf']);
 /** The kinds a Library list can be asked for (one named list): `essay` is a clipping, `book` a book, `pdf` a paper; no kind asked = all of them. */
 export const LIST_KINDS = Object.freeze(['essay', 'book', 'pdf']);
 /** Every size, one list. A section's text, a thread's words, a list page, a figure: each answer is cut or refused at these. */
-/** The two shelves, one named list; a document with no stored shelf is on the first. */
-export const SHELVES = Object.freeze(['reading', 'not-reading']);
+/** The shelves, one named list; a document with no stored shelf is on the first. */
+export const SHELVES = Object.freeze(['reading', 'not-reading', 'put-away']);
 export const DEFAULT_SHELF = SHELVES[0];
+export const PUT_AWAY = 'put-away';
 /**
  * A paper's own web address, for the OWNER's Read only: the record's `url` when it is a bare https address (no credentials, no spaces or control
  * characters, capped), in its written-out form; else '' (a local upload keyed `bfp-pdf://…` keeps no file, so it has none). Never part of the public shelf.
@@ -265,8 +270,10 @@ export function createLibrary({ store, blocksOf = () => ({ blocks: [], cut: fals
   const visibilityFile = path.join(dir, 'library-visibility.json');
   const shelvesFile = path.join(dir, 'library-shelves.json');
   const bookmarksFile = path.join(dir, 'library-bookmarks.json');
-  const shelfOf = (key, all = readJson(shelvesFile, {}) || {}) => (all[key] === 'not-reading' ? 'not-reading' : DEFAULT_SHELF);
-  const visibilityOf = (key, all = readJson(visibilityFile, {}) || {}) => (all[key] === 'public' ? 'public' : DEFAULT_VISIBILITY);
+  // (no stored shelf: the first; a stored value off the list: `put-away`, which nothing shows)
+  const shelfOf = (key, all = readJson(shelvesFile, {}) || {}) => (all[key] === undefined ? DEFAULT_SHELF : (SHELVES.includes(all[key]) ? all[key] : PUT_AWAY));
+  // (a put-away item is private whatever the marks file says: the two fields cannot disagree)
+  const visibilityOf = (key, all = readJson(visibilityFile, {}) || {}) => (all[key] === 'public' && shelfOf(key) !== PUT_AWAY ? 'public' : DEFAULT_VISIBILITY);
   // the year a book says it was published (its own metadata), when it says one
   const yearOf = page => { const m = /\b(1[0-9]{3}|2[0-9]{3})\b/.exec(String(page && page.article_meta && page.article_meta.published || '')); return m ? Number(m[1]) : null; };
   // the parsed snapshot of one document, kept while its file is as it was (companion memory only)
@@ -562,7 +569,11 @@ export function createLibrary({ store, blocksOf = () => ({ blocks: [], cut: fals
   // (a book or paper by its record key, or an essay by its clipping id: the one identity function says which, and that it is still there)
   function setShelf(key, shelf) {
     if (!SHELVES.includes(shelf)) return { code: 'bad-shelf' };
+    // (put away: a book or paper only; an essay has no such shelf)
+    if (shelf === PUT_AWAY && identityKind(key) === 'clipping') return { code: 'bad-shelf' };
     if (identityKind(key) === 'clipping' ? !identityLive(key) : !kindOk(pageOf(key))) return { code: 'unknown' };
+    // putting away first makes it private, through the one visibility setter; if that fails nothing is put away
+    if (shelf === PUT_AWAY && visibilityOf(key) !== DEFAULT_VISIBILITY) { const v = setVisibility(key, DEFAULT_VISIBILITY); if (v.code) return v; }
     const all = readJson(shelvesFile, {}) || {};
     const idx = store.readIndex();
     for (const k of Object.keys(all)) if (!identityLive(k, idx)) delete all[k];
@@ -576,6 +587,7 @@ export function createLibrary({ store, blocksOf = () => ({ blocks: [], cut: fals
   function setVisibility(key, visibility) {
     if (!VISIBILITIES.includes(visibility)) return { code: 'bad-visibility' };
     if (!kindOk(pageOf(key))) return { code: 'unknown' };
+    if (visibility === 'public' && shelfOf(key) === PUT_AWAY) return { code: 'put-away' };   // (bring it back first)
     const all = readJson(visibilityFile, {}) || {};
     const idx = store.readIndex();
     for (const k of Object.keys(all)) if (!(idx[k] && LIBRARY_KINDS.includes(idx[k].kind))) delete all[k];
@@ -635,5 +647,7 @@ export function createLibrary({ store, blocksOf = () => ({ blocks: [], cut: fals
     return { ok: true, url: page.url, anchor, text: rawOf(sec) };
   }
 
-  return { has: key => kindOk(pageOf(key)), known: key => (identityKind(key) === 'clipping' ? identityLive(key) : kindOk(pageOf(key))), list, doc, section, figure, getPlace, setPlace, bookmark, bookmarksOf, dropBookmarks, setShelf, shelfOf, setVisibility, visibilityOf, cover, prepareCovers, bind, docOf };
+  /** The keys now put away, read once (for a list that leaves them out). */
+  const putAwayKeys = () => { const all = readJson(shelvesFile, {}) || {}; return new Set(Object.keys(all).filter(k => shelfOf(k, all) === PUT_AWAY)); };
+  return { putAwayKeys, has: key => kindOk(pageOf(key)), known: key => (identityKind(key) === 'clipping' ? identityLive(key) : kindOk(pageOf(key))), list, doc, section, figure, getPlace, setPlace, bookmark, bookmarksOf, dropBookmarks, setShelf, shelfOf, setVisibility, visibilityOf, cover, prepareCovers, bind, docOf };
 }

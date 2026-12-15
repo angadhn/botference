@@ -3532,7 +3532,9 @@
         const r = await api('GET', '/index');
         if (!r.ok) return failure(r);
         const d = r.data;
-        return { ok: true, index: (d && typeof d === 'object' && d.ok !== false) ? d : {} };
+        // (a book or paper the owner put away is not listed; its record is kept and its address still opens)
+        const all = (d && typeof d === 'object' && d.ok !== false) ? d : {};
+        return { ok: true, index: Object.fromEntries(Object.entries(all).filter(([, row]) => !(row && row.shelf === 'put-away'))) };
       },
       // opening another page is a tab operation, so only the background can do
       // it — it also arms the one-shot auto-open flag that page will consume

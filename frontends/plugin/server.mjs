@@ -78,7 +78,7 @@ import { createPublisher, RUN_FINISHED, RUN_LIVE } from './blyg-run.mjs';
 import { createQueue, OPEN_STATES as OPEN_QUEUE_STATES } from './blyg-queue.mjs';
 import { listPosts, readPost, readPostPrompts } from './hub-posts.mjs';
 import { createHubLink, HUB_LINK_REPLIES_FILE, HUB_COMPOSE_TITLE, composeUrlOf, blocksOf as hubBlocksOf } from './hub-link.mjs';
-import { createLibrary } from './hub-library.mjs';
+import { createLibrary, PUT_AWAY } from './hub-library.mjs';
 import { createCovers } from './library-cover.mjs';
 import { createLibraryNotes } from './library-notes.mjs';
 import { createLibrarySpace } from './library-space.mjs';
@@ -4261,7 +4261,9 @@ export function handler(req, res) {
   // --- the reading room: collaborators without the extension -------------
   if (req.method === 'GET' && (url === '/' || url === '/pages')) {
     if (url === '/') return res.writeHead(302, { location: '/pages' }).end();
-    const index = visibleIndex(req);
+    // a book or paper the owner put away is not listed here (its record is untouched and /p/<key> still opens)
+    const away = hubLibrary.putAwayKeys();
+    const index = Object.fromEntries(Object.entries(visibleIndex(req)).filter(([k]) => !away.has(k)));
     const snapshots = new Set(Object.keys(index).filter(k => store.hasSnapshot(k)));
     // the same two filters the drawer's list has, as the query string: the
     // reading room has no client state, so a filtered archive is a LINK
@@ -5719,7 +5721,9 @@ export function handler(req, res) {
   }
 
   if (req.method === 'GET' && url === '/index') {
-    return res.writeHead(200, JSON_HEAD).end(JSON.stringify(visibleIndex(req)));
+    // (a put-away item says so, in the same one field's words, so the extension's pages list can leave it out; the map still has it, for restoring its marks)
+    const away = hubLibrary.putAwayKeys();
+    return res.writeHead(200, JSON_HEAD).end(JSON.stringify(Object.fromEntries(Object.entries(visibleIndex(req)).map(([k, e]) => [k, away.has(k) ? { ...e, shelf: PUT_AWAY } : e]))));
   }
   // --- the shared reading place of a saved book (hub-library.mjs: ONE place, read and written by the Hub and by the extension's book reader) ---
   // Owner-only: it is the reader's own position. GET → { place: {section, offset, frac, label, at} | null }; POST { url, section, frac } (the extension's

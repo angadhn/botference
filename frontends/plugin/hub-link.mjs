@@ -193,7 +193,7 @@ export const HUB_LINK_ROUTES = Object.freeze({
   'library-gap': Object.freeze({ path: '/hub-link/library-gap', does: 'asks the agent again for one passage of the owner\'s own comment on a book or paper (redo), or changes that passage\'s instruction and asks (edit); the document\'s note entry follows' }),
   'library-visibility': Object.freeze({ path: '/hub-link/library-visibility', does: 'marks a book or paper for the owner\'s public shelf, or takes it off (private or public; kept beside the records), or says which it is' }),
   'library-cover': Object.freeze({ path: '/hub-link/library-cover', does: 'the cover picture of one MARKED book or paper (an EPUB\'s own cover, a paper\'s first page), made smaller, whole or refused, in base64; an unmarked one is refused' }),
-  'library-shelf': Object.freeze({ path: '/hub-link/library-shelf', does: 'puts a book or paper on the shelf reading or not-reading (kept beside the records)' }),
+  'library-shelf': Object.freeze({ path: '/hub-link/library-shelf', does: 'puts a book or paper on the shelf reading, not-reading or put-away (kept beside the records; put away also makes it private, and no list shows it)' }),
   // a plot an agent made, shown live in the Hub's preview (tk-figure-serve.mjs): one page of the site's plots tree, read only
   figure: Object.freeze({ path: '/hub-link/figure', does: 'one interactive plot page of the site (assets/plots/<essay>/<file>.html), after the tk-figures content rules, gzipped, in base64; or one picture (assets/imgs/<essay>/<file>.svg|png|jpg|webp) with its type, in base64; or refused' }),
   image: Object.freeze({ path: '/hub-link/image', does: 'saves a picture into the site\'s image folder (metadata taken out) and answers its address for the markdown', body: 'image' }),

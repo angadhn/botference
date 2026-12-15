@@ -284,7 +284,7 @@ test('bookmarks: added with a snippet cut here, listed in reading order, renamed
 
 test('the shelf: reading unless put elsewhere; one function, one list; its own file; the list filters and pages per shelf; the record is untouched', () => {
   const l = lib();
-  assert.deepEqual([...L.SHELVES], ['reading', 'not-reading']);
+  assert.deepEqual([...L.SHELVES], ['reading', 'not-reading', 'put-away']);
   assert.equal(l.doc(bookKey).shelf, 'reading');
   assert.ok(l.list().books.every(b => b.shelf === 'reading'));
   const before = JSON.stringify(store.readIndex()[bookKey]);
