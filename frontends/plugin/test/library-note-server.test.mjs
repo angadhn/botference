@@ -9,10 +9,11 @@ import fs from 'node:fs';
 import path from 'node:path';
 import http from 'node:http';
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import net from 'node:net';
+import http2 from 'node:http';
 import { createHarness, POST, listen } from './harness.mjs';
 import { main as cli } from '../hub-link-cli.mjs';
 import * as L from '../hub-link.mjs';
@@ -188,6 +189,25 @@ await test('the companion not running: exit 1, one plain line, nothing written a
   assert.equal(note('find', 'Never Written Book').json.books.length, 0, 'nothing in the companion\'s store either');
   const bad = spawnSync(process.execPath, [NOTE_CLI, 'find', 'x', '--companion', 'https://elsewhere.example.test'], { encoding: 'utf8' });
   assert.equal(bad.status, 2, 'only a local address is accepted');
+});
+
+await test('the command takes an answer only from the Discuss companion: another service, a non-JSON answer, a redirect, and a [::1] address are each refused, nothing written', async () => {
+  const fake = handler => new Promise(r => { const sv = http2.createServer(handler); sv.listen(0, '127.0.0.1', () => r(sv)); });
+  const hits = [];
+  const services = {
+    'JSON with no store': await fake((q, res) => { hits.push('a'); res.setHeader('content-type', 'application/json'); res.end(JSON.stringify({ ok: true, books: [] })); }),
+    'not JSON': await fake((q, res) => { hits.push('b'); res.end('<html>hello</html>'); }),
+    'a redirect': await fake((q, res) => { res.writeHead(307, { location: 'http://127.0.0.1:9/elsewhere' }); res.end(); }),
+  };
+  for (const [what, sv] of Object.entries(services)) {
+    const r = await new Promise(res => { let out = ''; const c = spawn(process.execPath, [NOTE_CLI, 'find', 'invented', '--json', '--companion', `http://127.0.0.1:${sv.address().port}`]); c.stdout.on('data', d => { out += d; }); c.on('exit', code => res({ status: code, stdout: out, stderr: '' })); });
+    assert.equal(r.status, 1, `${what}: ${r.stdout}${r.stderr}`);
+    const j = JSON.parse(r.stdout);
+    assert.equal(j.ok, false, what); assert.match(j.say, /not the Discuss companion/, what);
+    sv.close();
+  }
+  const v6 = spawnSync(process.execPath, [NOTE_CLI, 'find', 'x', '--companion', 'http://[::1]:4189'], { encoding: 'utf8' });
+  assert.equal(v6.status, 2);
 });
 
 cleanup();

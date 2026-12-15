@@ -5697,7 +5697,7 @@ export function handler(req, res) {
       } catch (e) { return fail(res, 500, String((e && e.message) || e).slice(0, 160)); }
       // open drawers and the Hub show it without a reload (the broadcast a thread added by a reply makes)
       if (r && r.ok && !r.duplicate && !r.existing && (d.op === 'add' || d.op === 'add-book')) {
-        const page = store.readPageByKey(d.op === 'add' ? ((libraryNote.resolve(v.book) || {}).row || {}).key || '' : r.key);
+        const page = store.readPageByKey(r.key);
         if (page) broadcast({ type: 'page', url: page.url });
       }
       return ok(res, { ...r, store: store.DIR });

@@ -44,6 +44,37 @@ test('add is one synchronous run (no await between the fresh read and the save),
   assert.equal(texts(URL_A).filter(x => x === 'sync note').length, 1);
 });
 
+test('find, list and a title lookup read no saved text but the one resolved book\'s, and `held` is right for each kind', () => {
+  const urls = [];
+  for (let i = 0; i < 30; i++) {
+    const u = `bfp-book://isbn/97800001${String(i).padStart(5, '0')}`; urls.push(u);
+    store.upsertPage({ url: u, title: `Crowd Invented Book ${i}`, kind: 'book', article_meta: { title: `Crowd Invented Book ${i}`, published: i === 3 ? '1999-01-01' : '' } });
+    if (i % 2 === 0) store.saveSnapshot(u, Adapters.bookSnapshotHtml([{ index: 0, title: 'Chapter 1', lines: [`Words of crowd book number ${i} and nothing else.`] }]));
+  }
+  const textless = store.pageKey(urls[1]);
+  const phys = createLibraryNote({ store, library: real }).addBook({ title: 'Crowd Paper Only Book' }).key;
+  // every read of a saved text, and every call that parses one, is counted
+  const reads = [];
+  const counting = new Proxy(store, { get(t, k) { if (k === 'readSnapshot') return key => { reads.push(key); return t.readSnapshot(key); }; return t[k]; } });
+  const forbid = new Proxy(real, { get(t, k) { if (['list', 'docOf', 'section'].includes(k)) return () => { throw new Error(`library.${String(k)} must not be called`); };
+    if (k === 'doc') return key => { docs.push(key); return t.doc(key); }; return t[k]; } });
+  const docs = [];
+  const N = createLibraryNote({ store: counting, library: forbid });
+  const found = N.find('crowd invented book');
+  assert.equal(found.length, 20);
+  assert.equal(N.find('crowd paper only')[0].held, 'none');
+  assert.equal(N.find('crowd paper only')[0].holding, 'physical');
+  const one = N.resolve('Crowd Invented Book 3').row;
+  assert.deepEqual([one.title, one.year], ['Crowd Invented Book 3', 1999], 'a shown row carries its year');
+  assert.equal(N.resolve('Crowd Invented Book 4').row.held, 'text');
+  assert.equal(N.resolve('Crowd Invented Book 5').row.held, 'none');
+  assert.equal(N.list(textless).book.held, 'none');
+  assert.equal(N.list('Crowd Invented Book 2').ok, true);
+  assert.deepEqual(reads, [], 'no saved text was read by find or list');
+  assert.deepEqual(docs, [textless, store.pageKey('bfp-book://isbn/9780000100002')], 'a list opens only its own book');
+  assert.equal(N.resolve(phys).row.held, 'none');
+});
+
 test('store.mjs has no lock: no withStoreLock, no .store.lock', () => {
   assert.equal(store.withStoreLock, undefined);
   const src = fs.readFileSync(new URL('../store.mjs', import.meta.url), 'utf8');

@@ -62,7 +62,7 @@ export async function main(argv, { note = null, say = s => process.stdout.write(
   // every --json answer names the folder the companion wrote to (as the companion reports it)
   const out = (obj, lines, code = 0) => { if (flags.json) say(JSON.stringify(lib.store ? { ...obj, store: lib.store } : obj)); else for (const l of lines) say(l); return code; };
   try { return await run(); } catch (e) {
-    if (!e || !['not-running', 'no-answer', 'refused'].includes(e.code)) throw e;
+    if (!e || !['not-running', 'no-answer', 'refused', 'not-companion'].includes(e.code)) throw e;
     return out({ ok: false, code: e.code, say: e.message }, [e.message], 1);
   }
   async function run() {
@@ -113,28 +113,33 @@ function readFrom(cmd, where) {
 // THE COMPANION IS THE ONLY WRITER. This command is a client of the Discuss companion running on this computer (POST /library-note, server.mjs): it never opens a store
 // file and reads no BOTFERENCE_* variable, so a note can only go into the store the owner is looking at. The companion's address is the one every local tool here uses:
 // http://127.0.0.1:4189 (the port the launch agent and the extension expect); --companion <http://127.0.0.1:port> names another local one (a second companion on
-// its own port). Nothing else chooses it, and only a loopback address is accepted.
+// its own port). Nothing else chooses it, and only 127.0.0.1 or localhost is accepted (the companion listens on 127.0.0.1 only: ::1 would never reach it).
 const DEFAULT_COMPANION = 'http://127.0.0.1:4189';
 const NOT_RUNNING = 'The Discuss companion on this computer is not running: nothing was written. Tell the owner to start it; do not write the note another way.';
 const notRunning = () => Object.assign(new Error(NOT_RUNNING), { code: 'not-running' });
 export function companionBase(given) {
   const u = String(given === undefined ? DEFAULT_COMPANION : given).trim().replace(/\/+$/, '');
-  return /^http:\/\/(127\.0\.0\.1|localhost|\[::1\]):\d{1,5}$/.test(u) ? u : null;
+  return /^http:\/\/(127\.0\.0\.1|localhost):\d{1,5}$/.test(u) ? u : null;
 }
 /** The note object `main` uses, whose every call is a request to the companion. `.store` is the folder the companion last said it writes to. */
 export function remoteNote(base, fetcher = globalThis.fetch) {
   const lib = { store: '' };
   const ask = async body => {
+    const NOT_IT = Object.assign(new Error('The service at that address is not the Discuss companion (it did not answer as the companion does): nothing was written.'), { code: 'not-companion' });
     let res;
-    try { res = await fetcher(`${base}/library-note`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), signal: AbortSignal.timeout(120_000) }); } catch (e) {
-      const refused = (e && e.cause && e.cause.code === 'ECONNREFUSED') || (e && e.code === 'ECONNREFUSED') || (e && e.name === 'TypeError');
-      if (refused) throw notRunning();
-      throw Object.assign(new Error('The companion did not answer in time: check with `list` whether the note was kept before trying again.'), { code: 'no-answer' });
+    // redirect: 'error' so the note is never sent on to some other address
+    try { res = await fetcher(`${base}/library-note`, { method: 'POST', redirect: 'error', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), signal: AbortSignal.timeout(120_000) }); } catch (e) {
+      if ((e && e.cause && e.cause.code === 'ECONNREFUSED') || (e && e.code === 'ECONNREFUSED')) throw notRunning();
+      if (e && /redirect/i.test(`${e.message} ${e.cause && e.cause.message}`)) throw NOT_IT;
+      throw Object.assign(new Error('The companion did not answer: check with `list` whether the note was kept before trying again.'), { code: 'no-answer' });
     }
     let j = null;
     try { j = await res.json(); } catch { /* not JSON */ }
-    if (!res.ok || !j || typeof j !== 'object') throw Object.assign(new Error(`The companion refused the request (${res.status}${j && j.error ? `: ${String(j.error).slice(0, 120)}` : ''}): nothing was written.`), { code: 'refused' });
-    if (typeof j.store === 'string') lib.store = j.store;
+    if (!j || typeof j !== 'object') throw NOT_IT;
+    // only the companion's own answer to a good request names its store; anything else on that port is not the companion
+    if (!res.ok) throw Object.assign(new Error(`The service at that address refused the request (${res.status}${typeof j.error === 'string' ? `: ${j.error.slice(0, 120)}` : ''}): nothing was written. If the Discuss companion is running there, it only accepts this from this computer.`), { code: 'refused' });
+    if (typeof j.store !== 'string' || !j.store) throw NOT_IT;
+    lib.store = j.store;
     return j;
   };
   lib.find = async words => (await ask({ op: 'find', words })).books || [];

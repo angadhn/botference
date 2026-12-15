@@ -38,36 +38,35 @@ export function isbnOf(raw) {
 /** deps: { store (store.mjs), library (hub-library.mjs createLibrary), author() the owner's name, hubOrigin() the Hub's address or '' } */
 export function createLibraryNote({ store, library, author = () => '', hubOrigin = () => '' }) {
   const held = key => (store.holdingOf(key) === 'full' && store.hasSnapshot(key) ? 'text' : 'none');
-  const rowOf = (key, r) => ({ key, title: r.title, author: r.author || '', kind: r.kind, held: held(key), holding: store.holdingOf(key), ...(r.year ? { year: r.year } : {}) });
-  /** Every book and paper not put away, as { key, title, author, kind, held, holding }. */
+  // The year is read from the one record, only for the rows an answer shows (not for every book of the Library).
+  const yearOf = key => { const pg = store.readPageByKey(key); const m = /\b(1[0-9]{3}|2[0-9]{3})\b/.exec(String(pg && pg.article_meta && pg.article_meta.published || '')); return m ? Number(m[1]) : null; };
+  const rowOf = (key, r) => ({ key, title: r.title, author: r.author || '', kind: r.kind, held: held(key), holding: store.holdingOf(key) });
+  const shown = row => { const y = yearOf(row.key); return y ? { ...row, year: y } : row; };
+  /** Every book and paper not put away, as { key, title, author, kind, held, holding }: from the index rows alone, newest first, as the Library lists them. Nothing is
+   *  read from a book's saved text here (the Library's own list opens every book on the page it makes, which freezes the companion for a second on a big Library):
+   *  `held` is only whether a saved text exists. */
   function all() {
     const away = library.putAwayKeys();
-    const out = [];
-    for (const kind of ['book', 'pdf']) {
-      for (let offset = 0; offset < 5000;) {
-        const r = library.list({ offset, kind, limit: 100 });
-        for (const b of r.books) if (b.kind === kind && !away.has(b.key)) out.push(rowOf(b.key, b));
-        if (r.next === null || r.next === undefined) break;
-        offset = r.next;
-      }
-    }
-    return out;
+    return Object.entries(store.readIndex())
+      .filter(([k, v]) => v && ['book', 'pdf'].includes(v.kind) && !v.owner_only && v.url !== store.LIBRARY_URL && !away.has(k))
+      .sort((x, y) => String(y[1].updated_at || '').localeCompare(String(x[1].updated_at || '')))
+      .map(([k, v]) => rowOf(k, { title: one(v.title, NOTE_LIMITS.titleChars) || '(untitled)', author: one(v.author, NOTE_LIMITS.authorChars), kind: v.kind }));
   }
   /** → [{ key, title, author, kind, held }]: every word of `words` in the title or author (case, accents and punctuation set aside). */
   function find(words) {
     const want = fold(words).split(' ').filter(Boolean);
     if (!want.length) return [];
-    return all().filter(b => { const h = fold(`${b.title} ${b.author}`); return want.every(w => h.includes(w)); }).slice(0, NOTE_LIMITS.found);
+    return all().filter(b => { const h = fold(`${b.title} ${b.author}`); return want.every(w => h.includes(w)); }).slice(0, NOTE_LIMITS.found).map(shown);
   }
   /** The record a name means: a 40-hex key, or an exact title. → { ok: true, row } | { ok: false, code: 'not-found' | 'ambiguous', candidates }. */
   function resolve(book) {
     const b = String(book == null ? '' : book).trim();
     if (!b || (!KEY_RE.test(b) && !fold(b))) return { ok: false, code: 'not-found', candidates: [] };
     const rows = all();
-    if (KEY_RE.test(b)) { const r = rows.find(x => x.key === b); return r ? { ok: true, row: r } : { ok: false, code: 'not-found', candidates: [] }; }
+    if (KEY_RE.test(b)) { const r = rows.find(x => x.key === b); return r ? { ok: true, row: shown(r) } : { ok: false, code: 'not-found', candidates: [] }; }
     const hits = rows.filter(x => sameWords(x.title, b));
-    if (hits.length === 1) return { ok: true, row: hits[0] };
-    if (hits.length > 1) return { ok: false, code: 'ambiguous', candidates: hits.slice(0, NOTE_LIMITS.found) };
+    if (hits.length === 1) return { ok: true, row: shown(hits[0]) };
+    if (hits.length > 1) return { ok: false, code: 'ambiguous', candidates: hits.slice(0, NOTE_LIMITS.found).map(shown) };
     return { ok: false, code: 'not-found', candidates: find(b) };
   }
   const pageNo = v => {
@@ -118,7 +117,7 @@ export function createLibraryNote({ store, library, author = () => '', hubOrigin
     };
     const res = commit();
     if (res.gone) return { ok: false, code: 'not-found', say: 'That record could not be read.', candidates: [] };
-    if (res.dup) return { ok: true, duplicate: true, id: res.dup, form: hasText ? (placed.placed ? 'placed' : 'unplaced') : 'placeless', say: 'Already there: nothing was written.', where: '', address: addressOf(key, res.dup) };
+    if (res.dup) return { ok: true, key, duplicate: true, id: res.dup, form: hasText ? (placed.placed ? 'placed' : 'unplaced') : 'placeless', say: 'Already there: nothing was written.', where: '', address: addressOf(key, res.dup) };
     const thread = { id: res.id };
     const form = hasText ? (placed.placed ? 'placed' : 'unplaced') : 'placeless';
     const where = placed.placed ? placed.section : [ch ? (/^\d+$/.test(ch) ? `chapter ${ch}` : ch) : '', pg.n ? `page ${pg.n}` : ''].filter(Boolean).join(', ');
@@ -126,7 +125,7 @@ export function createLibraryNote({ store, library, author = () => '', hubOrigin
     const say = form === 'placed' ? `Saved${shape} in the text, ${where}: ${placed.say}.`
       : form === 'unplaced' ? `Saved${shape} but NOT placed in the text: ${placed.say}. Kept with its quote${where ? ` and ${where}` : ''}.`
         : `Saved${shape} as a note${where ? ` (${where})` : ''}.`;
-    return { ok: true, id: thread.id, form, say, where, address: addressOf(key, thread.id), ...(placed.placed ? { quote: kept } : {}), ...(partial ? { words: placed.words, quote_given: q } : {}) };
+    return { ok: true, key, id: thread.id, form, say, where, address: addressOf(key, thread.id), ...(placed.placed ? { quote: kept } : {}), ...(partial ? { words: placed.words, quote_given: q } : {}) };
   }
 
   /** A book held on paper only: no text; its notes are threads with a quote and a page or chapter. → { ok: true, key, existing? } | { ok: false, code, say }. */
