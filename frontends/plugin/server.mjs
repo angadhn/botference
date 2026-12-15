@@ -81,6 +81,7 @@ import { createHubLink, HUB_LINK_REPLIES_FILE, HUB_COMPOSE_TITLE, composeUrlOf, 
 import { createLibrary, PUT_AWAY } from './hub-library.mjs';
 import { createCovers } from './library-cover.mjs';
 import { createLibraryNotes } from './library-notes.mjs';
+import { createLibraryNote } from './library-note.mjs';
 import { createLibrarySpace } from './library-space.mjs';
 import { createClipper } from './clip.mjs';
 import { validateClippings, listClippings, findClipping, passageInClipping, passageOfClipping, clippingPublishable, bodyText, wholeOf, carryPlace } from './clippings.mjs';
@@ -3611,6 +3612,16 @@ const hubLink = createHubLink({
   // A COMMENT'S AGENT PASSAGE on a saved book or paper, asked again (`redo`) or with its instruction changed and asked (`edit`): the thread the link made, its
   // message the owner's own (a reply by an agent or anyone else is refused), the same gap moves as the drawer's (`POST /gap` refill; the message edit that rewords
   // a /tk line). When the passage has been written again the comment's entry in the document's running note is made again in place (library-notes refresh).
+  // the owner's own first message of a comment on a book or paper, changed from the Hub (library-note.mjs edit); the comment's entry in the running note follows
+  libraryEdit: ({ key, thread_id, text }) => {
+    const r = createLibraryNote({ store, library: hubLibrary }).edit({ key, thread_id, text });
+    if (r.ok && !r.same) {
+      const page = store.readPageByKey(key);
+      if (page) broadcast({ type: 'page', url: page.url });
+      Promise.resolve(hubLibraryNotes.refresh(key, thread_id)).catch(e => console.warn(`[hub-library] note entry: ${String((e && e.message) || e).slice(0, 120)}`));
+    }
+    return r;
+  },
   libraryGap: ({ key, thread_id, ts, gap_id, action, instruction }) => {
     const page = hubLibrary.has(key) ? store.readPageByKey(key) : null;
     if (!page) return { code: 'unknown' };

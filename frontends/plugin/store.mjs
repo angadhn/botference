@@ -478,11 +478,13 @@ export function readPageByKey(key) {
 // record: a record is the conversation's and a write there bumps `updated_at` (every list's order) and rewrites the thread JSON. The one function
 // that moves it is setHolding, which refuses anything not in HOLDING_MOVES. The index row says `trimmed: true` so an agent knows a missing
 // snapshot is on purpose.
-export const HOLDINGS = Object.freeze(['full', 'trimmed']);
-export const HOLDING_MOVES = Object.freeze({ full: ['trimmed'], trimmed: ['full'] });
+// `physical` (library-note.mjs addBook): a book the owner holds on paper and has no text of; it never had a saved text to trim, and nothing
+// brings one: it is born `full` and moved here once, by setHolding, and no move leaves it. (A later digital copy is a record of its own.)
+export const HOLDINGS = Object.freeze(['full', 'trimmed', 'physical']);
+export const HOLDING_MOVES = Object.freeze({ full: ['trimmed', 'physical'], trimmed: ['full'], physical: [] });
 const HOLDINGS_FILE = path.join(DIR, 'library-holdings.json');
 const readHoldings = () => { const h = readJson(HOLDINGS_FILE, {}); return h && typeof h === 'object' && !Array.isArray(h) ? h : {}; };
-export const holdingOf = key => (readHoldings()[safeKey(key)] === 'trimmed' ? 'trimmed' : 'full');
+export const holdingOf = key => { const h = readHoldings()[safeKey(key)]; return h === 'trimmed' || h === 'physical' ? h : 'full'; };
 /** The one place a holding changes. → { ok, from, to } | { ok: false, reason }. Moving to where it already is is refused, never silent. */
 export function setHolding(key, to) {
   const k = safeKey(key);
@@ -493,7 +495,7 @@ export function setHolding(key, to) {
   const all = readHoldings();
   const idx = readIndex();
   for (const x of Object.keys(all)) if (!idx[x] && x !== k) delete all[x];
-  if (to === 'trimmed') all[k] = 'trimmed'; else delete all[k];
+  if (to === 'full') delete all[k]; else all[k] = to;
   writeJson(HOLDINGS_FILE, all, { mode: 0o600 });
   // the index row says it too, without touching the record or its recency
   if (idx[k]) { if (to === 'trimmed') idx[k].trimmed = true; else delete idx[k].trimmed; writeIndex(idx); }

@@ -192,6 +192,7 @@ export const HUB_LINK_ROUTES = Object.freeze({
   'library-bookmark': Object.freeze({ path: '/hub-link/library-bookmark', does: 'adds, renames or removes a bookmark in a book or paper (kept beside the records); answers the document\'s bookmarks' }),
   'library-notes': Object.freeze({ path: '/hub-link/library-notes', does: 'a book or paper\'s running note (a draft in the owner\'s site): its status, whether comments are added to it, its title' }),
   'library-gap': Object.freeze({ path: '/hub-link/library-gap', does: 'asks the agent again for one passage of the owner\'s own comment on a book or paper (redo), or changes that passage\'s instruction and asks (edit); the document\'s note entry follows' }),
+  'library-edit': Object.freeze({ path: '/hub-link/library-edit', does: 'changes the words of the owner\'s own first message of a comment on a book or paper (one written through the Hub or left by an agent for the owner); the note entry follows' }),
   'library-visibility': Object.freeze({ path: '/hub-link/library-visibility', does: 'marks a book, a paper or an essay (a saved web page) for the owner\'s public shelf, or takes it off (private or public; kept beside the records), or says which it is' }),
   'library-cover': Object.freeze({ path: '/hub-link/library-cover', does: 'the cover picture of one MARKED book, paper or essay (an EPUB\'s own cover, a paper\'s first page, an essay\'s site favicon), made smaller, whole or refused, in base64; an unmarked one is refused' }),
   'library-shelf': Object.freeze({ path: '/hub-link/library-shelf', does: 'puts a book or paper on the shelf reading, not-reading or put-away (kept beside the records; put away also makes it private, and no list shows it)' }),
@@ -200,7 +201,7 @@ export const HUB_LINK_ROUTES = Object.freeze({
   image: Object.freeze({ path: '/hub-link/image', does: 'saves a picture into the site\'s image folder (metadata taken out) and answers its address for the markdown', body: 'image' }),
 });
 /** The routes of the Library's reader: read only (a place is the one write, to its own file). */
-export const LIBRARY_ROUTE_NAMES = Object.freeze(['library', 'library-doc', 'library-section', 'clipping-threads', 'library-figure', 'library-place', 'library-shelf', 'library-visibility', 'library-cover', 'library-notes', 'library-bookmark', 'library-holding', 'library-gap']);
+export const LIBRARY_ROUTE_NAMES = Object.freeze(['library', 'library-doc', 'library-section', 'clipping-threads', 'library-figure', 'library-place', 'library-shelf', 'library-visibility', 'library-cover', 'library-notes', 'library-bookmark', 'library-holding', 'library-gap', 'library-edit']);
 /** The routes that only read, and are asked once per drawn picture or plot: they share the Library's per-minute allowance and need no readable reply records. */
 export const READ_ROUTE_NAMES = Object.freeze([...LIBRARY_ROUTE_NAMES, 'figure']);
 const ROUTE_BY_PATH = new Map(Object.entries(HUB_LINK_ROUTES).map(([name, r]) => [r.path, name]));
@@ -970,6 +971,13 @@ export function createHubLink(deps) {
       if (r.ok) return { status: 200, body: { ok: true } };
       return { status: { unknown: 404, 'unknown-thread': 404, 'no-passage': 404, 'not-yours': 403, 'edited-on-computer': 409, 'not-now': 409, limit: 429, 'bad-instruction': 400 }[r.code] || 400,
         body: { ok: false, error: r.code, say: r.say || LIBRARY_GAP_SAY[r.code] || '', ...(r.code === 'limit' ? { limit: 'passages-per-hour' } : {}) } };
+    },
+    async 'library-edit'(data) {
+      if (!deps.libraryEdit) return { status: 404, body: { ok: false, error: 'not found' } };
+      if (!(typeof data.key === 'string' && /^[0-9a-f]{40}$/.test(data.key)) || !/^[A-Za-z0-9_-]{1,64}$/.test(String(data.thread_id ?? '')) || typeof data.text !== 'string' || data.text.length > 4000) return { status: 400, body: { ok: false, error: 'key, thread_id and text (at most 4000 characters) required' } };
+      const r = deps.libraryEdit({ key: data.key, thread_id: data.thread_id, text: data.text });
+      if (r.ok) return { status: 200, body: { ok: true } };
+      return { status: { unknown: 404, 'unknown-thread': 404, 'not-yours': 403, 'bad-text': 400 }[r.code] || 400, body: { ok: false, error: r.code, say: r.say || '' } };
     },
     async 'library-notes'(data) {
       if (!deps.library || !deps.libraryNotes) return { status: 404, body: { ok: false, error: 'not found' } };

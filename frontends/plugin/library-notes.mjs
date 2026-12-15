@@ -120,6 +120,11 @@ export function citationOf(page, thread, kind = page && page.kind) {
     const { n, title: chapter } = chapterOf((thread && thread.section) || '');
     const where = [n ? `ch. ${n}` : '', chapter].filter(Boolean).join(', ');
     if (where) parts.push(where);
+    // what the owner said of the place, when a note was left by `library-note add` (library-note.mjs): the chapter as typed and the page printed on the paper
+    const given = plain((thread && thread.chapter_given) || '');
+    if (given && !where) parts.push(/^\d+$/.test(given) ? `ch. ${given}` : given);
+    const printed = Number(thread && thread.printed_page);
+    if (Number.isInteger(printed) && printed > 0) parts.push(`p. ${printed}`);
     return parts.length ? `— ${parts.join(', ')}` : '';
   }
   const pg = Number(thread && (thread.page || thread.page_number));

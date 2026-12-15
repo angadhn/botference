@@ -93,6 +93,12 @@ if [ "${1:-}" = "clippings" ]; then
   exec node "${BOTFERENCE_HOME}/frontends/plugin/clippings-cli.mjs" "$@"
 fi
 
+# --- library-note: find a book in the owner's Library and leave notes on it, for an agent sent a photo of a page (frontends/plugin/library-note-cli.mjs). ---
+if [ "${1:-}" = "library-note" ]; then
+  shift
+  exec node "${BOTFERENCE_HOME}/frontends/plugin/library-note-cli.mjs" "$@"
+fi
+
 # --- hub-link: link the owner's hosted Blygger Hub to this computer (pair, rotate, off, status). The key lives in the secrets
 # folder; the routes it opens are the companion's /hub-link/* (frontends/plugin/hub-link-cli.mjs, hub-link.mjs). ---
 if [ "${1:-}" = "hub-link" ]; then

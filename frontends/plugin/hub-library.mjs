@@ -57,6 +57,7 @@ import { createRequire } from 'node:module';
 import crypto from 'node:crypto';
 import { writeJson, readJson } from './fsjson.mjs';
 import { chapterLabel, sectionName, shownPlaceLabel, PLACE_LABEL_VERSION } from './chapter-label.mjs';
+import { placePassage, placeSay } from './place-passage.mjs';
 
 const Anchor = createRequire(import.meta.url)('./extension/anchor.js');
 
@@ -345,7 +346,7 @@ export function createLibrary({ store, blocksOf = () => ({ blocks: [], cut: fals
         shelf: shelfOf(key, shelves), visibility: pub, ...(yearOf(page) ? { year: yearOf(page) } : {}),
         // (a marked item's cover picture, by the name of its bytes: what the public shelf's Hub asks for; prepareCovers makes them before a marked list)
         ...(pub === 'public' && covers && covers.knownId(key) ? { cover: covers.knownId(key) } : {}), ...(source ? { source } : {}),
-        ...(store.holdingOf(key) === 'trimmed' ? { holding: 'trimmed' } : (freeable[key] > 0 ? { freeable: freeable[key] } : {})), ...(shownPlaceLabel(places[key]) ? { place: line(shownPlaceLabel(places[key]), 90) } : {}), open_threads: open, has_text: store.hasSnapshot(key) && textSections(docOf(key)).length > 0, updated_at: String(v.updated_at || '') };
+        ...(store.holdingOf(key) !== 'full' ? { holding: store.holdingOf(key) } : (freeable[key] > 0 ? { freeable: freeable[key] } : {})), ...(shownPlaceLabel(places[key]) ? { place: line(shownPlaceLabel(places[key]), 90) } : {}), open_threads: open, has_text: store.hasSnapshot(key) && textSections(docOf(key)).length > 0, updated_at: String(v.updated_at || '') };
     });
     return { total, next: from + n < total ? from + n : null, books: [...shown, ...essayRows] };
   }
@@ -380,6 +381,9 @@ export function createLibrary({ store, blocksOf = () => ({ blocks: [], cut: fals
     }
     return { sec: hints[0] || null, unanchored: true };
   }
+  // the page number printed on the paper, as the owner gave it (a thread made by `library-note add`): not a PDF page, and not a chapter
+  const printedPageOf = t => (Number.isInteger(t && t.printed_page) && t.printed_page > 0 ? t.printed_page : 0);
+  const chapterGivenOf = t => line(t && t.chapter_given, 80);
   const agentAuthor = a => /^(claude|codex)\b/i.test(String(a || '').trim());
   function threadView(t, where, key = '') {
     const msgs = (t.msgs || []).filter(m => m && m.kind !== 'tools').slice(-LIBRARY_LIMITS.msgsMax).map(m => {
@@ -390,16 +394,40 @@ export function createLibrary({ store, blocksOf = () => ({ blocks: [], cut: fals
       const mine = t.via === 'hub-link' && m.provenance === 'owner-typed' && !m.origin && !agentAuthor(m.author);
       return { by: agentAuthor(m.author) ? 'agent' : 'owner', author: line(m.author, 40), ts: String(m.ts || ''), text, ...(mine ? { mine: true } : {}), ...(blocks && blocks.length ? { blocks } : {}) };
     });
+    // (a note left by `library-note add`: the page printed on the paper and the chapter as the owner typed it, shown as given)
     return { id: String(t.id), status: store.isResolved(t) ? 'resolved' : 'open', quote: String(t.quote || '').slice(0, LIBRARY_LIMITS.quoteChars),
+      ...(printedPageOf(t) ? { printed_page: printedPageOf(t) } : {}), ...(chapterGivenOf(t) ? { chapter_given: chapterGivenOf(t) } : {}),
       anchored: !where.unanchored, ...(where.unanchored ? {} : { start: where.start, end: where.end }), msgs, ...(key && noteSay(key, String(t.id)) ? { note_say: noteSay(key, String(t.id)) } : {}) };
   }
+  // THE ORDER OF NOTES LEFT BY `library-note add` WHEN THEY HAVE NO PLACE IN A TEXT, in one rule: those with a page number by page, then those with only a chapter
+  // (as typed; numbers by value, so 2 comes before 10), then the rest in the order they were added.
+  const givenRank = t => (printedPageOf(t) ? 0 : chapterGivenOf(t) ? 1 : 2);
+  const natural = (a, b) => String(a).localeCompare(String(b), 'en', { numeric: true, sensitivity: 'base' });
+  const givenOrder = items => items.sort((a, b) => givenRank(a.t) - givenRank(b.t)
+    || (givenRank(a.t) === 0 ? printedPageOf(a.t) - printedPageOf(b.t) : givenRank(a.t) === 1 ? natural(chapterGivenOf(a.t), chapterGivenOf(b.t)) : 0) || a.i - b.i);
+  const givenLabel = t => [chapterGivenOf(t) ? (/^\d+$/.test(chapterGivenOf(t)) ? `ch. ${chapterGivenOf(t)}` : chapterGivenOf(t)) : '', printedPageOf(t) ? `p. ${printedPageOf(t)}` : ''].filter(Boolean).join(', ');
   // a TRIMMED document has no text to place its comments in: they are listed by where the record says they were made (a paper's page, a book's chapter),
-  // each with its quoted passage, in reading order. Nothing is read from the saved text, because there is none.
-  function keptThreads(page, kind) {
-    const label = t => (kind === 'pdf' ? (Number(t.page) > 0 ? `p. ${Number(t.page)}` : '') : chapterLabel(line(t.section, 60)));
+  // each with its quoted passage, in reading order. Nothing is read from the saved text, because there is none. A book held on paper only (`byPrintedPage`)
+  // is listed by the place the owner gave (givenOrder).
+  function keptThreads(page, kind, { byPrintedPage = false } = {}) {
+    const label = t => (byPrintedPage ? givenLabel(t) : kind === 'pdf' ? (Number(t.page) > 0 ? `p. ${Number(t.page)}` : '') : chapterLabel(line(t.section, 60)));
     const at = t => (kind === 'pdf' ? Number(t.page) || 0 : Number(t.chapter_no) || 0);
-    return (page.threads || []).filter(t => t && (t.msgs || []).length).sort((a, b) => at(a) - at(b))
-      .slice(0, LIBRARY_LIMITS.threadsMax).map(t => ({ ...threadView(t, { unanchored: true }), label: label(t) }));
+    const live = (page.threads || []).filter(t => t && (t.msgs || []).length && !t.deleted).map((t, i) => ({ t, i }));
+    const ordered = byPrintedPage ? givenOrder(live) : live.sort((a, b) => (at(a.t) === at(b.t) ? a.i - b.i : at(a.t) - at(b.t)));
+    return ordered.slice(0, LIBRARY_LIMITS.threadsMax).map(({ t }) => ({ ...threadView(t, { unanchored: true }), label: label(t) }));
+  }
+  // THE JUMP LIST: every comment of the book in reading order, each with the first words of what it is about and where it is. A comment the text places
+  // is ordered by its place in the text; the rest follow in givenOrder. `n` is the section to open (only for a comment the text places).
+  function highlightsOf(page, kind, d, placed, physical) {
+    const first = t => line(t.quote, 90) || line(((t.msgs || []).find(m => m && m.text) || {}).text, 90);
+    const row = (t, extra) => ({ id: String(t.id), first: first(t), ...extra });
+    if (physical) return givenOrder(placed.filter(({ t }) => !t.deleted).map(({ t }, i) => ({ t, i }))).slice(0, LIBRARY_LIMITS.threadsMax).map(({ t }) => row(t, { label: givenLabel(t) }));
+    const order = new Map(textSections(d).map((s, i) => [s.n, i]));
+    const live = placed.filter(({ t }) => !t.deleted).map(({ t, where }, i) => ({ t, where, i }));
+    const here = live.filter(x => x.where.sec && !x.where.unanchored).sort((a, b) => order.get(a.where.sec.n) - order.get(b.where.sec.n) || a.where.start - b.where.start);
+    const loose = givenOrder(live.filter(x => !(x.where.sec && !x.where.unanchored)));
+    return [...here.map(x => row(x.t, { n: x.where.sec.n, label: [line(x.where.sec.title, 60), printedPageOf(x.t) ? `p. ${printedPageOf(x.t)}` : ''].filter(Boolean).join(', ') })),
+      ...loose.map(x => row(x.t, { label: givenLabel(x.t) }))].slice(0, LIBRARY_LIMITS.threadsMax);
   }
   function placements(page, doc, kind) {
     return (page.threads || []).filter(t => t && (t.msgs || []).length).map(t => ({ t, where: place(t, doc, kind) }));
@@ -417,14 +445,18 @@ export function createLibrary({ store, blocksOf = () => ({ blocks: [], cut: fals
     const placed = placements(page, d, kind);
     const counts = {};
     let unplaced = 0;
+    const loose = [];
     for (const { t, where } of placed) {
       if (!isOpen(t)) continue;
-      if (where.sec) counts[where.sec.n] = (counts[where.sec.n] || 0) + 1; else unplaced += 1;
+      if (where.sec) counts[where.sec.n] = (counts[where.sec.n] || 0) + 1; else { unplaced += 1; loose.push(t); }
     }
     const pics = kind === 'pdf' ? store.pageImagesOf(key) : [];
     return { key, kind, title: line(page.title, LIBRARY_LIMITS.titleChars) || '(untitled)',
       ...(page.article_meta && page.article_meta.author ? { author: line(page.article_meta.author, LIBRARY_LIMITS.authorChars) } : {}),
-      holding: store.holdingOf(key), ...(store.holdingOf(key) === 'trimmed' ? { kept: keptThreads(page, kind) } : {}),
+      holding: store.holdingOf(key), ...(store.holdingOf(key) === 'trimmed' ? { kept: keptThreads(page, kind) } : store.holdingOf(key) === 'physical' ? { kept: keptThreads(page, kind, { byPrintedPage: true }) } : {}),
+      // (a comment whose place the text does not name, a passage not found in it: listed here with the place the owner gave, as the Hub lists the ones it could not place)
+      highlights: highlightsOf(page, kind, d, placed, store.holdingOf(key) === 'physical'),
+      ...(loose.length && store.holdingOf(key) === 'full' ? { unplaced_threads: loose.slice(0, LIBRARY_LIMITS.threadsMax).map(t => ({ ...threadView(t, { unanchored: true }), label: givenLabel(t) })) } : {}),
       has_text: secs.length > 0, notice: d.notice,
       sections: secs.slice(0, LIBRARY_LIMITS.sectionsMax).map(s => ({ n: s.n, title: s.title, ...(counts[s.n] ? { open: counts[s.n] } : {}) })),
       sections_cut: secs.length > LIBRARY_LIMITS.sectionsMax, unplaced, pictures: pics.length,
@@ -716,7 +748,41 @@ export function createLibrary({ store, blocksOf = () => ({ blocks: [], cut: fals
     return { ok: true, url: page.url, anchor, text: rawOf(sec) };
   }
 
+  /**
+   * WHERE A PASSAGE THE OWNER POINTED AT SITS IN THIS BOOK'S TEXT (place-passage.mjs: exact, folded, or the longest reliable run of its words), and the
+   * anchor the extension would have cut for it there (bind). `chapter` (free text, "7" or part of a chapter's title) narrows where it is looked for first;
+   * not found there, the whole book is searched. → { placed: true, method, say, anchor, url, section } | { placed: false, say }. A document with no saved text
+   * places nothing. The quote kept is the TEXT's own words at that place, so the extension finds it again by its own `locate`.
+   */
+  function placeQuote(key, passage, { chapter = '' } = {}) {
+    const page = pageOf(key);
+    if (!kindOk(page)) return { placed: false, say: 'that book is no longer in your library' };
+    const d = docOf(key);
+    if (!store.hasSnapshot(key) || !textSections(d).length) return { placed: false, say: 'this book has no saved text' };
+    const want = Anchor.normalize(chapter || '').toLowerCase();
+    const named = !want ? [] : textSections(d).filter(sec => {
+      const t = Anchor.normalize(sec.chTitle || sec.title).toLowerCase();
+      return /^\d+$/.test(want) ? new RegExp(`^(chapter |ch )?${want}(?!\\d)`).test(t) : t.includes(want);
+    });
+    let r = { ok: false, why: 'not-found' }, narrowed = false;
+    for (const sec of named) {
+      const slot = d.at.find(a => a.n === sec.n);
+      if (!slot) continue;
+      const q = placePassage(d.raw.slice(slot.start, slot.end), passage);
+      if (q.ok && !q.repeats) { r = { ...q, start: q.start + slot.start, end: q.end + slot.start }; narrowed = true; break; }
+    }
+    if (!r.ok) { r = placePassage(d.raw, passage); if (r.ok && r.repeats) r = { ok: false, why: 'ambiguous' }; }
+    if (!r.ok) return { placed: false, say: placeSay(r) };
+    const slot = d.at.find(a => r.start >= a.start && r.start < a.end) || null;
+    const sec = slot ? d.sections.find(x => x.n === slot.n) : null;
+    if (!slot || !sec || sec.synthetic) return { placed: false, say: 'its place is not in a section of the text, so it was kept without a place' };
+    // (a run that crosses into the next section is cut at the end of this one; a long one at the quote limit)
+    const end = Math.min(r.end, slot.end), quote = d.raw.slice(r.start, end).slice(0, LIBRARY_LIMITS.quoteChars);
+    const b = bind(key, { section: sec.n, quote, start: r.start - slot.start });
+    if (!b.ok) return { placed: false, say: 'its words could not be anchored in the text, so it was kept without a place' };
+    return { placed: true, method: r.method, say: `${placeSay(r)}${narrowed ? ` (looked for in the chapter you named)` : chapter && named.length === 0 ? ' (no chapter matched what you typed, so the whole book was searched)' : ''}`, anchor: b.anchor, url: b.url, section: sec.title, quote };
+  }
   /** The keys now put away, read once (for a list that leaves them out). */
   const putAwayKeys = () => { const all = readJson(shelvesFile, {}) || {}; return new Set(Object.keys(all).filter(k => shelfOf(k, all) === PUT_AWAY)); };
-  return { putAwayKeys, has: key => kindOk(pageOf(key)), known: key => (identityKind(key) === 'clipping' ? identityLive(key) : kindOk(pageOf(key))), list, doc, section, clipThreads, figure, getPlace, setPlace, bookmark, bookmarksOf, dropBookmarks, setShelf, shelfOf, setVisibility, visibilityOf, cover, prepareCovers, bind, docOf };
+  return { putAwayKeys, has: key => kindOk(pageOf(key)), known: key => (identityKind(key) === 'clipping' ? identityLive(key) : kindOk(pageOf(key))), list, doc, section, clipThreads, figure, getPlace, setPlace, bookmark, bookmarksOf, dropBookmarks, setShelf, shelfOf, setVisibility, visibilityOf, cover, prepareCovers, bind, placeQuote, docOf };
 }
