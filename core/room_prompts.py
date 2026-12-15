@@ -691,7 +691,10 @@ def room_style_note() -> str:
 #: surfaces never drift apart.
 WRITING_STYLE_RULE = (
     "Writing style: about 80 percent of the way to ASD-STE100, the "
-    "Simplified Technical English used for aircraft manuals. One topic per "
+    "Simplified Technical English used for aircraft manuals. It applies to "
+    "everything you write for a person: a reply, and every document, "
+    "report, summary or file you write or assemble from other writing. "
+    "One topic per "
     "paragraph, and short paragraphs. Sentences of about 20 words, one idea "
     "each, with a verb. Active voice and concrete verbs. The same word for "
     "the same thing every time; no elegant variation. Plain words over "
