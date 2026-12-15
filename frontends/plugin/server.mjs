@@ -35,6 +35,7 @@ import http from 'node:http';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import os from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { attachWs } from '../review/ws.mjs';
 import { createHubLive, HUB_LIVE_PATH } from './hub-live.mjs';
@@ -78,6 +79,7 @@ import { createQueue, OPEN_STATES as OPEN_QUEUE_STATES } from './blyg-queue.mjs'
 import { listPosts, readPost, readPostPrompts } from './hub-posts.mjs';
 import { createHubLink, HUB_LINK_REPLIES_FILE, HUB_COMPOSE_TITLE, composeUrlOf, blocksOf as hubBlocksOf } from './hub-link.mjs';
 import { createLibrary } from './hub-library.mjs';
+import { createCovers } from './library-cover.mjs';
 import { createLibraryNotes } from './library-notes.mjs';
 import { createLibrarySpace } from './library-space.mjs';
 import { createClipper } from './clip.mjs';
@@ -3456,7 +3458,9 @@ const hubPosts = {
     return readPostPrompts({ top: S.top, folder: S.folder, id, committedText: hubPostsCommitted(S) });
   },
 };
-const hubLibrary = createLibrary({ store, blocksOf: hubBlocksOf, noteSay: (key, id) => hubLibraryNotes.noteSay(key, id), sizes: keys => hubSpace.freeableFor(keys),
+// the public shelf's pictures (library-cover.mjs): an EPUB's own cover from the books folder, a paper's saved first page
+const hubCovers = createCovers({ store, booksDir: () => { const c = store.readConfig() || {}; return typeof c.library_books_dir === 'string' && path.isAbsolute(c.library_books_dir) ? c.library_books_dir : path.join(os.homedir(), 'Reading-Library', 'Books'); } });
+const hubLibrary = createLibrary({ store, covers: hubCovers, blocksOf: hubBlocksOf, noteSay: (key, id) => hubLibraryNotes.noteSay(key, id), sizes: keys => hubSpace.freeableFor(keys),
   // a clipping's pages (clippings.mjs), for bookmarks in the Hub's Reading view: live = still listed; page(id, n) = that page's plain text (as the `clipping` route's `text`)
   clips: (() => {
     const get = id => { const s = clippingSettings(); return s ? findClipping(s, id) : null; };

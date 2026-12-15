@@ -31,6 +31,13 @@
 // rewrites on every scroll and which is a place's alone. Entries for records that no longer exist are dropped at the next write. The one
 // function that changes a shelf is setShelf, which refuses anything not in SHELVES.
 //
+// WHERE VISIBILITY LIVES. Whether a book or paper is shown on the owner's PUBLIC shelf (the Hub's library site) is one field with one named list
+// (VISIBILITIES): `private` (the default, and what a document with no stored value is) or `public`. It is kept like the shelf, in its OWN small
+// file (`library-visibility.json`, 0600), holding only the documents marked `public`: { <page key>: 'public' }, for the same reasons. Only a
+// book or a paper can be marked (never an essay), and the one function that changes it is setVisibility, which refuses anything not in the list.
+// Nothing else about a document (its place, notes, comments, text) is ever part of the public shelf: the shelf is told a title, an author, a
+// kind, a year, the shelf and a cover picture (library-cover.mjs), by the Hub, and only for these documents.
+//
 // HOW A COMMENT IS ANCHORED. The extension cuts the anchor from the text of the whole document as the browser has it
 // (content.js commitSelection: Anchor.buildAnchor over the document's text, Anchor.occurrenceAt for a document with no pages, the page
 // number of a PDF, the chapter of a book). This module does the same, with the extension's own anchor.js, over the same text as the
@@ -53,6 +60,9 @@ export const LIST_KINDS = Object.freeze(['essay', 'book', 'pdf']);
 /** The two shelves, one named list; a document with no stored shelf is on the first. */
 export const SHELVES = Object.freeze(['reading', 'not-reading']);
 export const DEFAULT_SHELF = SHELVES[0];
+/** Who may see a book or paper on the public shelf, one named list: `private` (the default) or `public`. One field per document, changed only by setVisibility. */
+export const VISIBILITIES = Object.freeze(['private', 'public']);
+export const DEFAULT_VISIBILITY = VISIBILITIES[0];
 export const LIBRARY_LIMITS = Object.freeze({
   page: 30,                 // records in one list answer
   titleChars: 200, authorChars: 200,
@@ -239,11 +249,15 @@ export function indexOfSections(sections) {
  * deps: { store (the companion's store.mjs namespace), blocksOf(msg) → { blocks, cut } (hub-link.mjs), dir (the data folder, for the
  * places file), now() }.
  */
-export function createLibrary({ store, blocksOf = () => ({ blocks: [], cut: false }), dir = store.DIR, now = () => new Date(), sizes = null, clips = null, noteSay = () => '' }) {
+export function createLibrary({ store, blocksOf = () => ({ blocks: [], cut: false }), dir = store.DIR, now = () => new Date(), sizes = null, clips = null, noteSay = () => '', covers = null }) {
   const placesFile = path.join(dir, 'library-places.json');
+  const visibilityFile = path.join(dir, 'library-visibility.json');
   const shelvesFile = path.join(dir, 'library-shelves.json');
   const bookmarksFile = path.join(dir, 'library-bookmarks.json');
   const shelfOf = (key, all = readJson(shelvesFile, {}) || {}) => (all[key] === 'not-reading' ? 'not-reading' : DEFAULT_SHELF);
+  const visibilityOf = (key, all = readJson(visibilityFile, {}) || {}) => (all[key] === 'public' ? 'public' : DEFAULT_VISIBILITY);
+  // the year a book says it was published (its own metadata), when it says one
+  const yearOf = page => { const m = /\b(1[0-9]{3}|2[0-9]{3})\b/.exec(String(page && page.article_meta && page.article_meta.published || '')); return m ? Number(m[1]) : null; };
   // the parsed snapshot of one document, kept while its file is as it was (companion memory only)
   const parsed = new Map();
   function docOf(key) {
@@ -265,16 +279,18 @@ export function createLibrary({ store, blocksOf = () => ({ blocks: [], cut: fals
   const isOpen = t => t && !store.isResolved(t) && !t.deleted;
 
   // ---- the list ----
-  function list({ offset = 0, limit = LIBRARY_LIMITS.page, shelf, kind } = {}) {
+  function list({ offset = 0, limit = LIBRARY_LIMITS.page, shelf, kind, visibility } = {}) {
     const idx = store.readIndex();
     const shelves = readJson(shelvesFile, {}) || {};
+    const marks = readJson(visibilityFile, {}) || {};
     const rows = Object.entries(idx)
       .filter(([, v]) => v && LIBRARY_KINDS.includes(v.kind) && !v.owner_only && v.url !== store.LIBRARY_URL)
       .filter(([, v]) => kind === undefined || v.kind === kind)
       .filter(([k]) => shelf === undefined || shelfOf(k, shelves) === shelf)
+      .filter(([k]) => visibility === undefined || visibilityOf(k, marks) === visibility)
       .sort((a, b) => String(b[1].updated_at || '').localeCompare(String(a[1].updated_at || '')));
     // the essays (clippings the allow-list lists) come after the books and papers; only the kinds and the shelf asked for
-    const essays = (kind === undefined || kind === 'essay') && clips && clips.all ? clips.all().filter(e => shelf === undefined || shelfOf(e.id, shelves) === shelf) : [];
+    const essays = visibility === undefined && (kind === undefined || kind === 'essay') && clips && clips.all ? clips.all().filter(e => shelf === undefined || shelfOf(e.id, shelves) === shelf) : [];
     const n = Math.max(1, Math.min(Number(limit) || LIBRARY_LIMITS.page, LIBRARY_LIMITS.page));
     const from = Math.max(0, Number(offset) || 0);
     const places = readJson(placesFile, {}) || {};
@@ -287,9 +303,13 @@ export function createLibrary({ store, blocksOf = () => ({ blocks: [], cut: fals
       shelf: shelfOf(e.id, shelves), has_text: true, open_threads: 0 }));
     const shown = bookRows.map(([key, v]) => {
       const page = store.readPageByKey(key);
+      const pub = visibilityOf(key, marks);
       const open = page ? (page.threads || []).filter(isOpen).length : 0;
       return { key, title: line(v.title, LIBRARY_LIMITS.titleChars) || '(untitled)', ...(v.author ? { author: line(v.author, LIBRARY_LIMITS.authorChars) } : {}), kind: v.kind,
-        shelf: shelfOf(key, shelves), ...(store.holdingOf(key) === 'trimmed' ? { holding: 'trimmed' } : (freeable[key] > 0 ? { freeable: freeable[key] } : {})), ...(shownPlaceLabel(places[key]) ? { place: line(shownPlaceLabel(places[key]), 90) } : {}), open_threads: open, has_text: store.hasSnapshot(key) && textSections(docOf(key)).length > 0, updated_at: String(v.updated_at || '') };
+        shelf: shelfOf(key, shelves), visibility: pub, ...(yearOf(page) ? { year: yearOf(page) } : {}),
+        // (a marked item's cover picture, by the name of its bytes: what the public shelf's Hub asks for; prepareCovers makes them before a marked list)
+        ...(pub === 'public' && covers && covers.knownId(key) ? { cover: covers.knownId(key) } : {}),
+        ...(store.holdingOf(key) === 'trimmed' ? { holding: 'trimmed' } : (freeable[key] > 0 ? { freeable: freeable[key] } : {})), ...(shownPlaceLabel(places[key]) ? { place: line(shownPlaceLabel(places[key]), 90) } : {}), open_threads: open, has_text: store.hasSnapshot(key) && textSections(docOf(key)).length > 0, updated_at: String(v.updated_at || '') };
     });
     return { total, next: from + n < total ? from + n : null, books: [...shown, ...essayRows] };
   }
@@ -538,6 +558,31 @@ export function createLibrary({ store, blocksOf = () => ({ blocks: [], cut: fals
     return { ok: true, shelf };
   }
 
+  // ---- visibility on the public shelf ----
+  // (a book or paper only: an essay is never on it; the one function that changes the field, refusing what is not on the list)
+  function setVisibility(key, visibility) {
+    if (!VISIBILITIES.includes(visibility)) return { code: 'bad-visibility' };
+    if (!kindOk(pageOf(key))) return { code: 'unknown' };
+    const all = readJson(visibilityFile, {}) || {};
+    const idx = store.readIndex();
+    for (const k of Object.keys(all)) if (!(idx[k] && LIBRARY_KINDS.includes(idx[k].kind))) delete all[k];
+    if (visibility === DEFAULT_VISIBILITY) delete all[key]; else all[key] = visibility;
+    writeJson(visibilityFile, all, { mode: 0o600 });
+    return { ok: true, visibility };
+  }
+  /** Make the cover of every marked item that has none yet (or whose source changed), so that a list of the marked says each one's picture. */
+  async function prepareCovers() {
+    if (!covers) return;
+    const marks = readJson(visibilityFile, {}) || {};
+    for (const key of Object.keys(marks)) if (marks[key] === 'public' && kindOk(pageOf(key))) await covers.cover(key);
+  }
+  /** A marked item's cover: { id, type, bytes, b64 } | { code: 'unknown' } (not a book or paper, or NOT MARKED) | { code: 'none' } (it has no picture). */
+  async function cover(key) {
+    if (!kindOk(pageOf(key)) || visibilityOf(key) !== 'public') return { code: 'unknown' };
+    const c = covers ? await covers.cover(key) : null;
+    return c ? { id: c.id, type: c.type, bytes: c.bytes.length, b64: c.bytes.toString('base64') } : { code: 'none' };
+  }
+
   // ---- a new comment: the anchor the extension would have cut ----
   /**
    * `section` n and the `quote` as selected, `start` the offset in that section's text where the selection began (a hint that picks
@@ -577,5 +622,5 @@ export function createLibrary({ store, blocksOf = () => ({ blocks: [], cut: fals
     return { ok: true, url: page.url, anchor, text: rawOf(sec) };
   }
 
-  return { has: key => kindOk(pageOf(key)), known: key => (identityKind(key) === 'clipping' ? identityLive(key) : kindOk(pageOf(key))), list, doc, section, figure, getPlace, setPlace, bookmark, bookmarksOf, dropBookmarks, setShelf, shelfOf, bind, docOf };
+  return { has: key => kindOk(pageOf(key)), known: key => (identityKind(key) === 'clipping' ? identityLive(key) : kindOk(pageOf(key))), list, doc, section, figure, getPlace, setPlace, bookmark, bookmarksOf, dropBookmarks, setShelf, shelfOf, setVisibility, visibilityOf, cover, prepareCovers, bind, docOf };
 }

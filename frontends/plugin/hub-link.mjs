@@ -42,7 +42,7 @@ import { audioTypeOf, sniffAudio, SPEECH_LIMITS } from './hub-speech.mjs';
 import { IMAGE_LIMITS, IMAGE_TYPE, startsLikeJpeg } from './hub-image.mjs';
 import { FIGURE_SERVE_PATH_RE, IMAGE_SERVE_PATH_RE } from './tk-figure-serve.mjs';
 import { pagesOf, bodyText, partAt, placeWhole, contentsOf } from './clippings.mjs';
-import { SHELVES as LIBRARY_SHELVES, LIST_KINDS as LIBRARY_LIST_KINDS } from './hub-library.mjs';
+import { SHELVES as LIBRARY_SHELVES, LIST_KINDS as LIBRARY_LIST_KINDS, VISIBILITIES as LIBRARY_VISIBILITIES } from './hub-library.mjs';
 import { CLIP_FAILURES } from './clip.mjs';
 import { WHERE as LIBRARY_WHERE, RELEASE_SAY } from './library-notes.mjs';
 const CLIPPING_ID_RE = /^[0-9a-f]{16}$/;
@@ -191,13 +191,15 @@ export const HUB_LINK_ROUTES = Object.freeze({
   'library-bookmark': Object.freeze({ path: '/hub-link/library-bookmark', does: 'adds, renames or removes a bookmark in a book or paper (kept beside the records); answers the document\'s bookmarks' }),
   'library-notes': Object.freeze({ path: '/hub-link/library-notes', does: 'a book or paper\'s running note (a draft in the owner\'s site): its status, whether comments are added to it, its title' }),
   'library-gap': Object.freeze({ path: '/hub-link/library-gap', does: 'asks the agent again for one passage of the owner\'s own comment on a book or paper (redo), or changes that passage\'s instruction and asks (edit); the document\'s note entry follows' }),
+  'library-visibility': Object.freeze({ path: '/hub-link/library-visibility', does: 'marks a book or paper for the owner\'s public shelf, or takes it off (private or public; kept beside the records), or says which it is' }),
+  'library-cover': Object.freeze({ path: '/hub-link/library-cover', does: 'the cover picture of one MARKED book or paper (an EPUB\'s own cover, a paper\'s first page), made smaller, whole or refused, in base64; an unmarked one is refused' }),
   'library-shelf': Object.freeze({ path: '/hub-link/library-shelf', does: 'puts a book or paper on the shelf reading or not-reading (kept beside the records)' }),
   // a plot an agent made, shown live in the Hub's preview (tk-figure-serve.mjs): one page of the site's plots tree, read only
   figure: Object.freeze({ path: '/hub-link/figure', does: 'one interactive plot page of the site (assets/plots/<essay>/<file>.html), after the tk-figures content rules, gzipped, in base64; or one picture (assets/imgs/<essay>/<file>.svg|png|jpg|webp) with its type, in base64; or refused' }),
   image: Object.freeze({ path: '/hub-link/image', does: 'saves a picture into the site\'s image folder (metadata taken out) and answers its address for the markdown', body: 'image' }),
 });
 /** The routes of the Library's reader: read only (a place is the one write, to its own file). */
-export const LIBRARY_ROUTE_NAMES = Object.freeze(['library', 'library-doc', 'library-section', 'library-figure', 'library-place', 'library-shelf', 'library-notes', 'library-bookmark', 'library-holding', 'library-gap']);
+export const LIBRARY_ROUTE_NAMES = Object.freeze(['library', 'library-doc', 'library-section', 'library-figure', 'library-place', 'library-shelf', 'library-visibility', 'library-cover', 'library-notes', 'library-bookmark', 'library-holding', 'library-gap']);
 /** The routes that only read, and are asked once per drawn picture or plot: they share the Library's per-minute allowance and need no readable reply records. */
 export const READ_ROUTE_NAMES = Object.freeze([...LIBRARY_ROUTE_NAMES, 'figure']);
 const ROUTE_BY_PATH = new Map(Object.entries(HUB_LINK_ROUTES).map(([name, r]) => [r.path, name]));
@@ -928,7 +930,10 @@ export function createHubLink(deps) {
       if (!Number.isInteger(offset) || offset < 0 || !Number.isInteger(limit) || limit < 1) return { status: 400, body: { ok: false, error: 'offset and limit must be whole numbers' } };
       if (data.shelf !== undefined && !LIBRARY_SHELVES.includes(data.shelf)) return { status: 400, body: { ok: false, error: `shelf must be one of ${LIBRARY_SHELVES.join(', ')}` } };
       if (data.kind !== undefined && !LIBRARY_LIST_KINDS.includes(data.kind)) return { status: 400, body: { ok: false, error: `kind must be one of ${LIBRARY_LIST_KINDS.join(', ')}` } };
-      return { status: 200, body: { ok: true, ...deps.library.list({ offset, limit, ...(data.shelf === undefined ? {} : { shelf: data.shelf }), ...(data.kind === undefined ? {} : { kind: data.kind }) }) } };
+      if (data.visibility !== undefined && !LIBRARY_VISIBILITIES.includes(data.visibility)) return { status: 400, body: { ok: false, error: `visibility must be one of ${LIBRARY_VISIBILITIES.join(', ')}` } };
+      // a list of the marked also says each one's cover: the pictures are made first
+      if (data.visibility === 'public' && deps.library.prepareCovers) await deps.library.prepareCovers();
+      return { status: 200, body: { ok: true, ...deps.library.list({ offset, limit, ...(data.shelf === undefined ? {} : { shelf: data.shelf }), ...(data.kind === undefined ? {} : { kind: data.kind }), ...(data.visibility === undefined ? {} : { visibility: data.visibility }) }) } };
     },
     async 'library-doc'(data) {
       if (!deps.library) return { status: 404, body: { ok: false, error: 'not found' } };
@@ -1018,6 +1023,22 @@ export function createHubLink(deps) {
       if (data.shelf === undefined) return deps.library.known(data.key) ? { status: 200, body: { ok: true, shelf: deps.library.shelfOf(data.key) } } : { status: 404, body: { ok: false, error: 'unknown', say: HUB_LINK_SAY['unknown-library'] } };
       const r = deps.library.setShelf(data.key, data.shelf);
       return r.code ? { status: r.code === 'unknown' ? 404 : 400, body: { ok: false, error: r.code, ...(r.code === 'unknown' ? { say: HUB_LINK_SAY['unknown-library'] } : {}) } } : { status: 200, body: { ok: true, shelf: r.shelf } };
+    },
+
+    // the public shelf (hub-library.mjs setVisibility): a book or paper only, never an essay; no visibility asked: which it is now
+    async 'library-visibility'(data) {
+      if (!deps.library) return { status: 404, body: { ok: false, error: 'not found' } };
+      if (!(typeof data.key === 'string' && /^[0-9a-f]{40}$/.test(data.key))) return { status: 400, body: { ok: false, error: 'key required' } };
+      if (data.visibility === undefined) return deps.library.has(data.key) ? { status: 200, body: { ok: true, visibility: deps.library.visibilityOf(data.key) } } : { status: 404, body: { ok: false, error: 'unknown', say: HUB_LINK_SAY['unknown-library'] } };
+      const r = deps.library.setVisibility(data.key, data.visibility);
+      return r.code ? { status: r.code === 'unknown' ? 404 : 400, body: { ok: false, error: r.code, ...(r.code === 'unknown' ? { say: HUB_LINK_SAY['unknown-library'] } : {}) } } : { status: 200, body: { ok: true, visibility: r.visibility } };
+    },
+    // the cover picture of one MARKED book or paper, for the public shelf: the library refuses an unmarked one as it refuses one it does not know
+    async 'library-cover'(data) {
+      if (!deps.library) return { status: 404, body: { ok: false, error: 'not found' } };
+      if (!(typeof data.key === 'string' && /^[0-9a-f]{40}$/.test(data.key))) return { status: 400, body: { ok: false, error: 'key required' } };
+      const r = await deps.library.cover(data.key);
+      return r.code ? { status: 404, body: { ok: false, error: r.code } } : { status: 200, body: { ok: true, id: r.id, type: r.type, bytes: r.bytes, b64: r.b64 } };
     },
 
     // ---- "Published": the owner's posts (hub-posts.mjs), read only; no record is touched ----
