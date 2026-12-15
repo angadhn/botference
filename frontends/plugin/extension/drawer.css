@@ -2736,6 +2736,7 @@ button.mic.unavailable { opacity: .45 }
 .pubread { margin: 10px 0; padding: 10px 12px; border: 1px solid var(--card-line); border-radius: 8px; max-height: 280px; overflow: auto; font-family: var(--serif) }
 .pubread p, .pubread blockquote { margin: 0 0 8px; white-space: pre-wrap; word-break: break-word }
 .pubquote { padding-left: 10px; border-left: 2px solid var(--card-line); color: var(--muted) }
+.pubboth { margin: 2px 0 8px; padding: 6px 8px; border: 1px solid var(--line); border-radius: 8px; font: inherit; font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 9em; overflow: auto }
 .pubagent { margin: 0 0 8px; padding: 6px 10px 8px; border: 1px solid var(--card-line); border-radius: 6px; background: var(--rail) }
 /* the box's marks, as the owner's site draws them: a robot; a robot and the site's own crimson "A" when the owner edited it */
 .pubagentmarks { display: inline-flex; align-items: center; gap: 3px; color: var(--muted); margin-bottom: 2px; line-height: 1 }

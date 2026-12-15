@@ -479,14 +479,16 @@
   //   asking     the sentence and two buttons: "Keep the post as it is" (closes; nothing is written) and "Replace it with this
   //              thread's text"
   //   replacing  the owner chose Replace: the start is sent again with `outside: 'replace'` (BLYG_PUBLISH_OUTSIDE)
-  const PUB_OUTSIDE = Object.freeze(['none', 'asking', 'replacing']);
-  const PUB_OUTSIDE_MOVES = Object.freeze({ none: Object.freeze(['asking']), asking: Object.freeze(['none', 'replacing']), replacing: Object.freeze(['none', 'asking']) });
+  //   adopting   the owner chose "Use the note's words": the start is sent with `outside: 'adopt'`; the companion rewrites the comment from
+  //              the note and publishes nothing (the note is the one source of truth for a published post's text)
+  const PUB_OUTSIDE = Object.freeze(['none', 'asking', 'replacing', 'adopting']);
+  const PUB_OUTSIDE_MOVES = Object.freeze({ none: Object.freeze(['asking']), asking: Object.freeze(['none', 'replacing', 'adopting']), replacing: Object.freeze(['none', 'asking']), adopting: Object.freeze(['none', 'asking']) });
   function pubOutsideMove(from, to) {
     if (PUB_OUTSIDE.indexOf(to) === -1) throw new Error('a post changed outside: no such state ' + to);
     if (!PUB_OUTSIDE_MOVES[from] || PUB_OUTSIDE_MOVES[from].indexOf(to) === -1) throw new Error('a post changed outside: cannot go from ' + from + ' to ' + to);
     return to;
   }
-  const BLYG_PUBLISH_OUTSIDE = Object.freeze(['replace']);
+  const BLYG_PUBLISH_OUTSIDE = Object.freeze(['replace', 'adopt']);
   // ── how much of the thread a post takes (blyg-run.mjs EXTENTS) ─────────────────────────────────────────────────────────────
   // One field (D.pub.extent), moved only by pubExtentMove: `whole` (the header's plane: every message of the owner's) or `upto`
   // (one of the owner's messages' own plane: the thread up to and including it, D.pub.upto its time stamp; later ones stay private).

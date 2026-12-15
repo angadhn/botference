@@ -814,7 +814,7 @@ for (const [mode, view0, act] of [['planning', 'working', ''], ['planned', 'conf
 
 // ---- a post changed OUTSIDE the plugin: asked, always; Keep writes nothing; Replace sends the start again (one field, one move) ----
 {
-  eq('the question\'s names', CFG.PUB_OUTSIDE, ['none', 'asking', 'replacing']);
+  eq('the question\'s names', CFG.PUB_OUTSIDE, ['none', 'asking', 'replacing', 'adopting']);
   for (const from of CFG.PUB_OUTSIDE) for (const to of CFG.PUB_OUTSIDE) {
     const listed = CFG.PUB_OUTSIDE_MOVES[from].includes(to);
     let threw = false; try { CFG.pubOutsideMove(from, to); } catch (_) { threw = true; }
@@ -848,6 +848,27 @@ for (const [mode, view0, act] of [['planning', 'working', ''], ['planned', 'conf
   await settle(); x.click(x.q('[data-act="pub-outside-replace"]')); await tick(10);
   eq('Replace: the same start with outside: replace', server.calls.filter(c => c.op === 'start').at(-1).body, { thread_id: 'tp', scope: 'one', confirm: 'never', outside: 'replace', prompts: '' });
   eq('…and the question is over', x.drawer.pub.outside, 'none');
+}
+
+// ---- both changed: the owner is shown the note's words and this comment's, and chooses; "Use the note's words" sends outside: adopt ----
+{
+  const SAY = 'Your post was changed outside the plugin since it was last published from here. Publishing from here rebuilds the whole post from this page\'s comments, so the changes made outside the plugin would be lost.';
+  const server = companion();
+  server.confirm = 'never';
+  const inner = server.onBlygPublish;
+  server.onBlygPublish = async (op, body) => {
+    if (op === 'start' && !body.outside) { server.calls.push({ op, body }); return { ok: false, error: SAY, outside: { say: SAY, lost: 1, state: 'both-changed', file: 'Words from the <note>.', mine: 'Words from this comment.' } }; }
+    if (op === 'start' && body.outside === 'adopt') { server.calls.push({ op, body }); return { ok: false, error: 'The note\'s words are now in this comment. Nothing was published.' }; }
+    return inner(op, body);
+  };
+  const x = await make({ server });
+  x.click(x.q('.thr-pub[data-target="tp"]')); await tick(5);
+  await settle(); x.click(x.q('[data-act="pub-scope"][data-scope="one"]')); await tick(10);
+  eq('asked, with both texts shown as text (never as markup)', [x.drawer.pub.outside, x.qa('.pubdlg .pubboth').map(e => e.textContent)], ['asking', ['Words from the <note>.', 'Words from this comment.']]);
+  eq('three answers and Close', x.qa('.pubdlg .pbtn').map(b => b.textContent), ['Keep the post as it is', "Use the note's words", 'Rebuild from selected comments', 'Close']);
+  await settle(); x.click(x.q('[data-act="pub-outside-adopt"]')); await tick(10);
+  eq('Use the note\'s words: the start sent with outside: adopt, and the question is over', [server.calls.filter(c => c.op === 'start').at(-1).body.outside, x.drawer.pub.outside], ['adopt', 'none']);
+  ok('its answer is said, nothing was published', /Nothing was published/.test(x.dlg().textContent));
 }
 
 // ---- publish up to here: each of the owner's messages has its own plane; the header's is the whole thread ----

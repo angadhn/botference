@@ -2596,7 +2596,7 @@
       // (config.js PUB_OUTSIDE, moved only by pubOutside); `lost` the companion's count of lines that would go (a fact). `extent` is how
       // much of the thread (config.js PUB_EXTENTS, moved only by pubExtent); `upto` the chosen message's time stamp (a fact of `upto`).
       pub: { view: 'closed', run: null, thread: '', scope: '', error: '', poll: 0, shown: '', opener: 'plane', ask: 'none', pic: { state: 'none', image: '', tries: 0, timer: 0 },
-        join: 'none', earlier: null, outside: 'none', lost: 0, extent: 'whole', upto: '', queue: null,
+        join: 'none', earlier: null, outside: 'none', lost: 0, file: '', mine: '', extent: 'whole', upto: '', queue: null,
         // the post's prompts choice in the box (PROMPT_CHOICES), the owner's last choice for a brand-new post, remembered (blygPrompts),
         // and the companion's facts about the post a press would change (`own`: this thread's published post; `earlier` carries the same)
         prompts: 'locked', promptsLast: 'locked', own: null },
@@ -8975,6 +8975,8 @@ ${bubbleShellHtml()}`;
       // a post changed outside the plugin: keep it (nothing is written) or replace it (the start again, with outside: 'replace')
       'pub-outside-keep': () => { if (D.pub.view === 'choosing' && D.pub.outside !== 'none') pubClose(); },
       'pub-outside-replace': (btn, t, e) => { if (D.pub.view === 'choosing' && D.pub.outside !== 'none') { pubOutside('replacing'); pubStart(D.pub.scope || 'one', e); } },
+      // the note is the one source of truth: its words replace this comment's (nothing is published)
+      'pub-outside-adopt': (btn, t, e) => { if (D.pub.view === 'choosing' && D.pub.outside === 'asking') { pubOutside('adopting'); pubStart(D.pub.scope || 'one', e); } },
       'pub-confirm': (btn, t, e) => pubAct('confirm', e),
       'pub-cancel': () => pubAct('cancel'),
       'pub-retry': (btn, t, e) => pubAct('retry', e),
@@ -11561,7 +11563,7 @@ ${bubbleShellHtml()}`;
       if (D.pub.outside === to) return;
       CFG.pubOutsideMove(D.pub.outside, to);
       D.pub.outside = to;
-      if (to === 'none') D.pub.lost = 0;
+      if (to === 'none') { D.pub.lost = 0; D.pub.file = ''; D.pub.mine = ''; }
     }
     // HOW MUCH OF THE THREAD (D.pub.extent, config.js PUB_EXTENTS): the one function that changes it; staying is no move
     function pubExtent(to, ts) {
@@ -11795,13 +11797,14 @@ ${bubbleShellHtml()}`;
       // adding: the post the dialog named, so the companion adds to that one or to none
       const shownPost = joined === 'add' && D.pub.earlier ? { post: D.pub.earlier.post, post_version: String(D.pub.earlier.version) } : {};
       const replacing = D.pub.outside === 'replacing';
+      const adopting = D.pub.outside === 'adopting';
       const looking = D.pub.opener === 'look';
       // (read while the box is still the choosing one: the owner saw it, ticked or not, or saw no box at all)
       const promptsNow = pubPromptsOffered() ? D.pub.prompts : '';
       if (!pubGo('starting', { scope, opener: 'start' })) { pubStartSays(PUB_START_STUCK); return; }
       let r = null;
       const cut = D.pub.extent === 'upto' && D.pub.upto ? { extent: 'upto', upto: D.pub.upto } : {};
-      try { r = await cb('onBlygPublish')('start', { thread_id: thread, scope, confirm: D.pub.shown, ...(joined ? { join: joined } : {}), ...shownPost, ...(replacing ? { outside: 'replace' } : {}), ...cut, ...(looking ? { look: 'yes' } : {}), prompts: promptsNow }); } catch (_) { r = null; }
+      try { r = await cb('onBlygPublish')('start', { thread_id: thread, scope, confirm: D.pub.shown, ...(joined ? { join: joined } : {}), ...shownPost, ...(replacing ? { outside: 'replace' } : adopting ? { outside: 'adopt' } : {}), ...cut, ...(looking ? { look: 'yes' } : {}), prompts: promptsNow }); } catch (_) { r = null; }
       pubHeard(r);
       // ACCEPTED INTO THE QUEUE: the dialog steps out of the way at once; the thread's chip says its place
       if (r && r.ok && r.queued) {
@@ -11813,9 +11816,11 @@ ${bubbleShellHtml()}`;
         return;
       }
       // the post was changed outside the plugin: back to the choice, which now asks (nothing was written)
-      if (r && !r.ok && r.outside && !replacing) {
+      if (r && !r.ok && r.outside && !replacing && !adopting) {
         pubOutside('asking');
         D.pub.lost = Math.max(0, Number(r.outside.lost) | 0);
+        D.pub.file = typeof r.outside.file === 'string' ? r.outside.file : '';
+        D.pub.mine = typeof r.outside.mine === 'string' ? r.outside.mine : '';
         if (pubGo('choosing', { error: '' })) return;
       }
       pubOutside('none');
@@ -11980,12 +11985,14 @@ ${bubbleShellHtml()}`;
           const queueSay = ahead && !parked ? `<p class="pubquiet">${ahead === 1 ? 'One post is' : esc(String(ahead)) + ' posts are'} on the way out already: this one goes after ${ahead === 1 ? 'it' : 'them'}. ${P.shown === 'never' ? 'You can carry on reading.'
             : 'Because you see each post before it is published, it will wait for your look when its turn comes, and the posts after it wait too. To let posts go out by themselves, switch to one click on the companion’s machine: set "confirm": "never" (with a "plan_guard") using botference blyg-home set.'}</p>` : '';
           // the post was changed outside the plugin since it was last published from here: asked, always (whatever the setting)
-          if (P.outside === 'asking' || P.outside === 'replacing') {
+          if (P.outside === 'asking' || P.outside === 'replacing' || P.outside === 'adopting') {
             const lost = Number(P.lost) || 0;
             return `<h2>Your post was changed elsewhere</h2><p class="pubq">${esc(first)}</p>${err}
               <p>${esc(OUTSIDE_SAY)}</p><p>Selected scope: ${P.scope === 'above' ? 'all threads through this one, plus the existing published threads' : 'this thread and the existing published threads'}. Saved tags are retained. You will review the rebuilt post before publishing.</p>
               ${lost ? `<p class="pubquiet">${lost === 1 ? 'One line' : esc(String(lost)) + ' lines'} of the post as it is now would not be kept.</p>` : ''}
+              ${P.file ? `<p class="pubq">The note says</p><pre class="pubboth">${esc(P.file)}</pre>` : ''}${P.mine ? `<p class="pubq">This comment says</p><pre class="pubboth">${esc(P.mine)}</pre>` : ''}
               <div class="pubbtns"><button class="pbtn primary" type="button" data-act="pub-outside-keep">Keep the post as it is</button>`
+              + (P.file ? `<button class="pbtn" type="button" data-act="pub-outside-adopt">Use the note's words</button>` : '')
               + `<button class="pbtn" type="button" data-act="pub-outside-replace">Rebuild from selected comments</button>${closeBtn}</div>`;
           }
           const words = pubWordsFor(t);

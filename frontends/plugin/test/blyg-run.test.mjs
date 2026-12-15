@@ -1462,11 +1462,11 @@ test('PUBLISHING AGAIN: a new version of the same post — same file, id, addres
   const calls = rig.calls().length;
   const hand = await b.start();
   assert.deepEqual([hand.ok, hand.status, hand.error], [false, 409, R.OUTSIDE_SAY]);
-  assert.deepEqual(hand.outside, { say: R.OUTSIDE_SAY, lost: 3 }, 'the sentence and how many lines would not be kept (a count, never the text): the hand-written line and the two comments no longer in the thread');
+  assert.deepEqual([hand.outside.say, hand.outside.lost, hand.outside.state], [R.OUTSIDE_SAY, 3, 'both-changed'], 'the sentence and how many lines would not be kept: the hand-written line and the two comments no longer in the thread');
   assert.equal(fs.readFileSync(path.join(rig.top, rel), 'utf8'), handText, 'KEEP: nothing is written');
   assert.equal(rig.calls().length, calls, 'and nothing is run');
   assert.equal(b.mode(), 'cancelled', 'no run was started (the start held the run while it looked, then put it back)');
-  assert.deepEqual(R.OUTSIDE_ANSWERS, ['keep', 'replace']);
+  assert.deepEqual(R.OUTSIDE_ANSWERS, ['keep', 'replace', 'adopt']);
   assert.equal((await b.pub.start({ page: b.pages.get(b.page.url), threadId: 't1', scope: 'one', shown: 'always', outside: 'keep' })).status, 400, 'only replace is ever sent');
   // REPLACE: the same start with outside: 'replace' goes ahead, rebuilding the note from the thread
   const rep = await b.pub.start({ page: b.pages.get(b.page.url), threadId: 't1', scope: 'one', shown: 'always', outside: 'replace' });
@@ -1836,14 +1836,19 @@ test('ADD TO THE EARLIER POST is offered only for a post whose note is still the
   const keep = fs.readFileSync(n2, 'utf8');
   fs.appendFileSync(n2, '\nedited by hand\n');
   assert.ok(b.pub.earlierOf({ page: P(), threadId: 't3' }).earlier, 'still offered');
+  const postsFile = path.join(path.dirname(b.file), 'blyg-publish-posts.json');
+  const earlierText = P().threads[1].msgs[0].text;
+  // (the comment of that post has no change of its own, so the note is the one source of truth: it is read back into the comment and
+  // nothing is rebuilt over the hand edit. The question below is asked when the comment ALSO changed: note-sync.test.mjs)
+  P().threads[1].msgs[0].text = earlierText + ' (changed here too)';
   const asked = await b.pub.start({ page: P(), threadId: 't3', scope: 'one', shown: 'always', ...addArgs(b.pub, P(), 't3') });
   assert.deepEqual([asked.ok, asked.error, asked.outside && asked.outside.say], [false, R.OUTSIDE_SAY, R.OUTSIDE_SAY]);
   assert.match(R.OUTSIDE_SAY, /would be lost/);
   assert.equal(fs.readFileSync(n2, 'utf8'), keep + '\nedited by hand\n', 'nothing written');
+  P().threads[1].msgs[0].text = earlierText;
   fs.writeFileSync(n2, keep);
   assert.ok(b.pub.earlierOf({ page: P(), threadId: 't3' }).earlier);
   // a post with no record of its note here (published by an older companion): no offer
-  const postsFile = path.join(path.dirname(b.file), 'blyg-publish-posts.json');
   const posts = JSON.parse(fs.readFileSync(postsFile, 'utf8'));
   fs.writeFileSync(postsFile, JSON.stringify({ ...posts, [r2.permalink]: { ...posts[r2.permalink], note_sha: undefined } }));
   assert.equal(b.pub.earlierOf({ page: P(), threadId: 't3' }).earlier, null);

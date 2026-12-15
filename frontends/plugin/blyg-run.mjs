@@ -47,7 +47,8 @@ import crypto from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { writeJson, readJsonState } from './fsjson.mjs';
 import { validateHome, fingerprint, minimalEnv, expandArgv, filenameFor, runCommand, runCheck, TIME_LIMITS_MS, STEPS, COMMAND_FOR, EDIT_STEPS, previewUrlFor } from './blyg-home.mjs';
-import { rewriteNote, parseNote, withPrompts, promptsChangelog, STALE_SAY } from './hub-posts.mjs';
+import { rewriteNote, parseNote, withPrompts, promptsChangelog, STALE_SAY, splitNote } from './hub-posts.mjs';
+import { decideSync, composerFromNote, carryFront, ADOPT_SAY } from './note-sync.mjs';
 import { renderShortNote, PROMPT_MODES, DEFAULT_PROMPTS, promptsFactsOf, ownText, includedMsgs, linkTargetsOf, blygItemOf, LINK_STUB_MAX, eligibleThread, isPublishedThread, isPublishableMsg, slugOf, dayOf, newBlygId, isBlygId, showsLiquid, readingOf, changelogLine, stubOfPage, stubTargetOf, isStandAlonePage, hashOf, postTextOf, changelogPrompt, changelogAnswerOk, SCOPES, LIMITS } from './blyg-note.mjs';
 import { createRunLog, LOG_DIR_NAME } from './blyg-log.mjs';
 import { samePage } from './blyg.mjs';
@@ -162,9 +163,15 @@ export const ADD_CHANGED_SAY = 'Your earlier post from this page has changed sin
 //   keep     "Keep the post as it is": the drawer sends nothing more; nothing is written
 //   replace  "Replace it with this thread's text": the start is sent again with `outside: 'replace'` and goes ahead; the post's
 //            record then holds the new note's hash, so the next version is an ordinary one
-// A start that meets such a note without `outside: 'replace'` is answered 409 with `outside: { say, lost }` (`lost`: how many lines
-// of the note on disk the new text would not keep; a count, never the text) and nothing is written.
-export const OUTSIDE_ANSWERS = Object.freeze(['keep', 'replace']);
+//   adopt    "Use the note's words": the comment is rewritten from the note (the note is the one source of truth for a published post's
+//            text, note-sync.mjs); nothing is published. Only offered when the note can be read back into the comment.
+// A start that meets such a note without `outside: 'replace'` is answered 409 with `outside: { say, lost, state, file, mine }` (`lost`: how many
+// lines of the note on disk the new text would not keep; `file` and `mine`: the two texts the owner is choosing between, when they can be
+// shown) and nothing is written. The state is one of note-sync.mjs SYNC_STATES, decided by decideSync.
+export const OUTSIDE_ANSWERS = Object.freeze(['keep', 'replace', 'adopt']);
+export const FILE_ADOPTED_SAY = 'The note of this post was changed outside the plugin since you opened it, so its words are now in this comment. Nothing was published. Look at them, and publish again if you still want to.';
+export const ADOPTED_SAY = 'The note\'s words are now in this comment. Nothing was published.';
+const SHOWN_CHARS = 1500;
 export const OUTSIDE_SAY = 'Your post was changed outside the plugin since it was last published from here. Publishing from here rebuilds the whole post from this page\'s comments, so the changes made outside the plugin would be lost.';
 const linesLost = (onDisk, next) => {
   const keep = new Set(String(next).split('\n').map(l => l.trim()));
@@ -889,7 +896,7 @@ export function createPublisher(deps) {
     if (extent === 'upto' ? !upto : !!upto) return fail(400, 'upto is the message a post goes up to, and only with extent upto');
     if (join && !JOINS.includes(join)) return fail(400, `join must be one of ${JOINS.join(', ')}`);
     // (only `replace` is ever sent: `keep` sends nothing at all)
-    if (outside && outside !== 'replace') return fail(400, 'outside must be replace or absent');
+    if (outside && outside !== 'replace' && outside !== 'adopt') return fail(400, 'outside must be replace, adopt or absent');
     const home = settingsNow();
     if (!home.ok) { log.write(id, { ev: 'note', text: `settings: ${home.errors.join(' | ')}` }); return siteFail(409, 'Publish as blyg is not set up correctly on the companion: its “Where my blyg lives” setting does not pass its check. Open that setting on the companion to see why.'); }
     const S = home.settings;
@@ -958,6 +965,99 @@ export function createPublisher(deps) {
     if (typeof snapshot.target === 'string') return snapshot.target === hashOf(stubTargetOf(now));
     if (!snapshot.stub) return !now;
     return !!now && snapshot.stub === hashOf(JSON.stringify(now.url ? { url: now.url } : now));
+  }
+  // ---- THE NOTE IS THE ONE SOURCE OF TRUTH for a published post's text (note-sync.mjs) ----------------------------------------
+  // The composer's copy of a post is its thread's own messages. When the note on disk was changed by anything else, that copy is older
+  // than the post. It is checked against the note at OPEN (syncPage, asked by the companion when the page is read) and at SAVE (startEdit),
+  // never by a watcher or a timer; the record's `note_sha` and `texts` are only a cache of what the note and the composer last agreed on.
+  // WHAT THE COMPOSER HAD when the post was last written or adopted: false when its included messages are as recorded, true when not, null
+  // when that cannot be told (counted as changed by decideSync: a composer is never overwritten on a guess).
+  function composerMoved(rec, threads) {
+    if (!rec || rec.untrusted || !rec.texts || typeof rec.texts !== 'object') return null;
+    const ids = recordedIdsOf(rec);
+    if (ids.some(i => !threads.some(t => String(t.id) === i))) return true;
+    for (const t of threads) {
+      const base = rec.texts[t.id];
+      if (!Array.isArray(base)) return null;
+      const now = includedMsgs(t, (rec.points && rec.points[t.id]) || '');
+      if (now.length !== base.length || now.some((m, i) => String(m.ts) !== String(base[i] && base[i].ts) || String(m.text || '') !== String(base[i] && base[i].text || ''))) return true;
+    }
+    return false;
+  }
+  /** One published post of a page against its note: { state, rec, pub, note, threads } or { state: 'unknown' } when it cannot be compared. */
+  function syncOf(page, thread, S) {
+    if (!isPublishedThread(thread)) return { state: 'unknown' };
+    const rec = postOf(thread.blyg_published.permalink);
+    if (!rec || !rec.note_sha) return { state: 'unknown' };
+    const pub = { ...thread.blyg_published, ...rec };
+    const note = publishedNoteOf(pub, S);
+    if (!note.ok) return { state: 'unknown' };
+    const threads = matesOf(page.threads || [], pub);
+    return { state: decideSync({ recordedSha: rec.note_sha, fileSha: sha(note.before), composerMoved: composerMoved(rec, threads) }), rec, pub, note, threads };
+  }
+  /** The owner's own words of a post's one comment as the composer has them, or null when the post is made of more than one. */
+  function oneComment(sync) {
+    if (!sync.threads || sync.threads.length !== 1 || recordedIdsOf(sync.rec).length > 1) return null;
+    const t = sync.threads[0];
+    const own = includedMsgs(t, (sync.rec.points && sync.rec.points[t.id]) || '');
+    return own.length === 1 ? { thread: t, msg: own[0] } : null;
+  }
+  /** The note read back into the comment, and checked: writing it again from that comment gives the very same words (a note the composer
+   *  cannot say faithfully is never adopted). → { ok:true, text, rendered } | { ok:false, code, say } */
+  function readBack(page, sync, S) {
+    const one = oneComment(sync);
+    if (!one) return { ok: false, code: 'many-comments', say: ADOPT_SAY['many-comments'] };
+    const inv = composerFromNote(sync.note.before, { thread: one.thread, page, home: S });
+    if (!inv.ok) return { ok: false, code: inv.code, say: ADOPT_SAY[inv.code] };
+    const thread = { ...one.thread, msgs: one.thread.msgs.map(m => (m === one.msg ? { ...m, text: inv.text } : m)) };
+    const fm = frontOf(sync.note.before);
+    const r = renderShortNote({ page, threads: [thread], home: S, now: clock(), slug: String(sync.pub.slug || 'note'), id: sync.note.bid,
+      keep: { created: fmValue(fm, 'created'), released: fmValue(fm, 'released'), before: sync.note.before, generated: [] }, points: sync.rec.points || null,
+      linkStub: sync.pub.link_stub && typeof sync.pub.link_stub === 'object' ? sync.pub.link_stub : null,
+      prompts: PROMPT_MODES.includes(fmValue(fm, 'blyg_prompts')) ? fmValue(fm, 'blyg_prompts') : DEFAULT_PROMPTS });
+    const bodyOf = t => { const sp = splitNote(t); return sp ? sp.body.replace(/\r\n/g, '\n').trim() : null; };
+    if (!r.ok || bodyOf(r.text) === null || bodyOf(r.text) !== bodyOf(sync.note.before)) return { ok: false, code: 'not-round-trip', say: ADOPT_SAY['not-round-trip'] };
+    return { ok: true, text: inv.text, rendered: r, one };
+  }
+  /** Brings the composer level with the note: the comment's text becomes what the note says, and the record's cache (the note's hash, the
+   *  comment as agreed, the snapshot a later changelog is written against) follows. Nothing is published and the note is not touched. */
+  function adopt(page, sync, S) {
+    const back = readBack(page, sync, S);
+    if (!back.ok) return back;
+    const { msg } = back.one;
+    msg.text = back.text;
+    delete msg.runs;
+    try {
+      recordPost(String(sync.pub.permalink).replace(/\/+$/, ''), { ...sync.rec, note_sha: sha(sync.note.before), snapshot: back.rendered.snapshot,
+        texts: { ...(sync.rec.texts || {}), [String(back.one.thread.id)]: [JSON.parse(JSON.stringify(msg))] } });
+      deps.savePage(page);
+      try { deps.broadcast({ type: 'page', url: page.url }); } catch { /* nobody listening */ }
+    } catch { return { ok: false, code: 'not-saved', say: 'The note\'s words could not be kept here.' }; }
+    logNote(`the note of a published post was changed outside the plugin: its words were read back into the comment`);
+    return { ok: true, text: back.text };
+  }
+  /** AT OPEN: every published post of the page whose note changed while its comment did not is brought level with the note. A post whose
+   *  comment also changed, or that cannot be read back, is left exactly as it is (the owner is asked at the save). A post a run is writing
+   *  right now is left alone. → { changed, posts: [{ post, state, adopted }] } */
+  function syncPage({ page }) {
+    const out = { changed: false, posts: [] };
+    const home = settingsNow();
+    if (!home.ok || !page || !Array.isArray(page.threads)) return out;
+    const S = home.settings;
+    const seen = new Set();
+    for (const t of page.threads) {
+      if (!isPublishedThread(t)) continue;
+      const key = String(t.blyg_published.permalink || '').replace(/\/+$/, '');
+      if (!key || seen.has(key)) continue;
+      seen.add(key);
+      if (RUN_LIVE.includes(book.mode) && String(book.run.permalink || '').replace(/\/+$/, '') === key) continue;
+      const sync = syncOf(page, t, S);
+      let adopted = false;
+      if (sync.state === 'file-changed') adopted = adopt(page, sync, S).ok;
+      if (adopted) out.changed = true;
+      out.posts.push({ post: key, state: sync.state, adopted });
+    }
+    return out;
   }
   /** THE EARLIER POST a comment may be added to: of the posts published from this page by another of the owner's threads, the most
    *  recent (by when it was first published), and only when its note can be found in the notes folder (a plain file carrying the
@@ -1230,6 +1330,19 @@ export function createPublisher(deps) {
     const note = publishedNoteOf(pub, S);
     if (!note.ok) return note;
     const { rel, target, before, fm, bid } = note;
+    // THE NOTE IS THE SOURCE OF TRUTH: checked again here, at the save, against what the composer holds (note-sync.mjs decideSync)
+    const sync = syncOf(page, here, S);
+    if (outside === 'adopt') {
+      if (sync.state !== 'file-changed' && sync.state !== 'both-changed') return fail(409, 'The note and this comment already agree.');
+      const a = adopt(page, sync, S);
+      return a.ok ? { ...fail(409, ADOPTED_SAY), sync: { state: sync.state, adopted: true } } : fail(409, a.say);
+    }
+    // the note changed and the comment did not: nothing here is unsaved, so the comment takes the note's words and nothing is published
+    // (a press queued for later, `presence: away`, never changes a comment: it is set aside for the owner's look below)
+    if (sync.state === 'file-changed' && presence !== 'away' && outside !== 'replace') {
+      const a = adopt(page, sync, S);
+      if (a.ok) return { ...fail(409, FILE_ADOPTED_SAY), sync: { state: 'file-changed', adopted: true } };
+    }
     const now = clock();
     const slug = String(pub.slug || path.basename(rel, '.md').replace(/[^a-z0-9-]/g, '').slice(0, LIMITS.slugChars) || 'note');
     // a post that answered the one blyg post it linked to keeps that target (never gained or lost on an edit); each agent passage keeps
@@ -1241,6 +1354,8 @@ export function createPublisher(deps) {
     const rendered = renderShortNote({ page, threads: picked, home: S, now, slug, id: bid,
       keep: { created: fmValue(fm, 'created'), released: fmValue(fm, 'released'), before, ...(deps.generatedOf || generatedOf)(before, { cwd: S.top }) }, points, linkStub, prompts: choice });
     if (!rendered.ok) return fail(409, rendered.error);
+    // what the composer cannot represent stays: the note's own front matter keys that the plugin does not write are put back as they were
+    rendered.text = carryFront(before, rendered.text);
     if (rendered.permalink.replace(/\/+$/, '') !== String(pub.permalink || '').replace(/\/+$/, '')) return fail(409, 'The post\'s address would change, so a new version is not written from here.');
     if (S.escape === 'liquid' && showsLiquid(rendered.text)) return fail(409, LIQUID_SAY);
     if (rendered.text === before || (rendered.text.replace(/^blyg_prompts:.*\n/m, '') === before.replace(/^blyg_prompts:.*\n/m, '') && !promptsOnlyChange(before, rendered.text))) {
@@ -1251,7 +1366,11 @@ export function createPublisher(deps) {
     if (note.outside && outside !== 'replace' && presence === 'away' && reviewFor(S.confirm, { outside: true }).review === 'outside') return parked('outside');
     if (note.outside && outside !== 'replace') {
       log.write(id, { ev: 'note', text: 'the note was changed outside the plugin since it was last published from here: the owner is asked' });
-      return { ...fail(409, OUTSIDE_SAY), outside: { say: OUTSIDE_SAY, lost: linesLost(before, rendered.text) } };
+      // both are shown, so the owner chooses with the two in front of them (the note read back, when it can be, and this comment)
+      const back = sync.state === 'both-changed' || sync.state === 'file-changed' ? readBack(page, sync, S) : { ok: false };
+      const one = oneComment(sync);
+      return { ...fail(409, OUTSIDE_SAY), outside: { say: OUTSIDE_SAY, lost: linesLost(before, rendered.text), state: sync.state,
+        ...(back.ok ? { file: back.text.slice(0, SHOWN_CHARS) } : {}), ...(one ? { mine: String(one.msg.text || '').slice(0, SHOWN_CHARS) } : {}) } };
     }
     let changelog = pub.snapshot ? changelogLine(pub.snapshot, rendered.snapshot) : 'Edited the post.';
     // (replacing an outside edit is a change even when the comments are as they were published)
@@ -1676,7 +1795,7 @@ export function createPublisher(deps) {
   /** Stop whatever is running (the companion is shutting down). */
   function stopAll() { if (RUNNING_MODES.includes(book.mode) && stopHandle) { try { stopHandle(); } catch { /* gone */ } } }
 
-  return { book, log, start, startNote, startPrompts, startLibrary, earlierOf, earlierPublicOf, earlierPublicOrPending, publishedMsgsOf, confirm, retry, carryOn, cancel, abandon, forget, current, previewOf, stopAll, STEPS };
+  return { book, log, start, syncPage, startNote, startPrompts, startLibrary, earlierOf, earlierPublicOf, earlierPublicOrPending, publishedMsgsOf, confirm, retry, carryOn, cancel, abandon, forget, current, previewOf, stopAll, STEPS };
 }
 // A QUEUED PRESS WHOSE LOOK IS FORCED (LOOK_FORCED) is answered with the reason and nothing written (blyg-queue sets it aside).
 const parked = reason => ({ ok: false, status: 409, park: reason, about: 'entry', error: 'This post needs your look before it is published.' });

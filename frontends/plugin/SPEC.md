@@ -13923,6 +13923,30 @@ Tests: `blyg-run` (add: version 2, same file, order, changelog, cancel, the plan
 - Tests: `hubbind.test.mjs` (listed page honoured; unlisted origin, other path, http, port refused; the list's parser),
   `adapters.test.mjs` (storage shape).
 
+### A published post's note is the one source of truth for its text (`note-sync.mjs`, `blyg-run syncPage`)
+The composer's copy of a post is its thread's own messages; the note on disk may be changed by anything else (an editor, a vault, an
+agent, the site's own command). The note wins, checked at OPEN and at SAVE, never by a watcher or a timer.
+- The state of a post is derived, never stored, by ONE function, `decideSync({ recordedSha, fileSha, composerMoved })`, one of
+  `SYNC_STATES`: `unknown` (no record of the note to compare with: nothing is done), `same`, `composer-changed` (the ordinary case),
+  `file-changed` (the note moved, the composer did not) and `both-changed`. The record's `note_sha` and `texts` are a cache of what the
+  note and the composer last agreed on; `composerMoved` compares the thread's included messages with `texts`.
+- At open (`GET /page`, owner only, through `syncPage`) a `file-changed` post's comment is rewritten from the note (`composerFromNote`,
+  the inverse of `renderShortNote`: the quoted passage taken out through the same `passageBlock`, a `/quote` line where it stood unless
+  it was last, a typed title put back as `# Title`, an address listed in `blyg_silent_links` typed bare again), the record follows,
+  nothing is published and the note is not touched. A post a run is writing is left alone. Only a post of ONE thread with ONE comment
+  is read back, and only when writing the comment again gives the same words (`readBack` checks it); a post with several comments,
+  agent passages, or a quote edited in the note is left as it is and the owner is asked at the save, as before.
+- At save (`startEdit`) the state is decided again: `file-changed` (a drawer that was open while the note changed) adopts the note and
+  publishes nothing (`FILE_ADOPTED_SAY`); `both-changed` is the outside question with both texts (`outside: { say, lost, state, file,
+  mine }`, at most 1,500 characters each, shown as text) and three answers: keep (nothing sent), "Use the note's words" (`outside:
+  'adopt'`: the comment is rewritten from the note, nothing is published) and "Rebuild from selected comments" (`outside: 'replace'`, as
+  before). `D.pub.outside` gains `adopting`.
+- What the composer cannot represent stays in the note: `carryFront` puts back every front matter key the new note lacks (a list, a
+  nested map, a comment above it), except the plugin's own `blyg_…` keys and the title. Saving still goes through the ordinary edit path.
+- The Hub's "Published" view already reads the note file (hash-checked at save, `hub-posts.mjs`); it needed no change.
+- Tests: `note-sync` (the decision, the reproduction, the three states, the inverse, what the composer does not model),
+  `blygpublish-drawer` (both texts, the third answer), `blyg-publish-server` (opening the page reads the note).
+
 ### An ordinary web page a post quotes or answers is asked whether it accepts mentions (`blyg-note notifyOf`)
 The example site's `--push` now asks such a page (W3C discovery, its own address guard; never at build, never in the plan) and
 sends a mention when it accepts them. The dialog's line for it is `WEB_PAGE_ASKED_SAY`: "Its page will be asked whether it accepts

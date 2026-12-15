@@ -1000,6 +1000,28 @@ export function linkTargetsOf(threads, points = null) {
   }
   return out;
 }
+/** THE QUOTED PASSAGE as the note writes it, for one thread: { text, source, webQuoted }. `text` is the block (a blyg post's
+ *  `![[id | label]]` line with the passage under it, or a web quote closed by its address, or a book's citation); `source` is the post
+ *  page it quotes ('' when none). One function, used by renderShortNote and by the inverse (note-sync.mjs), so the two cannot differ. */
+export function passageBlock(t, { page, item, webPage, label, opts }) {
+  const quote = clean(t.quote);
+  if (!quote.trim()) return { text: '', source: '', webQuoted: false };
+  const st = t.blyg;
+  if (item && st && st.id === item.id && byReference(st, { current: null })) {
+    return { text: `![[${item.id}${label ? ` | ${label}` : ''}]]\n${quoteBlock(clean(passageWords(st, quote)), opts)}`, source: item.page, webQuoted: false };
+  }
+  const from = item ? item.page : webPage;
+  // a book has no address to close the quote with: it is cited by title, author and chapter
+  const cite = !item && !from ? bookCiteOf(page) : null;
+  const citation = cite ? citationText(t, cite) : '';
+  return { text: quoteBlock(quote, opts) + (from ? `\n>\n> ${from}` : citation ? `\n>\n${quoteBlock('— ' + citation, opts)}` : ''), source: '', webQuoted: !item && !!from };
+}
+/** The pieces passageBlock needs from a page and the site's settings (the same lines renderShortNote starts with). */
+export function passageContext(page, home) {
+  const escape = ESCAPES.includes(home && home.escape) ? home.escape : DEFAULT_ESCAPE;
+  return { page, item: blygItemOf(page), webPage: isWebUrl(page.url) ? safeWebUrl(page.url) : '', label: directiveLabel(page.title || ''),
+    opts: { escape, forms: null, deliberate: [], bareOff: false, imageUrl: home && typeof home.image_url === 'string' ? home.image_url : '' } };
+}
 const QUOTE_SLOT = Symbol('the quoted passage');
 export function renderShortNote({ page, threads, home, now, slug, id = '', earlier = null, keep = null, points = null, linkStub = null, prompts = DEFAULT_PROMPTS, titleFrom = 'line' }) {
   const nowArg = now;
@@ -1051,18 +1073,10 @@ export function renderShortNote({ page, threads, home, now, slug, id = '', earli
     if (quote.trim()) {
       if (quote.length > LIMITS.quoteChars) return { ok: false, error: `a quoted passage is longer than ${LIMITS.quoteChars} characters` };
       if (hasTkMark(quote)) blocked.push(PASSAGE_TK_SAY);
-      const st = t.blyg;
-      if (item && st && st.id === item.id && byReference(st, { current: null })) {
-        quoteBlockText = `![[${item.id}${label ? ` | ${label}` : ''}]]\n${quoteBlock(clean(passageWords(st, quote)), opts)}`;
-        sources.push(item.page);
-      } else {
-        const from = item ? item.page : webPage;
-        // a book has no address to close the quote with: it is cited by title, author and chapter
-        const cite = !item && !from ? bookCiteOf(page) : null;
-        const citation = cite ? citationText(t, cite) : '';
-        quoteBlockText = quoteBlock(quote, opts) + (from ? `\n>\n> ${from}` : citation ? `\n>\n${quoteBlock('— ' + citation, opts)}` : '');
-        if (!item && from) webQuoted = true;
-      }
+      const pb = passageBlock(t, { page, item, webPage, label, opts });
+      quoteBlockText = pb.text;
+      if (pb.source) sources.push(pb.source);
+      if (pb.webQuoted) webQuoted = true;
     }
     const words = [];
     const said = [];

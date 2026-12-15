@@ -5757,6 +5757,9 @@ export function handler(req, res) {
     const named = store.readPage(u);
     if (named && !mayRead(named, hosted.isOwner(req))) return fail(res, 404, 'unknown page');
     const page = freshenMirror(named);
+    // A PUBLISHED POST'S NOTE IS THE SOURCE OF TRUTH for its text: opening the page brings a comment level with its note when the note was
+    // changed outside the plugin and the comment was not (blyg-run syncPage; checked here, at open, never by a watcher or a timer)
+    if (page && hosted.isOwner(req)) { try { blygPublish.syncPage({ page }); } catch (e) { console.warn(`[blyg-sync] ${String((e && e.message) || e).slice(0, 120)}`); } }
     // auto-threads written in markdown before the diff spoke the page's words
     // (collateral.renderAnchors): given their rendered form, once, on a page
     // whose source is markdown

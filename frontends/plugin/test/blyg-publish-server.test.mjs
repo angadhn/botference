@@ -159,6 +159,22 @@ await test('the flow: start writes the note and runs plan; the owner hears each 
   events.close();
 });
 
+await test('OPENING the page reads the note: a published note edited directly is what the comment shows next, for the owner; the note itself is not touched', async () => {
+  const name = fs.readdirSync(rig.folder).find(n => n.endsWith('.md') && /A third view on this story/.test(fs.readFileSync(path.join(rig.folder, n), 'utf8')));
+  const file = path.join(rig.folder, name);
+  const written = fs.readFileSync(file, 'utf8');
+  const threadOf = async () => { const p = (await GET(B, '/page?url=' + encodeURIComponent(PAGE))).json; return (p.page || p).threads.find(x => x.blyg_published && /A third view|A fourth view/.test(x.msgs[0].text)); };
+  assert.match((await threadOf()).msgs[0].text, /^A third view on this story, which is the one I will publish\.$/);
+  // an agent, or the owner in their editor, fixes a word in the note and publishes it with the site's own command
+  const edited = written.replace('which is the one I will publish', 'which is the one I will publish today');
+  fs.writeFileSync(file, edited);
+  assert.equal((await threadOf()).msgs[0].text, 'A third view on this story, which is the one I will publish today.');
+  assert.equal(fs.readFileSync(file, 'utf8'), edited, 'the note was not touched');
+  // and from then on the open check finds nothing to do
+  assert.equal((await threadOf()).msgs[0].text, 'A third view on this story, which is the one I will publish today.');
+  assert.equal(fs.readFileSync(file, 'utf8'), edited);
+});
+
 // The command set is code that runs on this machine: only the companion's OWN page (its own origin) or no Origin at all (the owner's
 // curl) may write it. A page served on another loopback port (a local dev server, another tool), a sibling name, or any extension
 // (pinned or not) is refused, and nothing is stored.

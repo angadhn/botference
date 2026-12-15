@@ -1184,7 +1184,9 @@ async function blygPublish(msg, tabId) {
   if (!r.ok) {
     // a post changed outside the plugin: the companion's question for the owner (a sentence and a count of lines, nothing else)
     const o = r.data && r.data.outside;
-    const outside = o && typeof o === 'object' ? { say: String(o.say || '').slice(0, 400), lost: Math.max(0, Number(o.lost) | 0) } : null;
+    // (and, when the companion can show them, the note's words and this comment's, for the owner to choose between)
+    const outside = o && typeof o === 'object' ? { say: String(o.say || '').slice(0, 400), lost: Math.max(0, Number(o.lost) | 0),
+      ...(typeof o.file === 'string' ? { file: o.file.slice(0, 1500) } : {}), ...(typeof o.mine === 'string' ? { mine: o.mine.slice(0, 1500) } : {}) } : null;
     return { ok: false, error: r.error || (r.data && r.data.error) || 'the publish did not go through', status: r.status, timeout: !!r.timeout, run: (r.data && r.data.run) || null, outside };
   }
   if (spec.reply === 'image') return { ok: true, image: (r.data && r.data.image) || '' };
