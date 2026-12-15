@@ -93,7 +93,7 @@ if [ "${1:-}" = "clippings" ]; then
   exec node "${BOTFERENCE_HOME}/frontends/plugin/clippings-cli.mjs" "$@"
 fi
 
-# --- library-note: find a book in the owner's Library and leave notes on it, for an agent sent a photo of a page (frontends/plugin/library-note-cli.mjs). ---
+# --- library-note: find a book in the owner's Library and leave notes on it, for an agent sent a photo of a page (frontends/plugin/library-note-cli.mjs: a client of the running Discuss companion, which is the only writer; this wrapper chooses no store). ---
 if [ "${1:-}" = "library-note" ]; then
   shift
   exec node "${BOTFERENCE_HOME}/frontends/plugin/library-note-cli.mjs" "$@"

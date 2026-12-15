@@ -95,8 +95,9 @@ export function createLibraryNote({ store, library, author = () => '', hubOrigin
     if (!q && !n && !pg.n && !ch) return { ok: false, code: 'nothing', say: 'Nothing to keep.' };
     const url = (store.readPageByKey(key) || {}).url;
     if (!url || !store.readPage(url)) return { ok: false, code: 'not-found', say: 'That record could not be read.', candidates: [] };
-    // PLACING takes a while on a large book, and the companion may save the record meanwhile: so the passage is placed FIRST, and the record is read again, fresh, only
-    // inside the store lock, where it is checked for the same note, changed and saved with no waiting between (nothing older than that read is ever saved).
+    // THE COMPANION IS THE ONLY WRITER (the command line asks it: library-note-cli.mjs), and it is one thread. The passage is placed FIRST (slow on a large book); then the
+    // record is read fresh, checked for the same note, changed and saved in ONE synchronous run with NO await between (commit below), so no other handler's save of
+    // this record can come between the read and the write. Nothing read before the placing is ever saved.
     const placed = hasText ? library.placeQuote(key, q, { chapter: ch }) : { placed: false, say: 'this book has no text, so the note is kept with the page or chapter you gave' };
     const kept = placed.placed ? placed.quote : q;
     const partial = placed.placed && placed.words && placed.words.used < placed.words.of;
@@ -115,19 +116,9 @@ export function createLibraryNote({ store, library, author = () => '', hubOrigin
       store.savePage(fresh);
       return { id: thread.id };
     };
-    const locked = fn => (store.withStoreLock ? store.withStoreLock(fn) : fn());
-    const there = id => ((store.readPage(url) || {}).threads || []).some(t => t && t.id === id);
-    let res = locked(commit);
+    const res = commit();
     if (res.gone) return { ok: false, code: 'not-found', say: 'That record could not be read.', candidates: [] };
     if (res.dup) return { ok: true, duplicate: true, id: res.dup, form: hasText ? (placed.placed ? 'placed' : 'unplaced') : 'placeless', say: 'Already there: nothing was written.', where: '', address: addressOf(key, res.dup) };
-    // A writer with no lock (an older companion) may have saved over it in the same instant: look, and once more if the note is not there. The retry reads the record
-    // fresh and first asks whether the note is already in it; it never saves a copy it read before.
-    if (!there(res.id)) {
-      const first = res.id;
-      res = locked(commit);
-      if (res.gone || !(res.id ? there(res.id) : there(res.dup))) return { ok: false, code: 'not-saved', say: `The note was not kept (the record changed under it: ${first}). Run it again.` };
-      if (res.dup) res = { id: res.dup };
-    }
     const thread = { id: res.id };
     const form = hasText ? (placed.placed ? 'placed' : 'unplaced') : 'placeless';
     const where = placed.placed ? placed.section : [ch ? (/^\d+$/.test(ch) ? `chapter ${ch}` : ch) : '', pg.n ? `page ${pg.n}` : ''].filter(Boolean).join(', ');
@@ -146,8 +137,7 @@ export function createLibraryNote({ store, library, author = () => '', hubOrigin
     if (year !== undefined && year !== null && String(year).trim() !== '') { y = Number(String(year).trim()); if (!Number.isInteger(y) || y < 1000 || y > 2999) return { ok: false, code: 'bad-year', say: 'The year must be a whole number from 1000 to 2999.' }; }
     let id = '';
     if (isbn !== undefined && isbn !== null && String(isbn).trim() !== '') { id = isbnOf(isbn); if (!id) return { ok: false, code: 'bad-isbn', say: 'An ISBN is ten or thirteen digits (the last of ten may be X).' }; }
-    const locked = fn => (store.withStoreLock ? store.withStoreLock(fn) : fn());
-    const made = locked(() => {
+    const made = (() => {
       const mine = Object.entries(store.readIndex()).filter(([, v]) => v && String(v.url).startsWith(PHYSICAL_URL));
       const same = mine.find(([, v]) => sameWords(v.title, t) && sameWords(v.author, a));
       if (same) return { ok: true, key: same[0], existing: true, say: 'That book is already in your Library: nothing was written.' };
@@ -160,7 +150,7 @@ export function createLibraryNote({ store, library, author = () => '', hubOrigin
       try { moved = store.setHolding(key, 'physical'); } catch { /* the record is taken away below */ }
       if (!moved.ok) { try { store.deletePage(rec.url); } catch { /* nothing more to do */ } return { ok: false, code: 'not-made', say: 'The book could not be added: nothing was kept.' }; }
       return { ok: true, key, say: `Added "${t}", held on paper: it has no text, so its notes are kept with a page or a chapter.` };
-    });
+    })();
     return made;
   }
 
@@ -183,8 +173,7 @@ export function createLibraryNote({ store, library, author = () => '', hubOrigin
    * The owner's own first message of a thread, changed (the Hub's Edit). Only a message the owner wrote through the Hub or `add` (owner-typed, channel hub-link),
    * the first of its thread; its words only (an empty text makes the thread a bare highlight). → { ok: true } | { ok: false, code: 'unknown' | 'unknown-thread' | 'not-yours' | 'bad-text', say }.
    */
-  function edit(args) { return (store.withStoreLock ? store.withStoreLock(() => editNow(args)) : editNow(args)); }
-  function editNow({ key, thread_id: id, text, ts }) {
+  function edit({ key, thread_id: id, text, ts }) {
     if (!KEY_RE.test(String(key)) || !library.has(key)) return { ok: false, code: 'unknown', say: 'That book is no longer in your Library.' };
     if (typeof text !== 'string' || text.length > NOTE_LIMITS.noteChars || TK_LINE.test(text)) return { ok: false, code: 'bad-text', say: `A note is text of at most ${NOTE_LIMITS.noteChars} characters, with no /tk line.` };
     const rec = store.readPage((store.readPageByKey(key) || {}).url);

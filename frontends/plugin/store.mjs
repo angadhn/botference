@@ -486,8 +486,7 @@ const HOLDINGS_FILE = path.join(DIR, 'library-holdings.json');
 const readHoldings = () => { const h = readJson(HOLDINGS_FILE, {}); return h && typeof h === 'object' && !Array.isArray(h) ? h : {}; };
 export const holdingOf = key => { const h = readHoldings()[safeKey(key)]; return h === 'trimmed' || h === 'physical' ? h : 'full'; };
 /** The one place a holding changes. → { ok, from, to } | { ok: false, reason }. Moving to where it already is is refused, never silent. */
-export function setHolding(key, to) { return withStoreLock(() => moveHolding(key, to)); }
-function moveHolding(key, to) {
+export function setHolding(key, to) {
   const k = safeKey(key);
   if (k.length !== 40) return { ok: false, reason: 'not a document key' };
   if (!HOLDINGS.includes(to)) return { ok: false, reason: `no such holding: ${String(to).slice(0, 20)}` };
@@ -503,62 +502,9 @@ function moveHolding(key, to) {
   return { ok: true, from, to };
 }
 
-// THE STORE LOCK. The companion and a command-line tool (library-note-cli.mjs) are two processes that both read the index and the holdings file, change a row and
-// write the whole file back; with no lock, two saves in the same instant keep only the later one's row. So the writes of those two files (savePage's index row,
-// setHolding, deletePage) take ONE lock file, beside them, made with O_EXCL. It is held for the few milliseconds of one synchronous read-change-write.
-// The wait BLOCKS the process (these writes are synchronous, and the companion is one thread), so it is short: at most LOCK_WAIT_MS in all, then the write goes on
-// unlocked (still atomic as it always was; it only loses the guarantee against that one race). The file names its holder, "<pid> <token>": a lock whose pid is not
-// alive is a dead holder's and is taken over at once (no waiting), and one older than STALE_LOCK_MS is taken over whatever its pid says. A takeover renames the
-// stale file away under a name of its own and checks it was the stale one it meant (a lock that another process made in that instant is put back); release deletes
-// the lock only if it still holds OUR token. Re-entrant in a process.
-const LOCK_FILE = path.join(DIR, '.store.lock');
-const STALE_LOCK_MS = 10_000, LOCK_WAIT_MS = 150, EMPTY_LOCK_MS = 1000, LOCK_TRIES = 200;
-let lockDepth = 0;
-const nap = ms => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
-const pidAlive = pid => { try { process.kill(pid, 0); return true; } catch (e) { return !!e && e.code === 'EPERM'; } };
-function staleLock(info, ageMs) {
-  const pid = Number(String(info).split(' ')[0]);
-  if (ageMs > STALE_LOCK_MS) return true;
-  if (!(pid > 0)) return ageMs > EMPTY_LOCK_MS;   // a file with no holder yet is being made: judge it by its age
-  return !pidAlive(pid);
-}
-export function withStoreLock(fn) {
-  if (lockDepth > 0) return fn();
-  const token = `${process.pid} ${crypto.randomBytes(8).toString('hex')}`;
-  let mine = false;
-  // ONE bounded loop with ONE way out to "go on unlocked": it ends when the lock is ours, or the time is up, or the tries are used, whatever fails inside.
-  // A step that fails for a reason waiting cannot mend (the lock unreadable, a folder in its place, a takeover that is refused) naps like any other and is counted.
-  const until = Date.now() + LOCK_WAIT_MS;
-  for (let tries = 0; !mine && tries < LOCK_TRIES && Date.now() <= until; tries++) {
-    try { fs.mkdirSync(DIR, { recursive: true }); const fd = fs.openSync(LOCK_FILE, 'wx', 0o600); try { fs.writeSync(fd, token); } finally { fs.closeSync(fd); } mine = true; continue; } catch (e) {
-      if (!e || e.code !== 'EEXIST') break;   // cannot make a lock here at all (read-only folder, ...): as before the lock existed, go on without
-    }
-    let info = '', age = 0, readable = true;
-    try { info = fs.readFileSync(LOCK_FILE, 'utf8'); age = Date.now() - fs.statSync(LOCK_FILE).mtimeMs; } catch { readable = false; }
-    if (readable && staleLock(info, age)) {
-      const away = `${LOCK_FILE}.stale.${token.replace(' ', '-')}`;
-      let moved = false;
-      try { fs.renameSync(LOCK_FILE, away); moved = true; } catch { /* refused or gone: the next try looks again */ }
-      if (moved) {
-        let taken = ''; try { taken = fs.readFileSync(away, 'utf8'); } catch { /* gone */ }
-        if (taken !== info) { try { fs.linkSync(away, LOCK_FILE); } catch { /* another is there already */ } }   // it was a live lock made just then: put it back
-        try { fs.unlinkSync(away); } catch { /* gone */ }
-        continue;
-      }
-    }
-    nap(5);
-  }
-  lockDepth++;
-  try { return fn(); } finally {
-    lockDepth--;
-    if (mine) { try { if (fs.readFileSync(LOCK_FILE, 'utf8') === token) fs.unlinkSync(LOCK_FILE); } catch { /* gone */ } }
-  }
-}
-
 // the index is derived state: rewritten from the page record on every save,
 // so a hand-deleted page file can never leave a phantom row behind
-export function savePage(page) { return withStoreLock(() => writePage(page)); }
-function writePage(page) {
+export function savePage(page) {
   page.updated_at = nowIso();
   // `status` is the truth: a stray old `resolved` / `addressed` flag is not saved
   for (const t of page.threads || []) normalizeThreadStatus(t);
@@ -679,14 +625,12 @@ export function deletePage(url) {
   // serialization of this record, worthless the moment the record is gone
   try { deleteDecisionLog(pageKey(url)); } catch { }
   try { fs.rmSync(runsDir(pageKey(url)), { recursive: true, force: true }); } catch { }
-  withStoreLock(() => {
-    const idx = readIndex();
-    delete idx[pageKey(url)];
-    writeIndex(idx);
-    // …and its holding (a book held on paper, or trimmed): the key must not outlive the record
-    const held = readHoldings();
-    if (Object.hasOwn(held, pageKey(url))) { delete held[pageKey(url)]; writeJson(HOLDINGS_FILE, held, { mode: 0o600 }); }
-  });
+  const idx = readIndex();
+  delete idx[pageKey(url)];
+  writeIndex(idx);
+  // …and its holding (a book held on paper, or trimmed): the key must not outlive the record
+  const held = readHoldings();
+  if (Object.hasOwn(held, pageKey(url))) { delete held[pageKey(url)]; writeJson(HOLDINGS_FILE, held, { mode: 0o600 }); }
 }
 
 // --- article snapshots ---------------------------------------------------

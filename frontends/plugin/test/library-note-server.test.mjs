@@ -12,7 +12,8 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
-import { createHarness, POST } from './harness.mjs';
+import net from 'node:net';
+import { createHarness, POST, listen } from './harness.mjs';
 import { main as cli } from '../hub-link-cli.mjs';
 import * as L from '../hub-link.mjs';
 
@@ -41,9 +42,10 @@ function send(route, body) {
     rq.on('error', reject); rq.end(text);
   });
 }
-// the command, as an agent runs it: its own process, the same data folder and secrets, and --json
+// the command, as an agent runs it: its own process, with its environment pointing at an EMPTY folder (it must still write to the companion's store), and --json
+const elsewhere = tmp('elsewhere');
 const note = (...args) => {
-  const r = spawnSync(process.execPath, [NOTE_CLI, ...args, '--json'], { env: { ...process.env, BOTFERENCE_PROJECT_ROOT: root, BOTFERENCE_SECRETS_DIR: SECRETS }, encoding: 'utf8' });
+  const r = spawnSync(process.execPath, [NOTE_CLI, ...args, '--json', '--companion', S], { env: { ...process.env, BOTFERENCE_PROJECT_ROOT: elsewhere, BOTFERENCE_PLUGIN_DIR: path.join(elsewhere, 'plugin'), BOTFERENCE_SECRETS_DIR: elsewhere }, encoding: 'utf8' });
   let json = null; try { json = JSON.parse(r.stdout); } catch { }
   return { code: r.status, json, text: r.stdout + r.stderr };
 };
@@ -123,6 +125,69 @@ await test('put away, ambiguous and unknown: nothing is written, and the command
   await send('library-shelf', { key: physKey, shelf: 'put-away' });
   assert.equal(note('find', 'paper lighthouse').json.books.length, 0);
   assert.equal(note('add', '--book', physKey, '--note', 'x').code, 1);
+});
+
+// ---- the companion is the only writer: the route, the thin client ----
+const storeDir = fs.realpathSync(path.join(root, '.botference', 'plugin'));
+
+await test('POST /library-note is for this machine as the owner only: a tunnel-style request, a forwarded header, a browser, a guest and a signed Hub call are all refused and write nothing', async () => {
+  const before = note('list', '--book', bookKey).json.notes.length;
+  const body = { op: 'add', book: bookKey, note: 'must not be written', page: 1 };
+  const tries = [
+    ['the public name as Host', { host: PUBLIC }],
+    ['a forwarded address', { 'x-forwarded-for': '203.0.113.9' }],
+    ['a Cloudflare header', { 'cf-connecting-ip': '203.0.113.9' }],
+    ['a browser Origin', { origin: 'https://web.example.test' }],
+    ['a guest over the tunnel', { host: PUBLIC, authorization: 'Bearer guest-pw' }],
+    ['the owner over the tunnel', { host: PUBLIC, authorization: 'Bearer owner-pw' }],
+    ['a signed Hub call', { host: PUBLIC, ...L.signedHeaders(key(), '/library-note', JSON.stringify(body)) }],
+  ];
+  for (const [what, headers] of tries) {
+    const r = await POST(S, '/library-note', body, headers);
+    assert.ok([401, 403].includes(r.status), `${what}: ${r.status}`);   // refused at the gate (401) or by the route (403); never served
+  }
+  assert.equal((await send('library-note', body)).status, 404, 'the Hub link has no such route');
+  assert.equal(note('list', '--book', bookKey).json.notes.length, before, 'nothing was written');
+  const good = await POST(S, '/library-note', { op: 'list', book: bookKey });
+  assert.equal(good.status, 200); assert.equal(good.json.ok, true);
+  assert.equal((await POST(S, '/library-note', { op: 'nope' })).status, 400);
+  assert.equal((await POST(S, '/library-note', { op: 'add', book: bookKey, nothing: 'x' })).status, 400);
+  assert.equal((await POST(S, '/library-note', { op: 'add', book: bookKey, note: { a: 1 } })).status, 400);
+});
+
+await test('the command with its environment pointing at an empty folder still writes to the companion\'s store, creates nothing there, and every --json answer names that store', async () => {
+  const r = note('add', '--book', bookKey, '--note', 'written through the companion', '--quote', 'The lamp was lit at dusk.');
+  assert.equal(r.code, 0, r.text);
+  assert.equal(fs.realpathSync(r.json.store), storeDir);
+  for (const args of [['find', 'invented'], ['list', '--book', bookKey], ['add-book', '--title', 'Store Folder Paper Book']]) assert.equal(fs.realpathSync(note(...args).json.store), storeDir);
+  assert.deepEqual(fs.readdirSync(elsewhere), [], 'nothing was created in the folder the environment named');
+});
+
+await test('a note added through the command is broadcast to open clients', async () => {
+  const live = listen(S);
+  await new Promise(r => setTimeout(r, 300));
+  const r = note('add', '--book', bookKey, '--note', 'seen live', '--quote', 'A moth came to the lamp');
+  assert.equal(r.code, 0, r.text);
+  await new Promise(r2 => setTimeout(r2, 500));
+  live.close();
+  assert.ok(live.of('page').some(e => e.url === URL), JSON.stringify(live.seen.map(e => e.type)));
+});
+
+await test('the companion not running: exit 1, one plain line, nothing written anywhere', async () => {
+  const port = await new Promise(r => { const sv = net.createServer(); sv.listen(0, '127.0.0.1', () => { const p = sv.address().port; sv.close(() => r(p)); }); });
+  const run = (...a) => spawnSync(process.execPath, [NOTE_CLI, ...a, '--companion', `http://127.0.0.1:${port}`], { env: { ...process.env, BOTFERENCE_PROJECT_ROOT: elsewhere, BOTFERENCE_PLUGIN_DIR: path.join(elsewhere, 'plugin') }, encoding: 'utf8' });
+  for (const args of [['add-book', '--title', 'Never Written Book'], ['add', '--book', bookKey, '--note', 'never'], ['find', 'invented'], ['list', '--book', bookKey]]) {
+    const r = run(...args);
+    assert.equal(r.status, 1, r.stdout + r.stderr);
+    assert.equal(r.stdout.trim().split('\n').length, 1);
+    assert.match(r.stdout, /Discuss companion on this computer is not running: nothing was written/);
+  }
+  const j = JSON.parse(run('find', 'x', '--json').stdout);
+  assert.deepEqual([j.ok, j.code], [false, 'not-running']);
+  assert.deepEqual(fs.readdirSync(elsewhere), [], 'nothing created');
+  assert.equal(note('find', 'Never Written Book').json.books.length, 0, 'nothing in the companion\'s store either');
+  const bad = spawnSync(process.execPath, [NOTE_CLI, 'find', 'x', '--companion', 'https://elsewhere.example.test'], { encoding: 'utf8' });
+  assert.equal(bad.status, 2, 'only a local address is accepted');
 });
 
 cleanup();

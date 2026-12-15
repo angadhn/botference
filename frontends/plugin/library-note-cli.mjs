@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // library-note-cli.mjs — `botference library-note`: find a book in the owner's Library and leave notes on it. For an agent the owner has sent a photograph or
-// scan of a book page to: the agent reads what the owner pointed at and runs `add`. What it does and how it writes the store: library-note.mjs.
+// scan of a book page to: the agent reads what the owner pointed at and runs `add`. What it does: library-note.mjs, run INSIDE the Discuss companion on this computer (the only writer); this command only asks it.
 //
 //   botference library-note find <words>                       books and papers whose title or author match (put-away items left out)
 //   botference library-note add --book <key|exact title> [--quote <passage>] [--note <owner's words>] [--page <n>] [--chapter <text>]
@@ -14,7 +14,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const VALUE_FLAGS = ['book', 'quote', 'note', 'page', 'chapter', 'title', 'author', 'year', 'isbn', 'from'];
+const VALUE_FLAGS = ['book', 'quote', 'note', 'page', 'chapter', 'title', 'author', 'year', 'isbn', 'from', 'companion'];
 // What each command takes from a --from file (a JSON object: the same names as the options; `find` takes `words`).
 const FROM_KEYS = { find: ['words'], add: ['book', 'quote', 'note', 'page', 'chapter'], 'add-book': ['title', 'author', 'year', 'isbn'], list: ['book'] };
 const FROM_MAX = 200_000;
@@ -56,31 +56,40 @@ export async function main(argv, { note = null, say = s => process.stdout.write(
     delete flags.from;
   }
   if (cmd !== 'find' && rest.length) return bad('Unexpected extra words: put values after their --option.');
-  const lib = note || await build();
-  const out = (obj, lines, code = 0) => { if (flags.json) say(JSON.stringify(obj)); else for (const l of lines) say(l); return code; };
+  let base = null;
+  if (!note) { base = companionBase(flags.companion); if (!base) return bad('--companion must be a local address such as http://127.0.0.1:4189.'); }
+  const lib = note || remoteNote(base);
+  // every --json answer names the folder the companion wrote to (as the companion reports it)
+  const out = (obj, lines, code = 0) => { if (flags.json) say(JSON.stringify(lib.store ? { ...obj, store: lib.store } : obj)); else for (const l of lines) say(l); return code; };
+  try { return await run(); } catch (e) {
+    if (!e || !['not-running', 'no-answer', 'refused'].includes(e.code)) throw e;
+    return out({ ok: false, code: e.code, say: e.message }, [e.message], 1);
+  }
+  async function run() {
   const cands = c => (c || []).map(b => `  ${b.key}  ${b.title}${b.author ? ` — ${b.author}` : ''}  (${b.kind}, text: ${b.held})`);
   if (cmd === 'find') {
     if (!rest.length) return bad('find needs some words of the title or author.');
-    const books = lib.find(rest.join(' '));
+    const books = await lib.find(rest.join(' '));
     return out({ ok: true, books }, books.length ? books.map(b => `${b.key}  ${b.title}${b.author ? ` — ${b.author}` : ''}  (${b.kind}, text: ${b.held})`) : ['No book or paper in your Library matches (put-away items are left out).']);
   }
   if (cmd === 'add-book') {
     if (!flags.title) return bad('add-book needs --title.');
-    const r = lib.addBook({ title: flags.title, author: flags.author, year: flags.year, isbn: flags.isbn });
+    const r = await lib.addBook({ title: flags.title, author: flags.author, year: flags.year, isbn: flags.isbn });
     return out(r, [r.ok ? `${r.key}  ${r.say}` : `Refused: ${r.say}`], r.ok ? 0 : 1);
   }
   if (!flags.book) return bad(`${cmd} needs --book.`);
   if (cmd === 'list') {
-    const r = lib.list(flags.book);
+    const r = await lib.list(flags.book);
     if (!r.ok) return out(r, [`Refused: ${r.say}`, ...cands(r.candidates)], 1);
     const lines = [`${r.book.title}${r.book.author ? ` — ${r.book.author}` : ''}  (text: ${r.book.held})`];
     for (const n of r.notes) lines.push(`  ${n.where || '(no place)'}  ${n.quote ? `"${n.quote.slice(0, 80)}"` : ''}${n.note ? `  note: ${n.note.slice(0, 120)}` : ''}${n.address ? `  ${n.address}` : ''}`.replace(/\s+$/, ''));
     if (!r.notes.length) lines.push('  (no notes yet)');
     return out(r, lines);
   }
-  const r = lib.add({ book: flags.book, quote: flags.quote, note: flags.note, page: flags.page, chapter: flags.chapter });
+  const r = await lib.add({ book: flags.book, quote: flags.quote, note: flags.note, page: flags.page, chapter: flags.chapter });
   if (!r.ok) return out(r, [`Refused: ${r.say}`, ...cands(r.candidates)], 1);
   return out(r, [r.say, ...(r.address ? [`Open: ${r.address}`] : [])]);
+  }
 }
 
 /** The values of a --from file or stdin ('-'): → { values } | { error }. A JSON object of the command's own names, with text or whole numbers only. */
@@ -101,16 +110,38 @@ function readFrom(cmd, where) {
   return { values };
 }
 
-// the real store, library and Hub address (nothing is read at import: the tests give `note` of their own)
-async function build() {
-  const store = await import('./store.mjs');
-  const { createLibrary } = await import('./hub-library.mjs');
-  const { createLibraryNote } = await import('./library-note.mjs');
-  const { readLinkKey } = await import('./hub-link.mjs');
-  const { secretsDir } = await import('../shared/secrets.mjs');
-  const library = createLibrary({ store });
-  return createLibraryNote({ store, library, author: () => String(store.readConfig().author || ''),
-    hubOrigin: () => { try { const k = readLinkKey(secretsDir()); return k.gate === 'on' ? String(k.key.hub_origin || '') : ''; } catch { return ''; } } });
+// THE COMPANION IS THE ONLY WRITER. This command is a client of the Discuss companion running on this computer (POST /library-note, server.mjs): it never opens a store
+// file and reads no BOTFERENCE_* variable, so a note can only go into the store the owner is looking at. The companion's address is the one every local tool here uses:
+// http://127.0.0.1:4189 (the port the launch agent and the extension expect); --companion <http://127.0.0.1:port> names another local one (a second companion on
+// its own port). Nothing else chooses it, and only a loopback address is accepted.
+const DEFAULT_COMPANION = 'http://127.0.0.1:4189';
+const NOT_RUNNING = 'The Discuss companion on this computer is not running: nothing was written. Tell the owner to start it; do not write the note another way.';
+const notRunning = () => Object.assign(new Error(NOT_RUNNING), { code: 'not-running' });
+export function companionBase(given) {
+  const u = String(given === undefined ? DEFAULT_COMPANION : given).trim().replace(/\/+$/, '');
+  return /^http:\/\/(127\.0\.0\.1|localhost|\[::1\]):\d{1,5}$/.test(u) ? u : null;
+}
+/** The note object `main` uses, whose every call is a request to the companion. `.store` is the folder the companion last said it writes to. */
+export function remoteNote(base, fetcher = globalThis.fetch) {
+  const lib = { store: '' };
+  const ask = async body => {
+    let res;
+    try { res = await fetcher(`${base}/library-note`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), signal: AbortSignal.timeout(120_000) }); } catch (e) {
+      const refused = (e && e.cause && e.cause.code === 'ECONNREFUSED') || (e && e.code === 'ECONNREFUSED') || (e && e.name === 'TypeError');
+      if (refused) throw notRunning();
+      throw Object.assign(new Error('The companion did not answer in time: check with `list` whether the note was kept before trying again.'), { code: 'no-answer' });
+    }
+    let j = null;
+    try { j = await res.json(); } catch { /* not JSON */ }
+    if (!res.ok || !j || typeof j !== 'object') throw Object.assign(new Error(`The companion refused the request (${res.status}${j && j.error ? `: ${String(j.error).slice(0, 120)}` : ''}): nothing was written.`), { code: 'refused' });
+    if (typeof j.store === 'string') lib.store = j.store;
+    return j;
+  };
+  lib.find = async words => (await ask({ op: 'find', words })).books || [];
+  lib.add = v => ask({ op: 'add', ...v });
+  lib.addBook = v => ask({ op: 'add-book', ...v });
+  lib.list = book => ask({ op: 'list', book });
+  return lib;
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) main(process.argv.slice(2)).then(c => process.exit(c), e => { process.stderr.write(`${String((e && e.message) || e)}\n`); process.exit(1); });

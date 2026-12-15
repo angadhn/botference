@@ -22,6 +22,9 @@ CLI="$(cd "$(dirname "$(realpath <this SKILL.md>)")/../../.." && pwd)/frontends/
 Run it as `node "$CLI" <command> --from <file.json>`. If shell variables do
 not last between your calls, write the full quoted path each time.
 
+If the command says the Discuss companion is not running, tell the owner. Do
+not try another way of writing the note.
+
 ## Never put page text on a command line
 
 Text read off a page, a title or a note can hold `$(`, a backtick or `$5`,

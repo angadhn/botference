@@ -77,6 +77,7 @@ import * as publish from './publish.mjs';
 import { createPublisher, RUN_FINISHED, RUN_LIVE } from './blyg-run.mjs';
 import { createQueue, OPEN_STATES as OPEN_QUEUE_STATES } from './blyg-queue.mjs';
 import { listPosts, readPost, readPostPrompts } from './hub-posts.mjs';
+import { readLinkKey } from './hub-link.mjs';
 import { createHubLink, HUB_LINK_REPLIES_FILE, HUB_COMPOSE_TITLE, composeUrlOf, blocksOf as hubBlocksOf } from './hub-link.mjs';
 import { createLibrary, PUT_AWAY } from './hub-library.mjs';
 import { createCovers } from './library-cover.mjs';
@@ -3490,6 +3491,10 @@ const hubLibrary = createLibrary({ store, covers: hubCovers, blocksOf: hubBlocks
   // a clipping's pages (clippings.mjs), for bookmarks in the Hub's Reading view: live = still listed; page(id, n) = that page's plain text (as the `clipping` route's `text`)
   clips: hubClips });
 const hubSpace = createLibrarySpace({ store, shelfOf: key => hubLibrary.shelfOf(key), kindOk: key => hubLibrary.has(key) });
+// THE LIBRARY NOTE (library-note.mjs): the ONE writer of a book's notes. The command line (library-note-cli.mjs) is a client of POST /library-note below and never
+// opens a store file; the Hub's edit uses this same object. The owner's name and the Hub's address are read when asked, as the Hub reader's own routes read them.
+const libraryNote = createLibraryNote({ store, library: hubLibrary, author: () => String((store.readConfig() || {}).author || ''),
+  hubOrigin: () => { try { const k = readLinkKey(secretsDir()); return k.gate === 'on' ? String(k.key.hub_origin || '') : ''; } catch { return ''; } } });
 const hubLibraryNotes = createLibraryNotes({ store,
   // the note's publish rides the publish queue (blyg-queue pressLibrary), and its outcome is read from its queue entry
   press: ({ key, label }) => blygQueue.pressLibrary({ library: { key, label } }),
@@ -3614,7 +3619,7 @@ const hubLink = createHubLink({
   // a /tk line). When the passage has been written again the comment's entry in the document's running note is made again in place (library-notes refresh).
   // the owner's own first message of a comment on a book or paper, changed from the Hub (library-note.mjs edit); the comment's entry in the running note follows
   libraryEdit: ({ key, thread_id, text, ts }) => {
-    const r = createLibraryNote({ store, library: hubLibrary }).edit({ key, thread_id, text, ts });
+    const r = libraryNote.edit({ key, thread_id, text, ts });
     if (r.ok && !r.same) {
       const page = store.readPageByKey(key);
       if (page) broadcast({ type: 'page', url: page.url });
@@ -5659,6 +5664,44 @@ export function handler(req, res) {
     }
     req.resume();
     return fail(res, 405, 'GET /accounts or POST /account');
+  }
+  // THE LIBRARY NOTE COMMAND'S ONE DOOR: `botference library-note` (library-note-cli.mjs) asks here, so the companion is the only writer of a book's notes and the note
+  // lands in the store the owner is looking at. This machine only, as the owner: isLocalDirect (shared/local.mjs: a loopback Host, no proxy header, a loopback peer: the
+  // test the keys and profiles routes use) AND hosted.isOwner; a request through the tunnel carries proxy headers and is never local, and a browser (which always sends
+  // an Origin on a POST) is refused too, so a web page cannot aim at it. The work is synchronous (library-note.mjs add: place, then read, check, add and save with no await).
+  if (url === '/library-note') {
+    if (!isLocalDirect(req) || !hosted.isOwner(req) || req.headers.origin) {
+      req.resume();
+      return fail(res, 403, 'the library note command is for this machine only');
+    }
+    if (req.method !== 'POST') { req.resume(); return fail(res, 405, 'POST /library-note'); }
+    return readBody(req, res, data => {
+      const d = data && typeof data === 'object' && !Array.isArray(data) ? data : {};
+      const OPS = { find: ['words'], add: ['book', 'quote', 'note', 'page', 'chapter'], 'add-book': ['title', 'author', 'year', 'isbn'], list: ['book'] };
+      const names = OPS[d.op];
+      if (!names) return fail(res, 400, 'op is find, add, add-book or list');
+      const v = {};
+      for (const [k, x] of Object.entries(d)) {
+        if (k === 'op') continue;
+        if (!names.includes(k)) return fail(res, 400, `${d.op} does not take "${k.slice(0, 20)}"`);
+        if (typeof x === 'number' && Number.isFinite(x)) v[k] = String(x);
+        else if (typeof x === 'string' && x.length <= 200_000) v[k] = x;
+        else return fail(res, 400, `"${k}" must be text`);
+      }
+      let r;
+      try {
+        if (d.op === 'find') { if (!String(v.words || '').trim()) return fail(res, 400, 'find needs some words'); r = { ok: true, books: libraryNote.find(v.words) }; }
+        else if (d.op === 'add') r = libraryNote.add(v);
+        else if (d.op === 'add-book') r = libraryNote.addBook(v);
+        else r = libraryNote.list(v.book);
+      } catch (e) { return fail(res, 500, String((e && e.message) || e).slice(0, 160)); }
+      // open drawers and the Hub show it without a reload (the broadcast a thread added by a reply makes)
+      if (r && r.ok && !r.duplicate && !r.existing && (d.op === 'add' || d.op === 'add-book')) {
+        const page = store.readPageByKey(d.op === 'add' ? ((libraryNote.resolve(v.book) || {}).row || {}).key || '' : r.key);
+        if (page) broadcast({ type: 'page', url: page.url });
+      }
+      return ok(res, { ...r, store: store.DIR });
+    }, 400_000);
   }
   // Profiles: which accounts and history the bots run under, machine-wide.
   // This machine only, like the keys below: a switch changes whose

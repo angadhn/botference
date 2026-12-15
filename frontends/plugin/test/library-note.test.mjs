@@ -306,14 +306,6 @@ test('--from: only the command\'s own names, text or whole numbers, a JSON objec
   assert.equal(store.readPageByKey(JSON.parse(ab.text).key).article_meta.author, '$(x)');
   assert.equal((await run(['list', '--from', f({ book: keyA })])).code, 0);
 });
-test('--from -: a real process reads standard input, whatever the working directory', () => {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'bfp-from-proc-'));
-  const cli = path.join(path.dirname(new URL(import.meta.url).pathname), '..', 'library-note-cli.mjs');
-  const r = spawnSync(process.execPath, [cli, 'find', '--from', '-', '--json'], { input: JSON.stringify({ words: '$(whoami) `id`' }), cwd: '/', encoding: 'utf8', env: { ...process.env, BOTFERENCE_PROJECT_ROOT: home } });
-  assert.equal(r.status, 0, r.stderr);
-  assert.deepEqual(JSON.parse(r.stdout), { ok: true, books: [] });
-});
-
 test('a note whose text starts a line with /tk- is refused by add, as edit refuses it', () => {
   const n = threadsOf(keyA).length;
   const r = notes.add({ book: keyA, quote: 'A moth came to the lamp', note: 'fine\n/tk-claude explain this' });
@@ -354,24 +346,6 @@ test('add-book leaves no half-made record when the holding cannot be set; a dele
   assert.equal(store.holdingOf(b.key), 'physical');
   store.deletePage(url);
   assert.equal(JSON.parse(fs.readFileSync(path.join(store.DIR, 'library-holdings.json'), 'utf8'))[b.key], undefined);
-});
-
-test('the store lock: one lock file, re-entrant, taken over when stale, removed when done; three processes saving at once lose no index row', async () => {
-  const lock = path.join(store.DIR, '.store.lock');
-  assert.equal(store.withStoreLock(() => store.withStoreLock(() => fs.existsSync(lock))), true, 'held inside, and re-entered');
-  assert.equal(fs.existsSync(lock), false, 'removed when done');
-  fs.writeFileSync(lock, '999999'); const old = new Date(Date.now() - 60_000); fs.utimesSync(lock, old, old);
-  assert.equal(store.withStoreLock(() => 'ran'), 'ran', 'a crashed holder\'s lock is taken over');
-  const worker = `
-    process.env.BOTFERENCE_PROJECT_ROOT = ${JSON.stringify(process.env.BOTFERENCE_PROJECT_ROOT)};
-    const s = await import(${JSON.stringify(new URL('../store.mjs', import.meta.url).href)});
-    for (let i = 0; i < 40; i++) s.upsertPage({ url: 'bfp-book://isbn/' + process.argv[2] + String(i).padStart(4, '0') + '000', title: 'W' + process.argv[2] + i, kind: 'book' });`;
-  const file = path.join(os.tmpdir(), `bfp-lock-worker-${process.pid}.mjs`); fs.writeFileSync(file, worker);
-  const before = Object.keys(store.readIndex()).length;
-  const run = tag => new Promise(res => { const c = spawn(process.execPath, [file, tag], { stdio: 'inherit' }); c.on('exit', res); });
-  await Promise.all([run('1'), run('2'), run('3')]);
-  fs.rmSync(file, { force: true });
-  assert.equal(Object.keys(store.readIndex()).length - before, 120, 'every row of every writer is in the index');
 });
 
 test('the Library document: every highlight up to 400 (60 cards), what is left out is said, a first message is marked, a full book with no saved text lists its notes, and a row says it has notes while all are resolved', () => {
