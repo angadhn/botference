@@ -38,9 +38,13 @@
 // WHERE VISIBILITY LIVES. Whether a book or paper is shown on the owner's PUBLIC shelf (the Hub's library site) is one field with one named list
 // (VISIBILITIES): `private` (the default, and what a document with no stored value is) or `public`. It is kept like the shelf, in its OWN small
 // file (`library-visibility.json`, 0600), holding only the documents marked `public`: { <page key>: 'public' }, for the same reasons. Only a
-// book or a paper can be marked (never an essay), and the one function that changes it is setVisibility, which refuses anything not in the list.
+// book, a paper or an ESSAY (a saved web page, which the public shelf calls a link) can be marked, and the one function that changes it is
+// setVisibility, which refuses anything not in the list. An essay is marked by its 16-hex clipping id, only while it is listed, and only if it has
+// a web address the shelf may link to (the clipping's canonical source, and only if the owner confirmed it when secrets were taken out of it).
 // Nothing else about a document (its place, notes, comments, text) is ever part of the public shelf: the shelf is told a title, an author, a
-// kind, a year, the shelf and a cover picture (library-cover.mjs), by the Hub, and only for these documents.
+// kind, a year, the shelf and a cover picture (library-cover.mjs; an essay's is its site's favicon), by the Hub, and only for these documents;
+// for an essay alone also its web address (`source` in a list of the marked: the Hub's `link` kind). A Hub that does not know an essay in that list
+// leaves it out, and a computer that does not mark essays sends none.
 //
 // HOW A COMMENT IS ANCHORED. The extension cuts the anchor from the text of the whole document as the browser has it
 // (content.js commitSelection: Anchor.buildAnchor over the document's text, Anchor.occurrenceAt for a document with no pages, the page
@@ -96,6 +100,8 @@ export const LIBRARY_LIMITS = Object.freeze({
 });
 /** Bookmarks' limits, one list. */
 export const BOOKMARK_LIMITS = Object.freeze({ perDocument: 100, labelChars: 80, snippetChars: 120 });
+/** How many essays' favicons one list of the marked may fetch from the web (the others follow on the next ask). */
+export const LINK_FETCHES_PER_CALL = 3;
 export const BOOKMARK_OPS = Object.freeze(['add', 'rename', 'remove', 'list']);
 /** What a bookmark can belong to: ONE named list, ONE function that says which it is. A saved book or paper is a 40-hex record key; a clipping
  *  (the owner's web essays in the Hub's Reading view) is its 16-hex id. For a clipping `section` is its PAGE (1, 2, ...) and `offset` the
@@ -273,7 +279,8 @@ export function createLibrary({ store, blocksOf = () => ({ blocks: [], cut: fals
   // (no stored shelf: the first; a stored value off the list: `put-away`, which nothing shows)
   const shelfOf = (key, all = readJson(shelvesFile, {}) || {}) => (all[key] === undefined ? DEFAULT_SHELF : (SHELVES.includes(all[key]) ? all[key] : PUT_AWAY));
   // (a put-away item is private whatever the marks file says: the two fields cannot disagree)
-  const visibilityOf = (key, all = readJson(visibilityFile, {}) || {}) => (all[key] === 'public' && shelfOf(key) !== PUT_AWAY ? 'public' : DEFAULT_VISIBILITY);
+  // (an essay, a saved web page, is public only while it is still listed: the same rule that keeps its shelf entry; a mark with no essay behind it is private)
+  const visibilityOf = (key, all = readJson(visibilityFile, {}) || {}) => (all[key] === 'public' && shelfOf(key) !== PUT_AWAY && (identityKind(key) !== 'clipping' || !!(clips && clips.live(key))) ? 'public' : DEFAULT_VISIBILITY);
   // the year a book says it was published (its own metadata), when it says one
   const yearOf = page => { const m = /\b(1[0-9]{3}|2[0-9]{3})\b/.exec(String(page && page.article_meta && page.article_meta.published || '')); return m ? Number(m[1]) : null; };
   // the parsed snapshot of one document, kept while its file is as it was (companion memory only)
@@ -293,6 +300,8 @@ export function createLibrary({ store, blocksOf = () => ({ blocks: [], cut: fals
   }
   const textSections = doc => doc.sections.filter(s => s.lines.some(l => typeof l === 'string'));
   const pageOf = key => (KEY_RE.test(String(key)) ? store.readPageByKey(key) : null);
+  // (an essay's own web address for the public shelf: https only, no credentials, capped: webAddress; '' when the clipping gives none)
+  const essayAddress = id => webAddress(clips && clips.source ? clips.source(id) : '');
   const kindOk = page => !!page && LIBRARY_KINDS.includes(store.kindOf(page)) && !page.hub && !store.isLibrary(page.url);
   const isOpen = t => t && !store.isResolved(t) && !t.deleted;
 
@@ -308,7 +317,9 @@ export function createLibrary({ store, blocksOf = () => ({ blocks: [], cut: fals
       .filter(([k]) => visibility === undefined || visibilityOf(k, marks) === visibility)
       .sort((a, b) => String(b[1].updated_at || '').localeCompare(String(a[1].updated_at || '')));
     // the essays (clippings the allow-list lists) come after the books and papers; only the kinds and the shelf asked for
-    const essays = visibility === undefined && (kind === undefined || kind === 'essay') && clips && clips.all ? clips.all().filter(e => shelf === undefined || shelfOf(e.id, shelves) === shelf) : [];
+    // (asked for the marked, an essay comes only if it is marked, and only with a web address the shelf may link to)
+    const essays = (kind === undefined || kind === 'essay') && clips && clips.all ? clips.all().filter(e => shelf === undefined || shelfOf(e.id, shelves) === shelf)
+      .filter(e => visibility === undefined || (visibilityOf(e.id, marks) === visibility && (visibility !== 'public' || !!essayAddress(e.id)))) : [];
     const n = Math.max(1, Math.min(Number(limit) || LIBRARY_LIMITS.page, LIBRARY_LIMITS.page));
     const from = Math.max(0, Number(offset) || 0);
     const places = readJson(placesFile, {}) || {};
@@ -317,8 +328,13 @@ export function createLibrary({ store, blocksOf = () => ({ blocks: [], cut: fals
     const freeable = shelf === 'not-reading' && sizes ? sizes(pageKeys) : {};
     const total = rows.length + essays.length;
     const essayFrom = Math.max(0, from - rows.length), essayTake = Math.max(0, from + n - rows.length) - essayFrom;
-    const essayRows = essays.slice(essayFrom, essayFrom + essayTake).map(e => ({ key: e.id, title: line(e.title, LIBRARY_LIMITS.titleChars) || '(untitled)', ...(e.author ? { author: line(e.author, LIBRARY_LIMITS.authorChars) } : {}), kind: 'essay',
-      shelf: shelfOf(e.id, shelves), has_text: true, open_threads: 0 }));
+    const essayRows = essays.slice(essayFrom, essayFrom + essayTake).map(e => {
+      const pub = visibilityOf(e.id, marks);
+      // (only in a list of the marked: the page's own address, which the shelf's Open goes to, and the name of its favicon)
+      const source = visibility === 'public' && pub === 'public' ? essayAddress(e.id) : '';
+      return { key: e.id, title: line(e.title, LIBRARY_LIMITS.titleChars) || '(untitled)', ...(e.author ? { author: line(e.author, LIBRARY_LIMITS.authorChars) } : {}), kind: 'essay',
+        shelf: shelfOf(e.id, shelves), visibility: pub, ...(source ? { source } : {}), ...(source && covers && covers.knownId(e.id) ? { cover: covers.knownId(e.id) } : {}), has_text: true, open_threads: 0 };
+    });
     const shown = bookRows.map(([key, v]) => {
       const page = store.readPageByKey(key);
       const pub = visibilityOf(key, marks);
@@ -586,11 +602,14 @@ export function createLibrary({ store, blocksOf = () => ({ blocks: [], cut: fals
   // (a book or paper only: an essay is never on it; the one function that changes the field, refusing what is not on the list)
   function setVisibility(key, visibility) {
     if (!VISIBILITIES.includes(visibility)) return { code: 'bad-visibility' };
-    if (!kindOk(pageOf(key))) return { code: 'unknown' };
+    const essay = identityKind(key) === 'clipping';
+    // (an essay must be listed, and have a web address the shelf may link to: without one there is nothing to open)
+    if (essay ? !identityLive(key) : !kindOk(pageOf(key))) return { code: 'unknown' };
+    if (essay && visibility === 'public' && !essayAddress(key)) return { code: 'no-address' };
     if (visibility === 'public' && shelfOf(key) === PUT_AWAY) return { code: 'put-away' };   // (bring it back first)
     const all = readJson(visibilityFile, {}) || {};
     const idx = store.readIndex();
-    for (const k of Object.keys(all)) if (!(idx[k] && LIBRARY_KINDS.includes(idx[k].kind))) delete all[k];
+    for (const k of Object.keys(all)) if (!(identityKind(k) === 'clipping' ? identityLive(k) : idx[k] && LIBRARY_KINDS.includes(idx[k].kind))) delete all[k];
     if (visibility === DEFAULT_VISIBILITY) delete all[key]; else all[key] = visibility;
     writeJson(visibilityFile, all, { mode: 0o600 });
     return { ok: true, visibility };
@@ -599,11 +618,20 @@ export function createLibrary({ store, blocksOf = () => ({ blocks: [], cut: fals
   async function prepareCovers() {
     if (!covers) return;
     const marks = readJson(visibilityFile, {}) || {};
-    for (const key of Object.keys(marks)) if (marks[key] === 'public' && kindOk(pageOf(key))) await covers.cover(key);
+    // (an essay's favicon is fetched from the web: at most LINK_FETCHES_PER_CALL new ones a call, the rest on the next; a made or known-empty one costs nothing)
+    let fetches = 0;
+    for (const key of Object.keys(marks)) {
+      if (marks[key] !== 'public') continue;
+      if (identityKind(key) === 'clipping') {
+        if (visibilityOf(key, marks) !== 'public' || !essayAddress(key)) continue;
+        if (covers.needs(key)) { if (fetches >= LINK_FETCHES_PER_CALL) continue; fetches += 1; }
+        await covers.cover(key);
+      } else if (kindOk(pageOf(key))) await covers.cover(key);
+    }
   }
   /** A marked item's cover: { id, type, bytes, b64 } | { code: 'unknown' } (not a book or paper, or NOT MARKED) | { code: 'none' } (it has no picture). */
   async function cover(key) {
-    if (!kindOk(pageOf(key)) || visibilityOf(key) !== 'public') return { code: 'unknown' };
+    if (!(identityKind(key) === 'clipping' ? identityLive(key) && !!essayAddress(key) : kindOk(pageOf(key))) || visibilityOf(key) !== 'public') return { code: 'unknown' };
     const c = covers ? await covers.cover(key) : null;
     return c ? { id: c.id, type: c.type, bytes: c.bytes.length, b64: c.bytes.toString('base64') } : { code: 'none' };
   }

@@ -3458,14 +3458,13 @@ const hubPosts = {
     return readPostPrompts({ top: S.top, folder: S.folder, id, committedText: hubPostsCommitted(S) });
   },
 };
-// the public shelf's pictures (library-cover.mjs): an EPUB's own cover from the books folder, a paper's saved first page
-const hubCovers = createCovers({ store, booksDir: () => { const c = store.readConfig() || {}; return typeof c.library_books_dir === 'string' && path.isAbsolute(c.library_books_dir) ? c.library_books_dir : path.join(os.homedir(), 'Reading-Library', 'Books'); } });
-const hubLibrary = createLibrary({ store, covers: hubCovers, blocksOf: hubBlocksOf, noteSay: (key, id) => hubLibraryNotes.noteSay(key, id), sizes: keys => hubSpace.freeableFor(keys),
-  // a clipping's pages (clippings.mjs), for bookmarks in the Hub's Reading view: live = still listed; page(id, n) = that page's plain text (as the `clipping` route's `text`)
-  clips: (() => {
+// the owner's essays (clippings) as the Library sees them (one object, also read by the public shelf's pictures)
+const hubClips = (() => {
     const get = id => { const s = clippingSettings(); return s ? findClipping(s, id) : null; };
     return {
       live: id => !!get(id),
+      // an essay's own web address, for the public shelf only: the clipping's canonical source, and only when the owner confirmed it if secrets were taken out of it (clippingPublishable); else ''
+      source: id => { const s = clippingSettings(), c = s ? findClipping(s, id) : null; return c && clippingPublishable(s, c) ? c.facts.source : ''; },
       // every listed essay, once (the Library's Essays): id, title, author
       all: () => { const s = clippingSettings(); if (!s) return []; const seen = new Set(), out = []; for (const col of listClippings(s).collections) for (const c of col.clippings) if (!seen.has(c.id)) { seen.add(c.id); out.push({ id: c.id, title: c.title, author: c.author }); } return out; },
       page: (id, n) => { const c = get(id); return c && Number.isInteger(n) && n >= 1 && n <= c.splitInfo.parts.length ? c.splitInfo.parts[n - 1].text : null; },
@@ -3474,7 +3473,13 @@ const hubLibrary = createLibrary({ store, covers: hubCovers, blocksOf: hubBlocks
       splitName: id => { const c = get(id); return c ? c.splitInfo.split : ''; },
       carry: (id, b) => { const c = get(id); return c ? carryPlace(c, b) : null; }
     };
-  })() });
+})();
+// the public shelf's pictures (library-cover.mjs): an EPUB's own cover from the books folder, a paper's saved first page, an essay's site favicon
+const hubCovers = createCovers({ store, booksDir: () => { const c = store.readConfig() || {}; return typeof c.library_books_dir === 'string' && path.isAbsolute(c.library_books_dir) ? c.library_books_dir : path.join(os.homedir(), 'Reading-Library', 'Books'); },
+  addressOf: id => hubClips.source(id) });
+const hubLibrary = createLibrary({ store, covers: hubCovers, blocksOf: hubBlocksOf, noteSay: (key, id) => hubLibraryNotes.noteSay(key, id), sizes: keys => hubSpace.freeableFor(keys),
+  // a clipping's pages (clippings.mjs), for bookmarks in the Hub's Reading view: live = still listed; page(id, n) = that page's plain text (as the `clipping` route's `text`)
+  clips: hubClips });
 const hubSpace = createLibrarySpace({ store, shelfOf: key => hubLibrary.shelfOf(key), kindOk: key => hubLibrary.has(key) });
 const hubLibraryNotes = createLibraryNotes({ store,
   // the note's publish rides the publish queue (blyg-queue pressLibrary), and its outcome is read from its queue entry

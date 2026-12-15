@@ -7,6 +7,9 @@
 //          manifest names the cover (the EPUB 3 `cover-image` property, else the EPUB 2 `<meta name="cover">`, else an image called cover).
 //   pdf    page 1 of the paper, which the PDF viewer already draws and sends when a paper is opened (store.savePageImage, `-p1`).
 //          A paper saved before that, or never fully opened, has no picture and the shelf makes a cover for it.
+//   link   (an essay: a saved web page, keyed by its 16-hex clipping id) the favicon of its site, fetched HERE through the guarded fetch
+//          (library-favicon.mjs) and kept like the others. A fetched favicon is kept as it came (it is small already); a page with none is
+//          remembered as having none and asked again only after FAVICON_RETRY_MS. The shelf makes a tile when there is none.
 // A found picture is made smaller once (macOS `sips`, always there on the Mac this runs on; if it is missing or fails the original is
 // used only if it is already small) and kept as ONE file per document in `library-covers/`, remade only when its source changed.
 // A picture is only ever let through by its first bytes (PNG, JPEG, GIF, WebP): never SVG, never anything a browser could run.
@@ -16,6 +19,7 @@ import path from 'node:path';
 import zlib from 'node:zlib';
 import crypto from 'node:crypto';
 import { execFile } from 'node:child_process';
+import { faviconFor } from './library-favicon.mjs';
 import { promisify } from 'node:util';
 
 const run = promisify(execFile);
@@ -27,6 +31,8 @@ export const COVER_LIMITS = Object.freeze({
 });
 const MIME = Object.freeze({ png: 'image/png', jpg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp' });
 const KEY_RE = /^[0-9a-f]{40}$/;
+const LINK_KEY_RE = /^[0-9a-f]{16}$/;
+export const FAVICON_RETRY_MS = 7 * 24 * 3600 * 1000;
 
 export function sniff(b) {
   if (!b || b.length < 12) return '';
@@ -123,15 +129,22 @@ export async function shrinkWithSips(bytes, { tmp = os.tmpdir(), long = COVER_LI
 
 /**
  * store: the companion's store (readPageByKey, findPageImage). dir: where `library-covers/` lives. booksDir: () => the folder EPUBs are in.
- * shrink: (bytes) => Promise<Buffer|null>, injected by tests.
+ * shrink: (bytes) => Promise<Buffer|null>, injected by tests. addressOf: (id) => the saved page's public https address or '' (an essay's favicon
+ * is made only when it has one). favicon: (address) => Promise<{ bytes }|null>, injected by tests. now: () => ms.
  * → { cover(key) → Promise<{ id, type, bytes } | null>, knownId(key) → string | null }; `id` names the stored bytes (sha-256, 16 hex).
  */
-export function createCovers({ store, dir = store.DIR, booksDir = () => '', shrink = shrinkWithSips }) {
+export function createCovers({ store, dir = store.DIR, booksDir = () => '', shrink = shrinkWithSips, addressOf = () => '', favicon = faviconFor, now = Date.now }) {
   const folder = path.join(dir, 'library-covers');
   const pending = new Map();
   const stamp = f => { try { const s = fs.statSync(f); return s.isFile() ? `${s.size}:${Math.round(s.mtimeMs)}` : ''; } catch { return ''; } };
   // the file a record's picture comes from, with a stamp that changes when the file does
   function sourceOf(key) {
+    if (LINK_KEY_RE.test(String(key))) {
+      const address = String(addressOf(key) || '');
+      let origin = '';
+      try { origin = address ? new URL(address).origin : ''; } catch { origin = ''; }
+      return origin ? { address, kind: 'link', stamp: address } : null;
+    }
     const page = store.readPageByKey(key);
     if (!page) return null;
     const kind = store.kindOf(page);
@@ -153,10 +166,21 @@ export function createCovers({ store, dir = store.DIR, booksDir = () => '', shri
     try {
       const m = JSON.parse(fs.readFileSync(meta, 'utf8'));
       // (the same source as last time: the same answer, a picture, or `id: null`, "this source has none")
-      if (m && m.stamp === src.stamp && m.id === null) return null;
+      if (m && m.stamp === src.stamp && m.id === null && !(src.kind === 'link' && now() - (Number(m.at) || 0) > FAVICON_RETRY_MS)) return null;
       if (m && m.stamp === src.stamp && typeof m.id === 'string') { const b = fs.readFileSync(data); if (sniff(b)) return { id: m.id, type: MIME[sniff(b)], bytes: b }; }
     } catch { /* not made yet */ }
     let raw = null;
+    if (src.kind === 'link') {
+      let got = null;
+      try { got = await favicon(src.address); } catch { got = null; }
+      fs.mkdirSync(folder, { recursive: true });
+      const bytes = got && got.bytes && got.bytes.length <= COVER_LIMITS.keptBytes && sniff(got.bytes) ? got.bytes : null;
+      if (!bytes) { fs.writeFileSync(meta, JSON.stringify({ stamp: src.stamp, id: null, at: now() })); try { fs.unlinkSync(data); } catch { /* none */ } return null; }
+      const id = crypto.createHash('sha256').update(bytes).digest('hex').slice(0, 16);
+      fs.writeFileSync(data, bytes, { mode: 0o600 });
+      fs.writeFileSync(meta, JSON.stringify({ stamp: src.stamp, id }));
+      return { id, type: MIME[sniff(bytes)], bytes };
+    }
     try {
       if (src.kind === 'pdf') raw = fs.statSync(src.file).size <= COVER_LIMITS.entryBytes ? fs.readFileSync(src.file) : null;
       else if (fs.statSync(src.file).size <= COVER_LIMITS.epubBytes) raw = epubCover(fs.readFileSync(src.file));
@@ -171,16 +195,27 @@ export function createCovers({ store, dir = store.DIR, booksDir = () => '', shri
   }
   /** The id of the picture already made for this document, when its source is as it was then; else null (nothing is made here). */
   function knownId(key) {
-    if (!KEY_RE.test(String(key))) return null;
+    if (!(KEY_RE.test(String(key)) || LINK_KEY_RE.test(String(key)))) return null;
     const src = sourceOf(key);
     if (!src) return null;
     try { const m = JSON.parse(fs.readFileSync(path.join(folder, `${key}.json`), 'utf8')); return m && m.stamp === src.stamp && typeof m.id === 'string' ? m.id : null; } catch { return null; }
   }
+  /** Whether a picture (or the knowledge that there is none) still has to be made for this document: the caller bounds how many it asks for at once. */
+  function needs(key) {
+    if (!(KEY_RE.test(String(key)) || LINK_KEY_RE.test(String(key)))) return false;
+    const src = sourceOf(key);
+    if (!src) return false;
+    try {
+      const m = JSON.parse(fs.readFileSync(path.join(folder, `${key}.json`), 'utf8'));
+      if (!m || m.stamp !== src.stamp) return true;
+      return m.id === null && src.kind === 'link' && now() - (Number(m.at) || 0) > FAVICON_RETRY_MS;
+    } catch { return true; }
+  }
   async function cover(key) {
-    if (!KEY_RE.test(String(key))) return null;
+    if (!(KEY_RE.test(String(key)) || LINK_KEY_RE.test(String(key)))) return null;
     // two asks for one document at once share one making
     if (!pending.has(key)) pending.set(key, make(key).finally(() => pending.delete(key)));
     return pending.get(key);
   }
-  return { cover, knownId };
+  return { cover, knownId, needs };
 }
