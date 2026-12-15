@@ -505,29 +505,49 @@ function moveHolding(key, to) {
 
 // THE STORE LOCK. The companion and a command-line tool (library-note-cli.mjs) are two processes that both read the index and the holdings file, change a row and
 // write the whole file back; with no lock, two saves in the same instant keep only the later one's row. So the writes of those two files (savePage's index row,
-// setHolding, deletePage) take ONE lock file, beside them, made with O_EXCL and removed when done. It is held for the few milliseconds of one synchronous
-// read-change-write, so waiting for it is a short sleep; a lock older than STALE_LOCK_MS is a crashed holder's and is taken over; and a lock that cannot be had in
-// LOCK_WAIT_MS is gone on without (the write is still atomic, as it always was: it only loses the guarantee against that one race). Re-entrant in a process.
+// setHolding, deletePage) take ONE lock file, beside them, made with O_EXCL. It is held for the few milliseconds of one synchronous read-change-write.
+// The wait BLOCKS the process (these writes are synchronous, and the companion is one thread), so it is short: at most LOCK_WAIT_MS in all, then the write goes on
+// unlocked (still atomic as it always was; it only loses the guarantee against that one race). The file names its holder, "<pid> <token>": a lock whose pid is not
+// alive is a dead holder's and is taken over at once (no waiting), and one older than STALE_LOCK_MS is taken over whatever its pid says. A takeover renames the
+// stale file away under a name of its own and checks it was the stale one it meant (a lock that another process made in that instant is put back); release deletes
+// the lock only if it still holds OUR token. Re-entrant in a process.
 const LOCK_FILE = path.join(DIR, '.store.lock');
-const STALE_LOCK_MS = 10_000, LOCK_WAIT_MS = 3000;
+const STALE_LOCK_MS = 10_000, LOCK_WAIT_MS = 150, EMPTY_LOCK_MS = 1000;
 let lockDepth = 0;
 const nap = ms => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+const pidAlive = pid => { try { process.kill(pid, 0); return true; } catch (e) { return !!e && e.code === 'EPERM'; } };
+function staleLock(info, ageMs) {
+  const pid = Number(String(info).split(' ')[0]);
+  if (ageMs > STALE_LOCK_MS) return true;
+  if (!(pid > 0)) return ageMs > EMPTY_LOCK_MS;   // a file with no holder yet is being made: judge it by its age
+  return !pidAlive(pid);
+}
 export function withStoreLock(fn) {
   if (lockDepth > 0) return fn();
-  let fd = -1;
+  const token = `${process.pid} ${crypto.randomBytes(8).toString('hex')}`;
+  let mine = false;
   const until = Date.now() + LOCK_WAIT_MS;
   for (;;) {
-    try { fs.mkdirSync(DIR, { recursive: true }); fd = fs.openSync(LOCK_FILE, 'wx', 0o600); break; } catch (e) {
+    try { fs.mkdirSync(DIR, { recursive: true }); const fd = fs.openSync(LOCK_FILE, 'wx', 0o600); try { fs.writeSync(fd, token); } finally { fs.closeSync(fd); } mine = true; break; } catch (e) {
       if (!e || e.code !== 'EEXIST') break;
-      try { if (Date.now() - fs.statSync(LOCK_FILE).mtimeMs > STALE_LOCK_MS) { fs.unlinkSync(LOCK_FILE); continue; } } catch { /* gone already: try again */ }
+      let info = '', age = 0;
+      try { info = fs.readFileSync(LOCK_FILE, 'utf8'); age = Date.now() - fs.statSync(LOCK_FILE).mtimeMs; } catch { continue; }   // gone already: try again
+      if (staleLock(info, age)) {
+        const away = `${LOCK_FILE}.stale.${token.replace(' ', '-')}`;
+        try { fs.renameSync(LOCK_FILE, away); } catch { continue; }
+        let taken = ''; try { taken = fs.readFileSync(away, 'utf8'); } catch { /* gone */ }
+        if (taken !== info) { try { fs.linkSync(away, LOCK_FILE); } catch { /* another is there already */ } }   // it was a live lock made just then: put it back
+        try { fs.unlinkSync(away); } catch { /* gone */ }
+        continue;
+      }
       if (Date.now() > until) break;
-      nap(10);
+      nap(5);
     }
   }
   lockDepth++;
   try { return fn(); } finally {
     lockDepth--;
-    if (fd >= 0) { try { fs.closeSync(fd); } catch { /* closed */ } try { fs.unlinkSync(LOCK_FILE); } catch { /* gone */ } }
+    if (mine) { try { if (fs.readFileSync(LOCK_FILE, 'utf8') === token) fs.unlinkSync(LOCK_FILE); } catch { /* gone */ } }
   }
 }
 

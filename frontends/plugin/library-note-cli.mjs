@@ -40,7 +40,8 @@ export function parseArgs(argv) {
 
 export async function main(argv, { note = null, say = s => process.stdout.write(`${s}\n`) } = {}) {
   const p = parseArgs(argv);
-  const bad = m => { say(`${m}\n${USAGE}`); return 2; };
+  // a usage error is JSON too when --json was asked (read from argv itself: parseArgs may be the one that failed)
+  const bad = m => { say(argv.includes('--json') ? JSON.stringify({ ok: false, code: 'usage', say: m }) : `${m}\n${USAGE}`); return 2; };
   if (p.error) return bad(p.error);
   const { cmd, flags, rest } = p;
   if (!['find', 'add', 'add-book', 'list'].includes(cmd)) return bad('Say what to do.');
@@ -88,7 +89,7 @@ function readFrom(cmd, where) {
   try { raw = where === '-' ? fs.readFileSync(0, 'utf8') : fs.readFileSync(where, 'utf8'); } catch (e) { return { error: `--from: cannot read ${where === '-' ? 'standard input' : 'that file'}` }; }
   if (raw.length > FROM_MAX) return { error: '--from: too large' };
   let obj;
-  try { obj = JSON.parse(raw); } catch { return { error: '--from: not JSON' }; }
+  try { obj = JSON.parse(raw.replace(/^\uFEFF/, '')); } catch { return { error: '--from: not JSON' }; }
   if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return { error: '--from: a JSON object is needed' };
   const values = {};
   for (const [k, v] of Object.entries(obj)) {

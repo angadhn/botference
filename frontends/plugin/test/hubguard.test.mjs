@@ -14,6 +14,8 @@ process.env.PLUGIN_NO_LISTEN = '1';
 process.env.PLUGIN_PASSWORD = 'guest-pw';
 process.env.PLUGIN_OWNER_PASSWORD = 'owner-pw';
 process.env.BOTFERENCE_PROJECT_ROOT = fs.mkdtempSync(path.join(os.tmpdir(), 'bfp-guard-'));
+// a throwaway secrets folder: with none, the server reads THIS machine's own sign-in settings (plugin-access.json) and the test answers for that machine
+process.env.BOTFERENCE_SECRETS_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'bfp-guard-secrets-'));
 process.argv.push('--hosted');
 const server = await import('../server.mjs');
 const store = await import('../store.mjs');

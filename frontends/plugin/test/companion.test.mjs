@@ -4303,7 +4303,7 @@ async function main() {
     await test('--hosted without PLUGIN_PASSWORD refuses to start', async () => {
       const bare = tmpRoot('nopw');
       const proc = spawn(process.execPath, [SERVER, '--hosted'], {
-        env: { ...process.env, PORT: '0', BOTFERENCE_PROJECT_ROOT: bare, PLUGIN_PASSWORD: '' },
+        env: { ...process.env, PORT: '0', BOTFERENCE_PROJECT_ROOT: bare, PLUGIN_PASSWORD: '', BOTFERENCE_SECRETS_DIR: tmpRoot('nopw-secrets') },
         stdio: ['ignore', 'pipe', 'pipe'],
       });
       spawned.push(proc);

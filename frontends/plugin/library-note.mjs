@@ -94,33 +94,41 @@ export function createLibraryNote({ store, library, author = () => '', hubOrigin
     if (!hasText && !q && !n) return { ok: false, code: 'nothing', say: 'Give a note, or a passage, to keep.' };
     if (!q && !n && !pg.n && !ch) return { ok: false, code: 'nothing', say: 'Nothing to keep.' };
     const url = (store.readPageByKey(key) || {}).url;
-    const rec = url ? store.readPage(url) : null;
-    if (!rec) return { ok: false, code: 'not-found', say: 'That record could not be read.', candidates: [] };
+    if (!url || !store.readPage(url)) return { ok: false, code: 'not-found', say: 'That record could not be read.', candidates: [] };
+    // PLACING takes a while on a large book, and the companion may save the record meanwhile: so the passage is placed FIRST, and the record is read again, fresh, only
+    // inside the store lock, where it is checked for the same note, changed and saved with no waiting between (nothing older than that read is ever saved).
     const placed = hasText ? library.placeQuote(key, q, { chapter: ch }) : { placed: false, say: 'this book has no text, so the note is kept with the page or chapter you gave' };
     const kept = placed.placed ? placed.quote : q;
-    // the same note again: the same words at the same place (the text's own words when it was placed)
-    const same = (rec.threads || []).find(t => t && !t.deleted && sameWords(t.quote, kept) && sameWords(((t.msgs || [])[0] || {}).text, n)
-      && (Number(t.printed_page) || 0) === pg.n && sameWords(t.chapter_given, ch));
-    if (same) return { ok: true, duplicate: true, id: same.id, form: hasText ? (placed.placed ? 'placed' : 'unplaced') : 'placeless', say: 'Already there: nothing was written.', where: '', address: addressOf(key, same.id) };
-    // a placed note whose words were only partly matched keeps the passage AS GIVEN beside the text's own words (the owner can check one against the other)
     const partial = placed.placed && placed.words && placed.words.used < placed.words.of;
-    const made = { id: '' };
-    const write = () => {
-      const r = made.id ? store.readPage(url) : rec;
-      const thread = store.addThread(r, { ...(placed.placed ? placed.anchor : { quote: kept }), text: n, author: author() });
+    const sameNote = t => t && !t.deleted && sameWords(t.quote, kept) && sameWords(((t.msgs || [])[0] || {}).text, n) && (Number(t.printed_page) || 0) === pg.n && sameWords(t.chapter_given, ch);
+    const commit = () => {
+      const fresh = store.readPage(url);
+      if (!fresh) return { gone: true };
+      const dup = (fresh.threads || []).find(sameNote);
+      if (dup) return { dup: dup.id };
+      const thread = store.addThread(fresh, { ...(placed.placed ? placed.anchor : { quote: kept }), text: n, author: author() });
       thread.via = 'hub-link';
       if (pg.n) thread.printed_page = pg.n;
       if (ch) thread.chapter_given = ch;
       if (partial) thread.quote_given = q;
       thread.msgs[0].provenance = OWNER_TYPED; thread.msgs[0].channel = 'hub-link';
-      made.id = thread.id;
-      store.savePage(r);
+      store.savePage(fresh);
+      return { id: thread.id };
     };
-    write();
-    // The companion may have saved this record in the same instant (it keeps no lock around a whole read-change-write): read it back, and once more if the note is not there.
-    const there = () => ((store.readPage(url) || {}).threads || []).some(t => t && t.id === made.id);
-    if (!there()) { const first = made.id; made.id = ''; write(); if (!there()) return { ok: false, code: 'not-saved', say: `The note was not kept (the record changed under it: ${first}). Run it again.` }; }
-    const thread = { id: made.id };
+    const locked = fn => (store.withStoreLock ? store.withStoreLock(fn) : fn());
+    const there = id => ((store.readPage(url) || {}).threads || []).some(t => t && t.id === id);
+    let res = locked(commit);
+    if (res.gone) return { ok: false, code: 'not-found', say: 'That record could not be read.', candidates: [] };
+    if (res.dup) return { ok: true, duplicate: true, id: res.dup, form: hasText ? (placed.placed ? 'placed' : 'unplaced') : 'placeless', say: 'Already there: nothing was written.', where: '', address: addressOf(key, res.dup) };
+    // A writer with no lock (an older companion) may have saved over it in the same instant: look, and once more if the note is not there. The retry reads the record
+    // fresh and first asks whether the note is already in it; it never saves a copy it read before.
+    if (!there(res.id)) {
+      const first = res.id;
+      res = locked(commit);
+      if (res.gone || !(res.id ? there(res.id) : there(res.dup))) return { ok: false, code: 'not-saved', say: `The note was not kept (the record changed under it: ${first}). Run it again.` };
+      if (res.dup) res = { id: res.dup };
+    }
+    const thread = { id: res.id };
     const form = hasText ? (placed.placed ? 'placed' : 'unplaced') : 'placeless';
     const where = placed.placed ? placed.section : [ch ? (/^\d+$/.test(ch) ? `chapter ${ch}` : ch) : '', pg.n ? `page ${pg.n}` : ''].filter(Boolean).join(', ');
     const shape = n ? '' : ' (a highlight with no note)';
@@ -138,18 +146,22 @@ export function createLibraryNote({ store, library, author = () => '', hubOrigin
     if (year !== undefined && year !== null && String(year).trim() !== '') { y = Number(String(year).trim()); if (!Number.isInteger(y) || y < 1000 || y > 2999) return { ok: false, code: 'bad-year', say: 'The year must be a whole number from 1000 to 2999.' }; }
     let id = '';
     if (isbn !== undefined && isbn !== null && String(isbn).trim() !== '') { id = isbnOf(isbn); if (!id) return { ok: false, code: 'bad-isbn', say: 'An ISBN is ten or thirteen digits (the last of ten may be X).' }; }
-    const mine = Object.entries(store.readIndex()).filter(([, v]) => v && String(v.url).startsWith(PHYSICAL_URL));
-    const same = mine.find(([, v]) => sameWords(v.title, t) && sameWords(v.author, a));
-    if (same) return { ok: true, key: same[0], existing: true, say: 'That book is already in your Library: nothing was written.' };
-    if (mine.length >= NOTE_LIMITS.physicalMax) return { ok: false, code: 'too-many', say: 'There are too many books held on paper.' };
-    const rec = store.upsertPage({ url: `${PHYSICAL_URL}${crypto.randomBytes(12).toString('hex')}`, title: t, site: 'physical book', kind: 'book',
-      article_meta: { title: t, ...(a ? { author: a } : {}), ...(y ? { published: String(y) } : {}) },
-      ...(a || id ? { book: { ...(a ? { authors: [a] } : {}), ...(id ? { identifier: `isbn:${id}` } : {}) } } : {}) });
-    const key = store.pageKey(rec.url);
-    let moved = { ok: false };
-    try { moved = store.setHolding(key, 'physical'); } catch { /* the record is taken away below */ }
-    if (!moved.ok) { try { store.deletePage(rec.url); } catch { /* nothing more to do */ } return { ok: false, code: 'not-made', say: 'The book could not be added: nothing was kept.' }; }
-    return { ok: true, key, say: `Added "${t}", held on paper: it has no text, so its notes are kept with a page or a chapter.` };
+    const locked = fn => (store.withStoreLock ? store.withStoreLock(fn) : fn());
+    const made = locked(() => {
+      const mine = Object.entries(store.readIndex()).filter(([, v]) => v && String(v.url).startsWith(PHYSICAL_URL));
+      const same = mine.find(([, v]) => sameWords(v.title, t) && sameWords(v.author, a));
+      if (same) return { ok: true, key: same[0], existing: true, say: 'That book is already in your Library: nothing was written.' };
+      if (mine.length >= NOTE_LIMITS.physicalMax) return { ok: false, code: 'too-many', say: 'There are too many books held on paper.' };
+      const rec = store.upsertPage({ url: `${PHYSICAL_URL}${crypto.randomBytes(12).toString('hex')}`, title: t, site: 'physical book', kind: 'book',
+        article_meta: { title: t, ...(a ? { author: a } : {}), ...(y ? { published: String(y) } : {}) },
+        ...(a || id ? { book: { ...(a ? { authors: [a] } : {}), ...(id ? { identifier: `isbn:${id}` } : {}) } } : {}) });
+      const key = store.pageKey(rec.url);
+      let moved = { ok: false };
+      try { moved = store.setHolding(key, 'physical'); } catch { /* the record is taken away below */ }
+      if (!moved.ok) { try { store.deletePage(rec.url); } catch { /* nothing more to do */ } return { ok: false, code: 'not-made', say: 'The book could not be added: nothing was kept.' }; }
+      return { ok: true, key, say: `Added "${t}", held on paper: it has no text, so its notes are kept with a page or a chapter.` };
+    });
+    return made;
   }
 
   /** The book's notes in reading order (placed ones by their place in the text; the rest, and a book with no text, by page, then chapter as typed, then when added). */
@@ -171,7 +183,8 @@ export function createLibraryNote({ store, library, author = () => '', hubOrigin
    * The owner's own first message of a thread, changed (the Hub's Edit). Only a message the owner wrote through the Hub or `add` (owner-typed, channel hub-link),
    * the first of its thread; its words only (an empty text makes the thread a bare highlight). → { ok: true } | { ok: false, code: 'unknown' | 'unknown-thread' | 'not-yours' | 'bad-text', say }.
    */
-  function edit({ key, thread_id: id, text, ts }) {
+  function edit(args) { return (store.withStoreLock ? store.withStoreLock(() => editNow(args)) : editNow(args)); }
+  function editNow({ key, thread_id: id, text, ts }) {
     if (!KEY_RE.test(String(key)) || !library.has(key)) return { ok: false, code: 'unknown', say: 'That book is no longer in your Library.' };
     if (typeof text !== 'string' || text.length > NOTE_LIMITS.noteChars || TK_LINE.test(text)) return { ok: false, code: 'bad-text', say: `A note is text of at most ${NOTE_LIMITS.noteChars} characters, with no /tk line.` };
     const rec = store.readPage((store.readPageByKey(key) || {}).url);
