@@ -17,7 +17,7 @@ import { createHarness, POST } from './harness.mjs';
 import { main as cli } from '../hub-link-cli.mjs';
 import * as L from '../hub-link.mjs';
 import { epubCover, readZip, sniff, createCovers } from '../library-cover.mjs';
-import { VISIBILITIES, DEFAULT_VISIBILITY } from '../hub-library.mjs';
+import { VISIBILITIES, DEFAULT_VISIBILITY, webAddress } from '../hub-library.mjs';
 
 const TEST = path.dirname(fileURLToPath(import.meta.url));
 const SERVER = path.join(TEST, '..', 'server.mjs');
@@ -87,7 +87,7 @@ function send(route, body, { sign = true } = {}) {
     rq.on('error', reject); rq.end(text);
   });
 }
-const BOOK_URL = 'bfp-book://isbn/9780000000011', PLAIN_URL = 'bfp-book://isbn/9780000000012', PDF_URL = `bfp-pdf://text/${'cd'.repeat(32)}`, PDF2_URL = `bfp-pdf://text/${'ef'.repeat(32)}`;
+const BOOK_URL = 'bfp-book://isbn/9780000000011', PLAIN_URL = 'bfp-book://isbn/9780000000012', PDF_URL = `bfp-pdf://text/${'cd'.repeat(32)}`, PDF2_URL = 'https://papers.example.test/never-opened.pdf';
 let keys = {};
 await test('seed: two books (one with a cover in its EPUB, one without), two papers (one with its first page saved)', async () => {
   await POST(S, '/page', { url: BOOK_URL, title: 'An Invented Book', kind: 'book', file_name: 'invented-book.epub', article_meta: { author: 'A. Writer', published: '2011-03-04' } });
@@ -153,6 +153,20 @@ await test('a list asked without a mark filter carries each row\'s mark and neve
   const plain = (await send('library', {})).json;
   assert.ok(plain.books.every(b => ['private', 'public'].includes(b.visibility)));
   assert.ok(!JSON.stringify(plain).includes('"b64"'));
+});
+
+await test('a marked paper with a real web address names it (for the owner\'s Read); a local upload, a book, and an unmarked list never do', async () => {
+  const marked = (await send('library', { visibility: 'public' })).json.books;
+  assert.equal(marked.find(b => b.title === 'A Paper Never Opened').source, PDF2_URL);
+  for (const t of ['An Invented Paper', 'An Invented Book']) assert.equal(marked.find(b => b.title === t).source, undefined, t);
+  assert.ok(!JSON.stringify((await send('library', {})).json).includes('papers.example.test'), 'an ordinary list never carries it');
+  assert.ok(!JSON.stringify((await send('library', { kind: 'pdf' })).json).includes('papers.example.test'));
+});
+
+await test('webAddress: only a bare https address; credentials, other schemes, spaces, control characters and over-long ones give none', async () => {
+  const w = webAddress;
+  assert.equal(w('https://papers.example.test/a.pdf?x=1#p=2'), 'https://papers.example.test/a.pdf?x=1#p=2');
+  for (const bad of ['http://a.example.test/a.pdf', 'https://u:p@a.example.test/a.pdf', 'bfp-pdf://text/' + 'a'.repeat(64), 'https://a.example.test/a b', 'https://a.example.test/a\u0001', `https://a.example.test/${'x'.repeat(2000)}`, '', null]) assert.equal(w(bad), '');
 });
 
 cleanup();

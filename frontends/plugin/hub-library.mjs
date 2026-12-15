@@ -60,6 +60,17 @@ export const LIST_KINDS = Object.freeze(['essay', 'book', 'pdf']);
 /** The two shelves, one named list; a document with no stored shelf is on the first. */
 export const SHELVES = Object.freeze(['reading', 'not-reading']);
 export const DEFAULT_SHELF = SHELVES[0];
+/**
+ * A paper's own web address, for the OWNER's Read only: the record's `url` when it is a bare https address (no credentials, no spaces or control
+ * characters, capped), in its written-out form; else '' (a local upload keyed `bfp-pdf://…` keeps no file, so it has none). Never part of the public shelf.
+ */
+export const SOURCE_CHARS = 2000;
+export function webAddress(raw) {
+  if (typeof raw !== 'string' || raw.length > SOURCE_CHARS || /[\u0000-\u0020\u007f-\u009f\u2028\u2029\u202a-\u202e\u2066-\u2069]/.test(raw)) return '';
+  let u; try { u = new URL(raw); } catch { return ''; }
+  return u.protocol === 'https:' && !u.username && !u.password && u.hostname && u.href.length <= SOURCE_CHARS ? u.href : '';
+}
+
 /** Who may see a book or paper on the public shelf, one named list: `private` (the default) or `public`. One field per document, changed only by setVisibility. */
 export const VISIBILITIES = Object.freeze(['private', 'public']);
 export const DEFAULT_VISIBILITY = VISIBILITIES[0];
@@ -305,10 +316,12 @@ export function createLibrary({ store, blocksOf = () => ({ blocks: [], cut: fals
       const page = store.readPageByKey(key);
       const pub = visibilityOf(key, marks);
       const open = page ? (page.threads || []).filter(isOpen).length : 0;
+      // (only in a list of the marked, only a paper's, only when it has a real address: what the owner's Read on the shelf opens)
+      const source = visibility === 'public' && pub === 'public' && v.kind === 'pdf' ? webAddress(v.url) : '';
       return { key, title: line(v.title, LIBRARY_LIMITS.titleChars) || '(untitled)', ...(v.author ? { author: line(v.author, LIBRARY_LIMITS.authorChars) } : {}), kind: v.kind,
         shelf: shelfOf(key, shelves), visibility: pub, ...(yearOf(page) ? { year: yearOf(page) } : {}),
         // (a marked item's cover picture, by the name of its bytes: what the public shelf's Hub asks for; prepareCovers makes them before a marked list)
-        ...(pub === 'public' && covers && covers.knownId(key) ? { cover: covers.knownId(key) } : {}),
+        ...(pub === 'public' && covers && covers.knownId(key) ? { cover: covers.knownId(key) } : {}), ...(source ? { source } : {}),
         ...(store.holdingOf(key) === 'trimmed' ? { holding: 'trimmed' } : (freeable[key] > 0 ? { freeable: freeable[key] } : {})), ...(shownPlaceLabel(places[key]) ? { place: line(shownPlaceLabel(places[key]), 90) } : {}), open_threads: open, has_text: store.hasSnapshot(key) && textSections(docOf(key)).length > 0, updated_at: String(v.updated_at || '') };
     });
     return { total, next: from + n < total ? from + n : null, books: [...shown, ...essayRows] };
