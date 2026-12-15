@@ -12,7 +12,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const VALUE_FLAGS = ['book', 'quote', 'note', 'page', 'chapter', 'title', 'author', 'year', 'isbn'];
-const USAGE = 'Usage: botference library-note find <words> | add --book <key|title> [--quote <passage>] [--note <text>] [--page <n>] [--chapter <text>] | add-book --title <t> [--author <a>] [--year <y>] [--isbn <i>] | list --book <key|title>   (add --json for JSON)';
+const USAGE = 'Usage: node library-note-cli.mjs find <words> | add --book <key|title> [--quote <passage>] [--note <text>] [--page <n>] [--chapter <text>] | add-book --title <t> [--author <a>] [--year <y>] [--isbn <i>] | list --book <key|title>   (add --json for JSON)';
 
 /** → { cmd, flags, rest } | { error }. A flag's value is the next argument, whatever it starts with; `--json` takes none. */
 export function parseArgs(argv) {
