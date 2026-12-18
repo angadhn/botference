@@ -159,21 +159,41 @@ export const clippingPublishable = (settings, c) => !!c && (!c.dropped.length ||
 // body never defines. Nothing here changes a part's markdown or its plain text: what a quote is checked against stays as it was.
 export const FOOTNOTE_LIMITS = Object.freeze({ label: 40, notes: 200, noteChars: 4000 });
 const FOOTNOTE_LABEL = /^[A-Za-z0-9_-]{1,40}$/;
-// (a line inside a fenced code block is not the essay's own writing: no note starts there and no mark is read there)
-const FENCE = /^\s{0,3}(`{3,}|~{3,})/;
+// READING AN ESSAY'S LINES FOR ITS NOTES. Where a line is, is ONE field (`mode`, one of NOTE_SCAN_MODES), moved only by `move`,
+// which refuses a move NOTE_SCAN_MOVES does not list:
+//   text      the essay's own writing
+//   note      in a note ([^label]: …) or a line that continues it
+//   note_gap  a blank line after a note: only an indented line (a later paragraph of the note) or another note continues it
+//   code      inside a fenced code block: not the essay's writing, so no note starts there and no mark is read there. The fence
+//             that opened it (its character and length) is what this mode holds; only the same character, at least as long, closes it.
+export const NOTE_SCAN_MODES = Object.freeze(['text', 'note', 'note_gap', 'code']);
+export const NOTE_SCAN_MOVES = Object.freeze({ text: ['text', 'note', 'code'], note: ['note', 'note_gap', 'text', 'code'], note_gap: ['note_gap', 'note', 'text', 'code'], code: ['code', 'text'] });
+const NOTE_START = /^\s*\[\^([^\]\n]{1,100})\]:\s*(.*)$/;
+/** Each line of `md` with the mode it is read in: { line, mode, start } (`start`: the match of a line that starts a note, else null; a fence's own lines are code). */
+function* noteScan(md) {
+  let mode = 'text', fence = null;
+  const move = (to) => { if (!NOTE_SCAN_MOVES[mode].includes(to)) throw new Error(`note scan: cannot go from ${mode} to ${to}`); mode = to; };
+  for (const line of String(md || '').split(/\r?\n/)) {
+    const f = /^\s{0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+    if (mode === 'code') {
+      if (f && f[1][0] === fence[0] && f[1].length >= fence.length && !f[2].trim()) { yield { line, mode, start: null }; fence = null; move('text'); } else yield { line, mode, start: null };
+      continue;
+    }
+    if (f) { fence = f[1]; move('code'); yield { line, mode, start: null }; continue; }
+    const start = NOTE_START.exec(line);
+    if (start) move('note');
+    else if (!line.trim()) move(mode === 'text' ? 'text' : 'note_gap');
+    else if (mode === 'note_gap') move(/^(?: {4}|\t)/.test(line) ? 'note' : 'text');
+    yield { line, mode, start };
+  }
+}
 function footnoteDefs(md) {
   const defs = new Map();
-  let at = null, gap = false, fence = false;
-  for (const line of String(md || '').split(/\r?\n/)) {
-    if (FENCE.test(line)) { fence = !fence; at = null; continue; }
-    if (fence) continue;
-    const m = /^\s*\[\^([^\]\n]{1,100})\]:\s*(.*)$/.exec(line);
-    if (m) { at = FOOTNOTE_LABEL.test(m[1]) && !defs.has(m[1]) ? m[1] : null; gap = false; if (at) defs.set(at, [m[2]]); continue; }
-    if (!line.trim()) { gap = true; continue; }
-    // (after a blank line only an indented line still belongs to the note: its later paragraphs)
-    if (gap && !/^(?: {4}|\t)/.test(line)) at = null;
-    gap = false;
-    if (at) defs.get(at).push(line.trim());
+  let at = null;   // the note being read, when its label is a plain one seen for the first time
+  for (const { line, mode, start } of noteScan(md)) {
+    if (start) { at = FOOTNOTE_LABEL.test(start[1]) && !defs.has(start[1]) ? start[1] : null; if (at) defs.set(at, [start[2]]); }
+    else if (mode === 'note') { if (at) defs.get(at).push(line.trim()); }
+    else if (mode !== 'note_gap') at = null;
   }
   return defs;
 }
@@ -183,10 +203,8 @@ export function footnotesFor(partMd, body) {
   const out = [];
   const seen = new Set();
   const re = /\[\^([^\]\n]{1,100})\](?!:)/g;
-  let fence = false;
-  for (const raw of String(partMd || '').split(/\r?\n/)) {
-    if (FENCE.test(raw)) { fence = !fence; continue; }
-    if (fence || /^\s*\[\^[^\]\n]{1,100}\]:/.test(raw)) continue;
+  for (const { line: raw, mode, start } of noteScan(partMd)) {
+    if (mode === 'code' || start) continue;
     const line = raw.replace(/(`{1,10})[^`\n]{1,2000}?\1/g, ' ');   // (not inside a code span either)
     for (let m; (m = re.exec(line));) {
       const label = m[1];

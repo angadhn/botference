@@ -1,7 +1,7 @@
 // A part's footnotes (clippings.mjs footnotesFor): the notes its marks refer to, read from the whole essay, beside the part.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { footnotesFor, FOOTNOTE_LIMITS, clippingText } from '../clippings.mjs';
+import { footnotesFor, FOOTNOTE_LIMITS, clippingText, NOTE_SCAN_MODES, NOTE_SCAN_MOVES } from '../clippings.mjs';
 
 const BODY = ['## One', '', 'A claim.[^1] Another[^b] and the first again.[^1]', '', '## Two', '', 'A later claim.[^2] One never written.[^9]', '',
   '[^1]: The first note, with a [link](https://example.com/a).', '', '[^b]: A named note', 'on two lines.', '', '[^2]: The second note.'].join('\n');
@@ -46,4 +46,15 @@ test('code is not the essay\'s writing: a mark or a note inside a fence or a cod
 
 test('notes written on consecutive lines are each their own', () => {
   assert.deepEqual(footnotesFor('A.[^1] B.[^2]', 'A.[^1] B.[^2]\n\n[^1]: One.\n[^2]: Two.\n[^3]: Three.'), [{ label: '1', markdown: 'One.' }, { label: '2', markdown: 'Two.' }]);
+});
+
+test('a fence is closed only by its own character, at least as long: other fence lines inside it are code', () => {
+  const body = 'Before.[^1]\n\n```\n~~~\nstill code [^9]\n```\n\nBetween.[^2]\n\n````\n```\n[^2]: not the note\n```\n````\n\nAfter.[^3]\n\n[^1]: One.\n[^2]: Two.\n[^3]: Three.\n[^9]: Nine.';
+  assert.deepEqual(footnotesFor(body, body), []);
+  assert.deepEqual(footnotesFor(body.slice(0, body.indexOf('[^1]: One.')), body).map((n) => [n.label, n.markdown]), [['1', 'One.'], ['2', 'Two.'], ['3', 'Three.']]);
+});
+
+test('the scan\'s modes are one list, and every move named is between two of them', () => {
+  assert.deepEqual(Object.keys(NOTE_SCAN_MOVES).sort(), [...NOTE_SCAN_MODES].sort());
+  for (const to of Object.values(NOTE_SCAN_MOVES).flat()) assert.ok(NOTE_SCAN_MODES.includes(to));
 });
