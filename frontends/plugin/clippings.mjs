@@ -152,6 +152,44 @@ export const canonicalSource = (raw, opts) => canonicalSourceOf(raw, opts).url;
  *  page then), or the owner has confirmed the address as it now is (`confirmed_sources`). */
 export const clippingPublishable = (settings, c) => !!c && (!c.dropped.length || ((settings && settings.confirmed_sources) || []).includes(c.facts.source));
 
+// ---- a part's footnotes: the notes its marks ([^label]) refer to, wherever in the body they are written -----------------------------
+// An essay's notes are written once, at its end ("[^label]: the note", then any lines up to a blank one), so a part cut from the
+// middle has the marks and not the notes. This reads them for one part: each label the part marks, in the order of first use, with
+// the note's own markdown. A label the part defines itself is left out (its note is already in the part's text), and so is one the
+// body never defines. Nothing here changes a part's markdown or its plain text: what a quote is checked against stays as it was.
+export const FOOTNOTE_LIMITS = Object.freeze({ label: 40, notes: 200, noteChars: 4000 });
+const FOOTNOTE_LABEL = /^[A-Za-z0-9_-]{1,40}$/;
+function footnoteDefs(md) {
+  const defs = new Map();
+  let at = null;
+  for (const line of String(md || '').split(/\r?\n/)) {
+    const m = /^\s{0,3}\[\^([^\]\n]{1,100})\]:\s*(.*)$/.exec(line);
+    if (m) { at = FOOTNOTE_LABEL.test(m[1]) && !defs.has(m[1]) ? m[1] : null; if (at) defs.set(at, [m[2]]); continue; }
+    if (!line.trim()) { at = null; continue; }
+    if (at) defs.get(at).push(line.trim());
+  }
+  return defs;
+}
+export function footnotesFor(partMd, body) {
+  const own = footnoteDefs(partMd);
+  const defs = footnoteDefs(body);
+  const out = [];
+  const seen = new Set();
+  const re = /\[\^([^\]\n]{1,100})\](?!:)/g;
+  for (const line of String(partMd || '').split(/\r?\n/)) {
+    if (/^\s{0,3}\[\^[^\]\n]{1,100}\]:/.test(line)) continue;
+    for (let m; (m = re.exec(line));) {
+      const label = m[1];
+      if (seen.has(label) || own.has(label) || !defs.has(label)) continue;
+      seen.add(label);
+      const markdown = defs.get(label).join(' ').trim().slice(0, FOOTNOTE_LIMITS.noteChars);
+      if (markdown) out.push({ label, markdown });
+      if (out.length >= FOOTNOTE_LIMITS.notes) return out;
+    }
+  }
+  return out;
+}
+
 // ---- the plain text (clippingText v2): what a quote is checked against, and what the Hub may show for selection ------------------
 // v2 = v1 with every inside BOUNDED, as the Hub writes it (WIRE-clip.md "clippingText v2"): a bracket's or a tag's insides at most
 // CLIP_BOUNDS.inside characters, an address at most .address, a footnote label 1 to .label; nothing crosses a line end. Past a bound

@@ -84,6 +84,8 @@ await test('CLIPPING: markdown and its plain text, paged; anything not on the li
   assert.equal(r.json.rev, (await send('clippings', {})).json.collections[0].clippings[1].rev, 'the same rev as the list');
   assert.match(r.json.markdown, /\[Maritime Commission\]\(https:\/\/en\.example\.com\/mc\)/);
   assert.equal(r.json.text, 'Shipyards were busy during the war. The Maritime Commission planned hundreds of ships.\n\nA second paragraph about welding and prefabrication.\n\nA note.');
+  // (its one part writes its own note, so there is none to send beside it: clip-footnotes.test.mjs has the cut essay)
+  assert.deepEqual(r.json.footnotes, []);
   for (const name of ['Not listed.md', 'Linked.md', 'nothing.md']) assert.equal((await send('clipping', { id: C.clippingId(name) })).status, 404, name);
   assert.equal((await send('clipping', { id: '../../etc/passwd' })).status, 400);
   assert.equal((await send('clipping', { id: ID1, page: 2 })).status, 400);

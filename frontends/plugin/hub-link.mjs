@@ -41,7 +41,7 @@ import { isPublishableMsg, PROMPT_MODES } from './blyg-note.mjs';
 import { audioTypeOf, sniffAudio, SPEECH_LIMITS } from './hub-speech.mjs';
 import { IMAGE_LIMITS, IMAGE_TYPE, startsLikeJpeg } from './hub-image.mjs';
 import { FIGURE_SERVE_PATH_RE, IMAGE_SERVE_PATH_RE } from './tk-figure-serve.mjs';
-import { pagesOf, bodyText, partAt, placeWhole, contentsOf } from './clippings.mjs';
+import { pagesOf, bodyText, partAt, placeWhole, contentsOf, footnotesFor } from './clippings.mjs';
 import { SHELVES as LIBRARY_SHELVES, LIST_KINDS as LIBRARY_LIST_KINDS, VISIBILITIES as LIBRARY_VISIBILITIES } from './hub-library.mjs';
 import { CLIP_FAILURES } from './clip.mjs';
 import { WHERE as LIBRARY_WHERE, RELEASE_SAY } from './library-notes.mjs';
@@ -889,7 +889,9 @@ export function createHubLink(deps) {
       if (page > pages.length) return { status: 400, body: { ok: false, error: `page must be 1 to ${pages.length}` } };
       const split = sp ? { split: sp.split, ...(sp.source ? { heading_source: sp.source } : {}), part_title: sp.parts[page - 1].title, part_start: sp.parts[page - 1].start, prev_title: page > 1 ? sp.parts[page - 2].title : '', next_title: page < sp.parts.length ? sp.parts[page].title : '',
         toc: contentsOf(sp).slice(0, 200).map(e => ({ t: e.t, p: e.p, subs: e.subs.slice(0, 60) })), ...(at === null ? {} : { at }) } : {};
-      return { status: 200, body: { ok: true, ...c.facts, page, pages: pages.length, markdown: pages[page - 1], text: sp ? sp.parts[page - 1].text : bodyText(pages[page - 1]), ...split } };
+      return { status: 200, body: { ok: true, ...c.facts, page, pages: pages.length, markdown: pages[page - 1], text: sp ? sp.parts[page - 1].text : bodyText(pages[page - 1]),
+        // (the notes this part's footnote marks refer to, written elsewhere in the essay: beside the part, never in its text)
+        footnotes: footnotesFor(pages[page - 1], typeof c.body === 'string' ? c.body : pages.join('\n\n')), ...split } };
     },
     // ---- paste a link: a job, answered at once (clip.mjs); it touches no reply record ----
     async clip(data) {
