@@ -62,6 +62,14 @@ export function splitBundles(text) {
   });
   return { rest, bundles };
 }
+/**
+ * THE ONE TEST of whether an instruction asks for a figure: a passage is given the figures capability (and code execution, which depends
+ * on it) only when this says yes, for either agent on any CLI version. Deliberately narrow: a whole word (or its plural) of FIGURE_WORDS, case
+ * ignored. A line that only asks for a link or for text never matches, and a miss costs the owner one reworded instruction.
+ */
+export const FIGURE_WORDS = Object.freeze(['plot', 'figure', 'chart', 'graph', 'diagram', 'draw', 'sketch', 'illustrate']);
+const FIGURE_WORD_RE = new RegExp(`(?<![\\p{L}\\p{N}_])(?:${FIGURE_WORDS.join('|')})(?:s|ing)?(?![\\p{L}\\p{N}_])`, 'iu');
+export const asksForFigure = instruction => FIGURE_WORD_RE.test(String(instruction == null ? '' : instruction));
 export const FIGURE_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 const FILE_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 const SAFE_PATH = /^\/[A-Za-z0-9 ._@+,()'&~/-]+$/;

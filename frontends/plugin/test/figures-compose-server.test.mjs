@@ -123,6 +123,18 @@ await test('A HUB GAP MAY RUN CODE only when the companion names a plots interpr
   await send('cancel', { rid: 'rid-fig-run-0002' });
 });
 
+await test('A HUB GAP THAT DOES NOT ASK FOR A FIGURE (only a link or text) is given no file tool and no figures guidance, though the site checkout would allow figures', async () => {
+  fs.writeFileSync(path.join(root, 'oneshot.jsonl.answer'), 'Done.');
+  fs.writeFileSync(path.join(root, 'oneshot.jsonl.write'), '[]');
+  const r = await send('reply', { rid: 'rid-fig-nofig-01', compose: true, comment: 'Mine.\n/tk-claude link to my earlier post on waves', intent: 'draft' });
+  assert.equal(r.status, 200, JSON.stringify(r.json));
+  await waitFor(async () => { const x = await status('rid-fig-nofig-01', true); return x.fill === 'ready' ? x : null; }, 'the passage filled', 30000);
+  const l = fs.readFileSync(path.join(root, 'oneshot.jsonl'), 'utf8').trim().split('\n').map(x => JSON.parse(x)).pop();
+  assert.ok(!l.argv.join(' ').includes('Write(') && !l.input.includes('FIGURES.'));
+  assert.ok(!l.argv[l.argv.indexOf('--tools') + 1].split(',').some(t => t === 'Write' || t === 'Edit' || t === 'Bash'));
+  await send('cancel', { rid: 'rid-fig-nofig-01' });
+});
+
 cleanup();
 rig.done();
 console.log(`\n${passed()} passed, ${failures().length} failed`);

@@ -28,7 +28,7 @@ import { validateTkRead, tkCapsFor, ownerHosts } from './tk-read.mjs';
 import { draftPrompt, DRAFT_TASKS, GAP_LIMITS } from './tkgaps.mjs';
 import { CONFIG_PATH, MODEL_RE, EFFORT_RE } from './store.mjs';
 import { readJsonState } from './fsjson.mjs';
-import { checkGrant, snapshotFigures, scanFigures } from './tk-figures.mjs';
+import { checkGrant, asksForFigure, snapshotFigures, scanFigures } from './tk-figures.mjs';
 import { execFor, grantForRun } from './tk-exec.mjs';
 import { capsParts } from './tk-read.mjs';
 
@@ -76,6 +76,8 @@ const firstWords = (t, n) => { const w = t.split(/\s+/); return w.length <= n ? 
 /** One answer. → { text, model?, at } | { error } */
 export async function fillGap(req0, { env = process.env, config = CONFIG_PATH, now = Date.now } = {}) {
   let req = req0;
+  // (figures only for an instruction that asks for one, tk-figures.mjs asksForFigure: the same test as a /tk passage; otherwise the run is a text run)
+  if (req.figures && !asksForFigure(req.instruction)) { req = { ...req }; delete req.figures; }
   const { model, effort } = agentSetting(req.agent, config);
   // what the agent may use: the same capability set as a /tk passage written on this machine (channel api), from the same settings
   const got = readJsonState(config);

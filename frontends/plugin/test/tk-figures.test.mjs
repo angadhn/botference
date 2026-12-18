@@ -255,6 +255,54 @@ test('runOneShot refuses a figures run with no grant, and a Codex figures run on
   assert.equal(r2.error, O.CODEX_FIGURES_OFF_SAY);
 });
 
+test('asksForFigure: whole words that ask for a plot or figure, any case; a link or text alone never does', () => {
+  for (const y of ['Plot y = sin(x)', 'make a FIGURE of it', 'two charts please', 'draw a diagram', 'graph the data', 'Sketch the curve, plotting both']) assert.equal(F.asksForFigure(y), true, y);
+  for (const n of ['link to my post on waves', 'explain the idea', 'cite the paper', 'graphene is thin', 'configure it', 'a figurehead', '', null, undefined]) assert.equal(F.asksForFigure(n), false, String(n));
+});
+
+// What the caller (server.mjs, fill-gap-cli.mjs) does: the figures capability only when the instruction asks for a figure.
+const capsFor = (instruction, agent) => T.tkCapsFor({ read: { roots: [] }, agent, channel: 'api', figures: F.asksForFigure(instruction) });
+const codexRun = async (caps, { version, helper = true }) => {
+  const seen = [];
+  const r = await O.runOneShot('codex', 'x', { caps, ...(T.capsParts(caps).figures ? { figures: G().g } : {}), codexBin: '/usr/bin/true', codexCliVersion: async () => version, codexHelper: () => helper,
+    jail: o => { seen.push(o); return { ok: false, error: 'stop here' }; } });
+  return { r, seen };
+};
+test('Codex, an install that cannot hold figures: a passage that asks for no figure runs as a no-figures run (record says so); one that asks for a plot is refused', async () => {
+  const link = capsFor('link to my post on waves', 'codex');
+  assert.equal(link, 'web');
+  const a = await codexRun(link, { version: '0.0.1' });
+  assert.equal(a.r.error, 'stop here', 'it got as far as the jail: it was not refused');
+  assert.equal(a.seen.length, 1);
+  assert.equal(a.seen[0].run, 'plain');
+  assert.ok(!a.seen[0].figures && !a.seen[0].exec);
+  // exactly the jail options a run with no figures grant at all gets
+  const b = await codexRun(T.tkCapsFor({ read: { roots: [] }, agent: 'codex', channel: 'api', figures: false }), { version: '0.0.1' });
+  assert.deepEqual(Object.keys(a.seen[0]).sort(), Object.keys(b.seen[0]).sort());
+  assert.equal(a.seen[0].run, b.seen[0].run);
+  assert.match(O.codexRunFor({ caps: link, version: '0.0.1', helper: true }).note, new RegExp(O.CODEX_SEARCH_OFF_SAY));
+  const c = await codexRun(capsFor('plot y = sin(x)', 'codex'), { version: '0.0.1' });
+  assert.equal(c.r.error, O.CODEX_FIGURES_OFF_SAY);
+  assert.equal(c.seen.length, 0);
+});
+test('Codex, the verified version with its helper: a plot instruction gets figures as before; a link-only one does not', async () => {
+  const ok = { version: O.CODEX_NOTES_VERSION };
+  const p = await codexRun(capsFor('plot y = sin(x)', 'codex'), ok);
+  assert.equal(p.seen[0].run, 'figures');
+  assert.ok(p.seen[0].figures);
+  const l = await codexRun(capsFor('link to my post', 'codex'), ok);
+  assert.equal(l.seen[0].run, 'web-helper');
+  assert.ok(!l.seen[0].figures);
+});
+test('Claude: a plot instruction gets the figures capability and file tools; a link-only one gets neither', () => {
+  assert.equal(capsFor('plot y = sin(x)', 'claude'), 'web+figures');
+  assert.equal(capsFor('link to my post', 'claude'), 'web');
+  const { g } = G();
+  const plain = O.oneshotCommand('claude', { caps: 'web', dir: '/tmp/x', out: '/tmp/y' });
+  assert.ok(!plain.args.join(' ').includes('Write('));
+  assert.ok(JSON.parse(plain.args[plain.args.indexOf('--settings') + 1]).permissions.deny.includes('Write'));
+});
+
 test('the prompt: figures guidance only with the capability, naming the layout; nothing else changes', () => {
   const base = draftPrompt({ instruction: 'plot it', context: 'x [GAP]', caps: 'web', style: '' });
   const withF = draftPrompt({ instruction: 'plot it', context: 'x [GAP]', caps: 'web+figures', figures: { name: 'demo' }, style: '' });

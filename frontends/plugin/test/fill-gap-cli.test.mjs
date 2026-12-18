@@ -178,6 +178,17 @@ test('fill-gap WITHOUT figures: no file tool, no guidance (a gap is exactly what
   assert.ok(JSON.parse(argv[argv.indexOf('--settings') + 1]).permissions.deny.includes('Write'));
 });
 
+test('fill-gap with a grant but an instruction that asks for no figure: a text run, no file tool, no code, no figures in the answer', () => {
+  const b = blogDirs();
+  const root = setup(null);
+  const py = path.join(root, 'py'); fs.copyFileSync('/bin/sh', py);
+  const r = fill(root, { agent: 'claude', instruction: 'link to my post on waves', context: 'x [GAP]', figures: { name: b.name, dirs: b.dirs } }, { BOTFERENCE_PLOTS_PYTHON: py });
+  assert.equal(r.status, 0);
+  assert.ok(!('figures' in r.out) && !('exec' in r.out));
+  const { argv, input } = r.log[0];
+  assert.ok(!argv.join(' ').includes('Write(') && !argv.join(' ').includes('Bash(') && !input.includes('FIGURES.'));
+});
+
 test('fill-gap figures: a bad grant is refused before anything runs; a note task takes none', () => {
   const root = setup(null);
   const b = blogDirs();

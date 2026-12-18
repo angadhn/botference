@@ -50,7 +50,7 @@ import { gapAgentOf, gapStyleOf, gapExportOf, OWNER_TYPED, ownerTyped, buildGaps
   GAP_LIMITS, forGuest } from './tkgaps.mjs';
 import { runOneShot, codexJail, claudeJail, CLAUDE_FETCH_RULES_VERSION } from './oneshot.mjs';
 import { validateTkRead, tkCapsFor, ownerHosts, capsParts, FIGURE_CHANNELS } from './tk-read.mjs';
-import { checkGrant, figureDirs, figureNameTaken, essayNameFor } from './tk-figures.mjs';
+import { checkGrant, asksForFigure, figureDirs, figureNameTaken, essayNameFor } from './tk-figures.mjs';
 import { execFor, grantForRun } from './tk-exec.mjs';
 import { readFigure, figureHeaders, imageHeaders } from './tk-figure-serve.mjs';
 import { loadCatalogue } from './tk-links.mjs';
@@ -3262,9 +3262,10 @@ async function fillEach(url, target, ts, ids, token) {
       // WHAT THE PASSAGE'S AGENT MAY USE: one choice, from the settings, the agent and WHO WROTE THIS INSTRUCTION (the gap's `from`,
       // set when the instruction was born: never the message's last save; none → the web only) (tk-read.mjs)
       const read = validateTkRead(store.readConfig());
-      // FIGURES (tk-figures.mjs): an owner-typed line of a door in FIGURE_CHANNELS (never `api`: a tool's line) may make a plot, but only
+      // FIGURES (tk-figures.mjs): an owner-typed line of a door in FIGURE_CHANNELS (never `api`: a tool's line) whose instruction ASKS FOR a plot or
+      // figure (asksForFigure: one test, for both agents) may make one, but only
       // where "Where my blyg lives" is valid, in the three folders of THAT SITE CHECKOUT, under the one name this conversation keeps
-      fig = FIGURE_CHANNELS.includes(gap.from) && gap.from !== 'api' ? figuresGrantFor(page, target, (page.custom_title || page.title) || '') : null;
+      fig = FIGURE_CHANNELS.includes(gap.from) && gap.from !== 'api' && asksForFigure(gap.instruction) ? figuresGrantFor(page, target, (page.custom_title || page.title) || '') : null;
       // MAY IT RUN CODE (tk-exec.mjs): the owner's own door, the owner-typed line, and the plots interpreter set in config.json (plots_python) or the
       // environment; one function says (execModeFor), and the run then has the extensions a run makes
       if (fig) { const ex = execFor({ channel: gap.from, agent, config: store.readConfig() }); if (ex.mode === 'approved-run') fig = { ...fig, grant: { ...grantForRun(fig.grant), exec: ex.run } }; }
