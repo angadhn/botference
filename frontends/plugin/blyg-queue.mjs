@@ -585,7 +585,9 @@ export function createQueue(deps) {
     // The drawer's other choice for a draft the Hub pressed (the latest press replaces it) would shrink the stack, so it is not offered)
     { const inChosen = x => x.page_url === page.url && x.args && x.args.scope === 'chosen' && (x.args.thread_ids || []).includes(threadId);
       const clash = open().find(x => (scope === 'chosen' ? [...named].some(n => sameThread(x, page.url, n) || (x.args && (x.args.thread_ids || []).includes(n))) : inChosen(x)));
-      if (clash) return { ok: false, status: 409, error: 'This draft is waiting to be published with others as one post, so it cannot be published or looked at on its own. Cancel that from the Hub first; nothing was changed.' }; }
+      if (clash) return { ok: false, status: 409, error: clash.args && clash.args.scope === 'chosen'
+        ? 'This draft is in a post of several drafts that is waiting to be published, so it cannot be published or looked at on its own. Cancel that post from the Hub, or from the queue list here; nothing was changed.'
+        : 'One of these drafts is already waiting to be published on its own, so the drafts were not put together. Nothing was changed.' }; }
     if (scope === 'chosen') {
       const found = named.map(n => (page.threads || []).find(t => t && t.id === n));
       if (found.some(t => !t || isPublishedThread(t) || !eligibleThread(t).ok)) return { ok: false, status: 409, error: CHOSEN_GONE_SAY, cancelled_for: 'chosen-changed' };

@@ -680,6 +680,8 @@ export function createHubLink(deps) {
     }
     const e = rec.step === 'saved' ? openEntryFor(rec, q.entries) : entryOf(rec, q.entries);
     if (state === 'queued' && e) v.ahead = Number(e.ahead) || 0;
+    // (one of several drafts published as one post: how many, so the Hub can say the post is cancelled whole)
+    if (e && Array.isArray(e.thread_ids) && e.thread_ids.length > 1) v.together = e.thread_ids.length;
     if (state === 'published') {
       const p = (thread && thread.blyg_published) || {};
       const r = (e && e.result) || {};

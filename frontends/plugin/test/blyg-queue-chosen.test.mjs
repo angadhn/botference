@@ -189,7 +189,7 @@ test('THE DRAWER pressing the LEAD (or any named draft) of a waiting post is ref
     for (const extra of [{}, { scope: 'above' }, { look: true }]) {
       const got = await drawerPress(b, POST_PAGE, id, extra);
       assert.deepEqual([got.ok, got.status], [false, 409], `${id} ${JSON.stringify(extra)}: ${got.error}`);
-      assert.match(got.error, /with others as one post/);
+      assert.match(got.error, /in a post of several drafts/);
     }
   }
   assert.equal(JSON.stringify(stackOf(b, r.queued.id)), before, 'the waiting post was not touched');
@@ -250,4 +250,19 @@ test('A POST OF CHOSEN DRAFTS links back to the owner\'s earlier reply on the po
   const r = await b.together(POST_PAGE, ['d1', 'd2']);
   await until(() => b.stateOf(r.queued.id) === 'published', 'the post', 20000);
   assert.match(allNotes(rig), /Earlier: \[An earlier reply\]\(https:\/\/blyg\.example\.test\/b\/earlier\/\)/);
+});
+
+test('A DRAFT ALREADY WAITING ON ITS OWN: naming it in a post of several drafts is refused with words that say so (not the words for a draft inside a post)', async t => {
+  const rig = makeRig({ confirm: 'never' }); t.after(rig.done);
+  const busy = page(OTHER_PAGE, [hubDraft('o1', 'a passage of another post', 'Something else first.')]);
+  const p = page(POST_PAGE, [hubDraft('d1', 'passage number one here', 'Comment ONE.'), hubDraft('d2', 'passage number two here', 'Comment TWO.')]);
+  const b = boot(rig, [busy, p]); t.after(() => b.q.stop());
+  rig.control({ apply: 'hold' });
+  await b.hub(OTHER_PAGE, 'o1');
+  assert.ok((await b.hub(POST_PAGE, 'd1')).ok);
+  const got = await b.together(POST_PAGE, ['d1', 'd2']);
+  assert.deepEqual([got.ok, got.status], [false, 409]);
+  assert.match(got.error, /already waiting to be published on its own/);
+  assert.doesNotMatch(got.error, /post of several drafts/);
+  rig.control({});
 });
