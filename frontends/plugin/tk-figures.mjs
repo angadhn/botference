@@ -63,13 +63,30 @@ export function splitBundles(text) {
   return { rest, bundles };
 }
 /**
- * THE ONE TEST of whether an instruction asks for a figure: a passage is given the figures capability (and code execution, which depends
- * on it) only when this says yes, for either agent on any CLI version. Deliberately narrow: a whole word (or its plural) of FIGURE_WORDS, case
- * ignored. A line that only asks for a link or for text never matches, and a miss costs the owner one reworded instruction.
+ * THE ONE TEST of whether an instruction asks for a figure: → the word that matched (lower case), or '' when it does not. A passage is
+ * given the figures capability (and code execution, which depends on it) only when this answers a word, for either agent on any CLI
+ * version. Deliberately conservative: whole words only, case ignored, from FIGURE_WORDS (stems with their endings: plot, plotted, plotting;
+ * draw, drawn; illustrate, illustration; ...), less FIGURE_NOT (the common phrasings that are not a figure: "figure out", "draw on").
+ * A line that only asks for a link or for text never matches, and a miss costs the owner one reworded instruction.
  */
-export const FIGURE_WORDS = Object.freeze(['plot', 'figure', 'chart', 'graph', 'diagram', 'draw', 'sketch', 'illustrate']);
-const FIGURE_WORD_RE = new RegExp(`(?<![\\p{L}\\p{N}_])(?:${FIGURE_WORDS.join('|')})(?:s|ing)?(?![\\p{L}\\p{N}_])`, 'iu');
-export const asksForFigure = instruction => FIGURE_WORD_RE.test(String(instruction == null ? '' : instruction));
+export const FIGURE_WORDS = Object.freeze(['plot(?:s|ted|ting)?', 'figures?', 'charts?', 'charting', 'graph(?:s|ed|ing)?', 'diagrams?', 'draw(?:s|n|ing)?',
+  'sketch(?:es|ed|ing)?', 'illustrat(?:e|es|ed|ing|ion|ions)', 'visuali[sz](?:e|es|ed|ing|ation)', 'histograms?', 'heatmaps?', 'scatter']);
+// (what follows the word, for the phrasings that are not a figure)
+export const FIGURE_NOT = Object.freeze({ figures: /^\s+out\b/i, draw: /^\s+(?:on|from)\b/i });
+const WORD = '(?<![\\p{L}\\p{N}_])';
+const FIGURE_WORD_RE = new RegExp(`${WORD}(?:${FIGURE_WORDS.join('|')})(?![\\p{L}\\p{N}_])`, 'giu');
+export function asksForFigure(instruction) {
+  const text = String(instruction == null ? '' : instruction);
+  for (const m of text.matchAll(FIGURE_WORD_RE)) {
+    const word = m[0].toLowerCase();
+    const after = text.slice(m.index + m[0].length);
+    const not = word.startsWith('figure') ? FIGURE_NOT.figures : word.startsWith('draw') ? FIGURE_NOT.draw : null;
+    if (!not || !not.test(after)) return word;
+  }
+  return '';
+}
+/** What the owner is told when the instruction reads as asking for a figure and Codex cannot make figures on this install (word: asksForFigure's answer). */
+export const figureRefusalSay = word => `This reads as asking for a figure (“${word}”), and Codex cannot make figures on this install. Reword it, or ask Claude.`;
 export const FIGURE_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 const FILE_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 const SAFE_PATH = /^\/[A-Za-z0-9 ._@+,()'&~/-]+$/;

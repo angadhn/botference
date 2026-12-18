@@ -189,6 +189,16 @@ test('fill-gap with a grant but an instruction that asks for no figure: a text r
   assert.ok(!argv.join(' ').includes('Write(') && !argv.join(' ').includes('Bash(') && !input.includes('FIGURES.'));
 });
 
+test('fill-gap with figures, Codex where figures cannot be held (the stand-in has no version): a plot is refused in plain words; a link-only line is written', () => {
+  const b = blogDirs();
+  const root = setup(null);
+  const r = fill(root, { agent: 'codex', instruction: 'plot y = sin(x)', context: 'x [GAP]', figures: { name: b.name, dirs: b.dirs } });
+  assert.equal(r.out.error, 'This reads as asking for a figure (\u201cplot\u201d), and Codex cannot make figures on this install. Reword it, or ask Claude.');
+  const r2 = fill(setup(null), { agent: 'codex', instruction: 'link to my post on waves', context: 'x [GAP]', figures: { name: b.name, dirs: b.dirs } });
+  assert.equal(r2.status, 0, JSON.stringify(r2.out));
+  assert.ok(r2.out.text && !('figures' in r2.out));
+});
+
 test('fill-gap figures: a bad grant is refused before anything runs; a note task takes none', () => {
   const root = setup(null);
   const b = blogDirs();

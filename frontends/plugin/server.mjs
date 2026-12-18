@@ -48,9 +48,9 @@ import { renderTarget, studioLeftOut } from './studio-paste.mjs';
 import { quoteStyleOf, commentOrderOf, agentStyleOf, calloutTypeOf, RESPONSE_MODES, canRespond } from './note-quotes.mjs';
 import { gapAgentOf, gapStyleOf, gapExportOf, OWNER_TYPED, ownerTyped, buildGaps, withInstruction, MSG_CHANNELS, askForGap, gapMove, canGapMove,
   GAP_LIMITS, forGuest } from './tkgaps.mjs';
-import { runOneShot, codexJail, claudeJail, CLAUDE_FETCH_RULES_VERSION } from './oneshot.mjs';
+import { runOneShot, codexJail, claudeJail, CLAUDE_FETCH_RULES_VERSION, CODEX_FIGURES_OFF_SAY } from './oneshot.mjs';
 import { validateTkRead, tkCapsFor, ownerHosts, capsParts, FIGURE_CHANNELS } from './tk-read.mjs';
-import { checkGrant, asksForFigure, figureDirs, figureNameTaken, essayNameFor } from './tk-figures.mjs';
+import { checkGrant, asksForFigure, figureRefusalSay, figureDirs, figureNameTaken, essayNameFor } from './tk-figures.mjs';
 import { execFor, grantForRun } from './tk-exec.mjs';
 import { readFigure, figureHeaders, imageHeaders } from './tk-figure-serve.mjs';
 import { loadCatalogue } from './tk-links.mjs';
@@ -3254,6 +3254,7 @@ async function fillEach(url, target, ts, ids, token) {
     const budget = gapBudget(url);
     let r;
     let fig = null;
+    let figWord = '';   // (the word of the instruction that reads as asking for a figure, tk-figures.mjs asksForFigure; '' when none)
     if (budget.left <= 0) r = { mode: 'failed', reason: `the hourly limit of ${GAP_LIMITS.perPageHour} agent passages for this page is reached; try again later` };
     else {
       budget.spend();
@@ -3265,7 +3266,8 @@ async function fillEach(url, target, ts, ids, token) {
       // FIGURES (tk-figures.mjs): an owner-typed line of a door in FIGURE_CHANNELS (never `api`: a tool's line) whose instruction ASKS FOR a plot or
       // figure (asksForFigure: one test, for both agents) may make one, but only
       // where "Where my blyg lives" is valid, in the three folders of THAT SITE CHECKOUT, under the one name this conversation keeps
-      fig = FIGURE_CHANNELS.includes(gap.from) && gap.from !== 'api' && asksForFigure(gap.instruction) ? figuresGrantFor(page, target, (page.custom_title || page.title) || '') : null;
+      figWord = FIGURE_CHANNELS.includes(gap.from) && gap.from !== 'api' ? asksForFigure(gap.instruction) : '';
+      fig = figWord ? figuresGrantFor(page, target, (page.custom_title || page.title) || '') : null;
       // MAY IT RUN CODE (tk-exec.mjs): the owner's own door, the owner-typed line, and the plots interpreter set in config.json (plots_python) or the
       // environment; one function says (execModeFor), and the run then has the extensions a run makes
       if (fig) { const ex = execFor({ channel: gap.from, agent, config: store.readConfig() }); if (ex.mode === 'approved-run') fig = { ...fig, grant: { ...grantForRun(fig.grant), exec: ex.run } }; }
@@ -3282,6 +3284,8 @@ async function fillEach(url, target, ts, ids, token) {
         fetchHosts: capsParts(caps).notes ? ownerHosts(gap.instruction) : [], catalogue, ...(fig ? { figures: fig.grant } : {}),
         post: item ? { id: item.id, version: item.version, origin: item.origin } : null,
         ask: (prompt, o) => askGap(page, prompt, o) });
+      // (a plot asked of a Codex that cannot make one here: the owner is told what the instruction read as, not only what the install lacks)
+      if (r.mode === 'failed' && r.reason === CODEX_FIGURES_OFF_SAY && figWord) r = { ...r, reason: figureRefusalSay(figWord) };
     }
     // the record may have moved on meanwhile: write onto the latest, if the
     // gap is still the one that was asked for

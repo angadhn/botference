@@ -23,12 +23,12 @@ import { askWithMedia } from './tk-media.mjs';
 import { checkLinks } from './tk-links.mjs';
 import fs from 'node:fs';
 import { spawn } from 'node:child_process';
-import { runOneShot, codexJail, claudeJail, ONESHOT_AGENTS, CLAUDE_FETCH_RULES_VERSION } from './oneshot.mjs';
+import { runOneShot, codexJail, claudeJail, ONESHOT_AGENTS, CLAUDE_FETCH_RULES_VERSION, CODEX_FIGURES_OFF_SAY } from './oneshot.mjs';
 import { validateTkRead, tkCapsFor, ownerHosts } from './tk-read.mjs';
 import { draftPrompt, DRAFT_TASKS, GAP_LIMITS } from './tkgaps.mjs';
 import { CONFIG_PATH, MODEL_RE, EFFORT_RE } from './store.mjs';
 import { readJsonState } from './fsjson.mjs';
-import { checkGrant, asksForFigure, snapshotFigures, scanFigures } from './tk-figures.mjs';
+import { checkGrant, asksForFigure, figureRefusalSay, snapshotFigures, scanFigures } from './tk-figures.mjs';
 import { execFor, grantForRun } from './tk-exec.mjs';
 import { capsParts } from './tk-read.mjs';
 
@@ -77,7 +77,8 @@ const firstWords = (t, n) => { const w = t.split(/\s+/); return w.length <= n ? 
 export async function fillGap(req0, { env = process.env, config = CONFIG_PATH, now = Date.now } = {}) {
   let req = req0;
   // (figures only for an instruction that asks for one, tk-figures.mjs asksForFigure: the same test as a /tk passage; otherwise the run is a text run)
-  if (req.figures && !asksForFigure(req.instruction)) { req = { ...req }; delete req.figures; }
+  const figWord = req.figures ? asksForFigure(req.instruction) : '';
+  if (req.figures && !figWord) { req = { ...req }; delete req.figures; }
   const { model, effort } = agentSetting(req.agent, config);
   // what the agent may use: the same capability set as a /tk passage written on this machine (channel api), from the same settings
   const got = readJsonState(config);
@@ -104,7 +105,7 @@ export async function fillGap(req0, { env = process.env, config = CONFIG_PATH, n
   if (req.task === 'note') text = firstWords(text, NOTE_WORDS);
   // (said when the fill was allowed to run code, so the caller checks its own checkout for what a run may have touched: blyg-fill does)
   const ran = req.figures && req.figures.exec ? { exec: 'approved-run', ...(r && r.contained ? { contained: true } : {}), ...(r && r.strays && r.strays.length ? { strays: r.strays } : {}) } : {};
-  if (!text) return { error: (r && r.error) || 'the agent wrote nothing', ...ran, ...(wrote && wrote.removed.length ? { figures_removed: wrote.removed } : {}) };
+  if (!text) return { error: (r && r.error === CODEX_FIGURES_OFF_SAY && figWord ? figureRefusalSay(figWord) : r && r.error) || 'the agent wrote nothing', ...ran, ...(wrote && wrote.removed.length ? { figures_removed: wrote.removed } : {}) };
   return { text, ...ran, ...(model ? { model } : {}), at: new Date(now()).toISOString().replace(/\.\d{3}Z$/, 'Z'),
     ...(wrote ? { figures: wrote.kept, figures_removed: wrote.removed } : {}) };
 }

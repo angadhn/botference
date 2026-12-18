@@ -9,7 +9,7 @@ import path from 'node:path';
 import http from 'node:http';
 import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
-import { createHarness, GET } from './harness.mjs';
+import { createHarness, GET, POST } from './harness.mjs';
 import { makeRig, FAKE } from './blyg-rig.mjs';
 import { main as cli } from '../hub-link-cli.mjs';
 import * as L from '../hub-link.mjs';
@@ -27,7 +27,7 @@ const root = tmp('root');
   const edit = Object.fromEntries(['plan_edit', 'apply_edit', 'publish_edit'].map(k => [k, [process.execPath, FAKE, rig.log, rig.ctl, k, '{note}', '{changelog}']]));
   fs.writeFileSync(file, JSON.stringify({ author: 'owner', blyg_home: { ...rig.home, commands: { ...rig.home.commands, ...edit }, confirm: 'never', plan_guard: ['--only-note'] } }));
 }
-const srv = await startServer({ root, args: ['--hosted'], env: { PLUGIN_BLYG_CHECKS: 'off',
+const srv = await startServer({ root, args: ['--hosted'], env: { PLUGIN_EXTENSION_IDS: 'ponmlkjihgfedcbaponmlkjihgfedcba', PLUGIN_BLYG_CHECKS: 'off',
   PLUGIN_BRIDGE_CMD: JSON.stringify([process.execPath, path.join(TEST, 'mock-bridge.mjs')]), MOCK_BRIDGE_LOG: path.join(root, 'mock.jsonl'),
   PLUGIN_ONESHOT_CMD: JSON.stringify([process.execPath, path.join(TEST, 'oneshot-stub.mjs')]), ONESHOT_LOG: path.join(root, 'oneshot.jsonl'),
   PLUGIN_PASSWORD: 'guest-pw', PLUGIN_OWNER_PASSWORD: 'owner-pw', PLUGIN_PUBLIC_HOSTNAMES: PUBLIC, PLUGIN_HUB_LINK_PER_MINUTE: '100000' } });
@@ -133,6 +133,63 @@ await test('A HUB GAP THAT DOES NOT ASK FOR A FIGURE (only a link or text) is gi
   assert.ok(!l.argv.join(' ').includes('Write(') && !l.input.includes('FIGURES.'));
   assert.ok(!l.argv[l.argv.indexOf('--tools') + 1].split(',').some(t => t === 'Write' || t === 'Edit' || t === 'Bash'));
   await send('cancel', { rid: 'rid-fig-nofig-01' });
+});
+
+// The stand-in CLI has no version and no helper, so on this server Codex cannot hold figures: the outage itself.
+const logs = () => fs.readFileSync(path.join(root, 'oneshot.jsonl'), 'utf8').trim().split('\n').map(x => JSON.parse(x));
+await test('CODEX WHERE FIGURES CANNOT BE HELD: a Hub passage with a text-only instruction is written, with no figures; one that reads as a plot says what it read as and what is missing', async () => {
+  fs.writeFileSync(path.join(root, 'oneshot.jsonl.answer'), 'A link, done.');
+  fs.writeFileSync(path.join(root, 'oneshot.jsonl.write'), '[]');
+  const n = logs().length;
+  const r = await send('reply', { rid: 'rid-fig-codex-01', compose: true, comment: 'Mine.\n/tk-codex link to my earlier post on waves', intent: 'draft' });
+  assert.equal(r.status, 200, JSON.stringify(r.json));
+  const x = await waitFor(async () => { const v = await status('rid-fig-codex-01', true); return v.fill === 'ready' ? v : null; }, 'the passage was written', 30000);
+  assert.match(JSON.stringify(x), /A link, done\./);
+  const l = logs().slice(n);
+  assert.equal(l.length, 1);
+  assert.ok(!l[0].input.includes('FIGURES.') && !l[0].argv.join(' ').includes('figures'), 'no figures grant');
+  await send('cancel', { rid: 'rid-fig-codex-01' });
+  const r2 = await send('reply', { rid: 'rid-fig-codex-02', compose: true, comment: 'Mine.\n/tk-codex plot a wave', intent: 'draft' });
+  assert.equal(r2.status, 200, JSON.stringify(r2.json));
+  const y = await waitFor(async () => { const v = await status('rid-fig-codex-02', true); return v && v.fill !== 'pending' && v.fill !== 'writing' ? v : null; }, 'the plot passage failed', 30000);
+  assert.ok(JSON.stringify(y).includes('This reads as asking for a figure (\u201cplot\u201d), and Codex cannot make figures on this install. Reword it, or ask Claude.'), JSON.stringify(y));
+  assert.equal(logs().length, n + 1, 'no run was started for it');
+  await send('cancel', { rid: 'rid-fig-codex-02' });
+});
+
+await test('THE DRAWER: a Codex text-only line is written; a plot line says what it read as; edited from a plot to a link, the redo runs with no figures and the files stay', async () => {
+  const DRAWER = { origin: 'chrome-extension://ponmlkjihgfedcbaponmlkjihgfedcba', 'sec-fetch-site': 'cross-site' };
+  const URL1 = 'https://example.com/figdrawer';
+  await POST(S, '/page', { url: URL1, title: 'A story' }, DRAWER);
+  const gapsOf = async rec => (await GET(S, '/page?url=' + encodeURIComponent(URL1))).json.threads.find(t => t.id === rec.id).msgs[0].gaps;
+  // Claude plots (files are written), then the same message is edited to ask for a link
+  fs.writeFileSync(path.join(root, 'oneshot.jsonl.answer'), 'It shows a wave.');
+  fs.writeFileSync(path.join(root, 'oneshot.jsonl.write'), JSON.stringify([{ root: rig.top, tree: 'assets/plots', file: 'drawer.html', content: PLOT }]));
+  const t1 = (await POST(S, '/thread', { url: URL1, quote: 'A passage.', msg: { text: 'Mine.\n/tk-claude plot a wave' } }, DRAWER)).json;
+  const rec = t1.thread || t1;
+  const msg = () => (rec.msgs || [])[0];
+  const got = await waitFor(async () => { const g = await gapsOf(rec); return g && g[0] && g[0].mode === 'filled-by-agent' ? g : null; }, 'the plot', 30000);
+  const written = fs.readdirSync(path.join(rig.top, 'assets/plots')).flatMap(d => fs.readdirSync(path.join(rig.top, 'assets/plots', d)).map(f => `${d}/${f}`)).filter(f => f.endsWith('drawer.html'));
+  assert.equal(written.length, 1, 'the plot is written');
+  assert.ok(got[0].figures && got[0].figures.length);
+  const m = (await GET(S, '/page?url=' + encodeURIComponent(URL1))).json.threads.find(t => t.id === rec.id).msgs[0];
+  fs.writeFileSync(path.join(root, 'oneshot.jsonl.write'), '[]');
+  const n = logs().length;
+  const e = await POST(S, '/edit', { url: URL1, thread_id: rec.id, ts: m.ts, author: m.author, text: 'Mine.\n/tk-claude link to my earlier post' }, DRAWER);
+  assert.equal(e.status, 200, JSON.stringify(e.json));
+  await waitFor(async () => logs().length > n ? true : null, 'the redo ran', 30000);
+  const l = logs()[n];
+  assert.ok(!l.input.includes('FIGURES.') && !l.argv.join(' ').includes('Write('), 'the redo ran without figures');
+  assert.ok(fs.existsSync(path.join(rig.top, 'assets/plots', written[0])), 'files already written stay');
+  // Codex: text only is written; a plot says what it read as
+  fs.writeFileSync(path.join(root, 'oneshot.jsonl.answer'), 'Codex wrote this.');
+  const c1 = (await POST(S, '/thread', { url: URL1, quote: 'Another.', msg: { text: 'Mine.\n/tk-codex link to my earlier post' } }, DRAWER)).json;
+  const r1 = c1.thread || c1;
+  await waitFor(async () => { const g = await gapsOf(r1); return g && g[0] && g[0].mode === 'filled-by-agent' ? g : null; }, 'the codex passage', 30000);
+  const c2 = (await POST(S, '/thread', { url: URL1, quote: 'Third.', msg: { text: 'Mine.\n/tk-codex draw a chart of it' } }, DRAWER)).json;
+  const r2 = c2.thread || c2;
+  const f = await waitFor(async () => { const g = await gapsOf(r2); return g && g[0] && g[0].mode === 'failed' ? g : null; }, 'the plot refused', 30000);
+  assert.equal(f[0].reason, 'This reads as asking for a figure (\u201cdraw\u201d), and Codex cannot make figures on this install. Reword it, or ask Claude.');
 });
 
 cleanup();

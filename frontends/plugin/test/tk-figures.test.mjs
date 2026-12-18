@@ -255,9 +255,20 @@ test('runOneShot refuses a figures run with no grant, and a Codex figures run on
   assert.equal(r2.error, O.CODEX_FIGURES_OFF_SAY);
 });
 
-test('asksForFigure: whole words that ask for a plot or figure, any case; a link or text alone never does', () => {
-  for (const y of ['Plot y = sin(x)', 'make a FIGURE of it', 'two charts please', 'draw a diagram', 'graph the data', 'Sketch the curve, plotting both']) assert.equal(F.asksForFigure(y), true, y);
-  for (const n of ['link to my post on waves', 'explain the idea', 'cite the paper', 'graphene is thin', 'configure it', 'a figurehead', '', null, undefined]) assert.equal(F.asksForFigure(n), false, String(n));
+test('asksForFigure: each word form asks for a figure and answers the word that matched; a link or text alone never does', () => {
+  const yes = { 'Plot y = sin(x)': 'plot', 'two plots': 'plots', 'plotted against time': 'plotted', 'plotting both': 'plotting', 'make a FIGURE of it': 'figure', 'three figures': 'figures',
+    'a chart': 'chart', 'two charts please': 'charts', 'charting it': 'charting', 'graph the data': 'graph', 'graphs': 'graphs', 'graphed': 'graphed', 'graphing': 'graphing',
+    'a diagram': 'diagram', 'diagrams': 'diagrams', 'draw it': 'draw', 'draws it': 'draws', 'drawn by hand': 'drawn', 'drawing a line': 'drawing', 'sketch it': 'sketch',
+    'sketches': 'sketches', 'sketched': 'sketched', 'sketching': 'sketching', 'illustrate it': 'illustrate', 'illustrates': 'illustrates', 'illustrated': 'illustrated',
+    'illustrating': 'illustrating', 'an illustration': 'illustration', 'illustrations': 'illustrations', 'visualise it': 'visualise', 'visualize it': 'visualize',
+    'visualises': 'visualises', 'visualized': 'visualized', 'visualising': 'visualising', 'visualization': 'visualization', 'visualisation': 'visualisation',
+    'a histogram': 'histogram', 'histograms': 'histograms', 'a heatmap': 'heatmap', 'heatmaps': 'heatmaps', 'a scatter of x': 'scatter' };
+  for (const [text, word] of Object.entries(yes)) assert.equal(F.asksForFigure(text), word, text);
+  const no = ['link to my post on waves', 'explain the idea', 'cite the paper', 'graphene is thin', 'configure it', 'a figurehead', 'illustrateing', 'an image', 'a map of ideas', 'a table',
+    'figure out why', 'we figured out why', 'figuring out the cause', 'draw on the earlier work', 'it draws on Smith', 'drawing on Smith', 'drawn on the notes', 'draw from the paper', '', null, undefined];
+  for (const n of no) assert.equal(F.asksForFigure(n), '', String(n));
+  assert.equal(F.asksForFigure('figure out why, then plot it'), 'plot', 'an excluded phrase does not hide a real ask');
+  assert.match(F.figureRefusalSay('plot'), /^This reads as asking for a figure \(\u201cplot\u201d\), and Codex cannot make figures on this install\. Reword it, or ask Claude\.$/);
 });
 
 // What the caller (server.mjs, fill-gap-cli.mjs) does: the figures capability only when the instruction asks for a figure.
