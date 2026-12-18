@@ -51,7 +51,12 @@ export const LIMITS = Object.freeze({
 });
 
 // ---- scopes --------------------------------------------------------------------
-export const SCOPES = Object.freeze(['one', 'above']);
+// WHICH THREADS A NEW POST TAKES, one named list (a press carries one):
+//   one     this thread only
+//   above   this thread and the owner's unpublished eligible threads above it on the page
+//   chosen  exactly the threads the press names, in the order it names them (`thread_ids`): the Hub's "Publish all N drafts as one
+//           post". Only the Hub link presses it (blyg-queue press); the drawer's own start never sends it.
+export const SCOPES = Object.freeze(['one', 'above', 'chosen']);
 
 // ---- text hygiene ----------------------------------------------------------------
 // controls (newline and tab kept), zero-width, bidi, BOM, line/paragraph separators

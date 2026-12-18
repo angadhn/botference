@@ -189,6 +189,7 @@ export const EXTENTS = Object.freeze(['whole', 'upto']);
 export const LINK_CHECK_MS = 15000;
 export const UPTO_BACK_SAY = 'Your post already includes later messages of this thread, so it cannot be published only up to this one. To take words out of your post, delete the message.';
 export const UPTO_GONE_SAY = 'That message is not one of yours in this thread any more, so nothing was started.';
+export const CHOSEN_GONE_SAY = 'One of the drafts for this post was changed or deleted on your computer, so none of them was published. They are all still drafts.';
 export const ADD_GONE_SAY = 'Your earlier post from this page can no longer be added to from here. Nothing was started. Close this and choose “Publish as a new post”.';
 /** WHY A RUN STOPS AT `planned` FOR THE OWNER'S LOOK, or why it does not. The facts a post can carry (each recorded on the run as
  *  `reasons`, so the dialog and the log say why a look was or was not asked):
@@ -889,8 +890,10 @@ export function createPublisher(deps) {
   // (`drawerText`: the caller gives another comment of the post as it is in the drawer, its published text unknown: recorded as a reason)
   // `prompts`: the post's prompts choice from the press (blyg-note.mjs PROMPT_MODES); '' is the default for a new post and, for a new
   // version, the choice the post already has.
-  async function startChecked({ page, threadId, scope, shown, id, join = '', post = '', postVersion = '', outside = '', extent = 'whole', upto = '', presence = 'here', drawerText = false, prompts = '' }) {
+  async function startChecked({ page, threadId, threadIds = [], scope, shown, id, join = '', post = '', postVersion = '', outside = '', extent = 'whole', upto = '', presence = 'here', drawerText = false, prompts = '' }) {
     if (!SCOPES.includes(scope)) return fail(400, `scope must be one of ${SCOPES.join(', ')}`);
+    // (the named threads go with the scope `chosen` and with nothing else)
+    if ((scope === 'chosen') !== (Array.isArray(threadIds) && threadIds.length > 0)) return fail(400, 'thread_ids go with the scope chosen, and only with it');
     if (prompts && !PROMPT_MODES.includes(prompts)) return fail(400, `prompts must be one of ${PROMPT_MODES.join(', ')}`);
     if (!EXTENTS.includes(extent)) return fail(400, `extent must be one of ${EXTENTS.join(', ')}`);
     if (extent === 'upto' ? !upto : !!upto) return fail(400, 'upto is the message a post goes up to, and only with extent upto');
@@ -910,6 +913,17 @@ export function createPublisher(deps) {
     const editing = isPublishedThread(here);
     // adding this comment to the earlier post from this page (the owner's choice): that post's new version, through the edit path
     const adding = !editing && join === 'add';
+    // A POST OF CHOSEN DRAFTS: every named thread must still be on the page, publishable and not yet published; one that is not stops
+    // the whole start (nothing is written), so the post holds all of them or none
+    let chosen = null;
+    if (scope === 'chosen') {
+      if (editing || adding || join) return fail(400, 'chosen drafts are published as one new post, never added to another');
+      if (isStandAlonePage(page)) return { ...fail(409, CHOSEN_GONE_SAY), cancelled_for: 'chosen-changed' };
+      const named = threadIds.map(String);
+      if (new Set(named).size !== named.length || !named.includes(String(threadId)) || named.length > LIMITS.comments) return fail(400, 'thread_ids must name each draft once, this one among them');
+      chosen = named.map(n => threads.find(t => t && t.id === n));
+      if (chosen.some(t => !t || isPublishedThread(t) || !eligibleThread(t).ok)) return { ...fail(409, CHOSEN_GONE_SAY), cancelled_for: 'chosen-changed' };
+    }
     if ((editing || adding) && !EDIT_STEPS.every(k => S.commands[k])) return fail(409, 'Publishing a new version is not set up on the companion yet (its edit commands are missing).');
     { const pf = await preflight(S, id); if (pf) return pf; }
     // the owner was shown one setting's wording; if the one in force is another, nothing starts (a stale drawer must not promise a look
@@ -922,7 +936,7 @@ export function createPublisher(deps) {
       if (String(post) !== earlier.post || Number(postVersion) !== earlier.version) return fail(409, ADD_CHANGED_SAY);
       return startEdit({ page, here: earlier.thread, S, id, adding: here, additions: scope === 'above' ? [...aboveOf(threads, at, S), here] : [here], outside, cut, chosen: here, presence, drawerText, prompts });
     }
-    return editing ? startEdit({ page, here, S, shown, id, outside, cut, chosen: here, presence, drawerText, prompts }) : startNew({ page, threads, at, here, scope, S, id, cut, presence, prompts: prompts || DEFAULT_PROMPTS });
+    return editing ? startEdit({ page, here, S, shown, id, outside, cut, chosen: here, presence, drawerText, prompts }) : startNew({ page, threads, at, here, scope, S, id, cut, presence, prompts: prompts || DEFAULT_PROMPTS, together: chosen });
   }
 
   // THE THREADS OF A POST published from here, in the order they went into it: the order recorded when it was last published (a
@@ -1226,12 +1240,12 @@ export function createPublisher(deps) {
     }
     return found.size === 1 ? [...found.values()][0] : null;
   }
-  async function startNew({ page, threads, at, here, scope, S, id, cut = { extent: 'whole', upto: '' }, presence = 'here', prompts = DEFAULT_PROMPTS }) {
+  async function startNew({ page, threads, at, here, scope, S, id, cut = { extent: 'whole', upto: '' }, presence = 'here', prompts = DEFAULT_PROMPTS, together = null }) {
     const points = cut.extent === 'upto' ? { [here.id]: cut.upto } : {};
     const el = eligibleThread(here);
     if (!el.ok) return fail(409, el.why);
     const alone = isStandAlonePage(page);
-    const picked = scope === 'one' || alone ? [here] : [...aboveOf(threads, at, S), here];
+    const picked = together || (scope === 'one' || alone ? [here] : [...aboveOf(threads, at, S), here]);
     if (picked.length > LIMITS.comments) return fail(409, `At most ${LIMITS.comments} threads can go in one post.`);
     // the chain: only for one comment, and only when an earlier post from this page is on the record
     let earlier = null;

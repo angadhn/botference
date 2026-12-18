@@ -3580,11 +3580,12 @@ const hubLink = createHubLink({
   },
   // (`join: 'add'`, the post and its version: the plugin's own add-to-earlier path, exactly as the drawer's "Add to your earlier post")
   // (`prompts`: the post's prompts choice, when the Hub's reply box sends one: blyg-note.mjs PROMPT_MODES; absent keeps the default)
-  press: ({ url, thread_id, join = '', post = '', postVersion = '', prompts = '' }) => {
+  // (`thread_ids`: drafts on one post published together as one new post: the scope chosen, the order given is the post's order)
+  press: ({ url, thread_id, thread_ids = [], join = '', post = '', postVersion = '', prompts = '' }) => {
     const page = store.readPage(url);
     if (!page) return Promise.resolve({ ok: false, status: 404, error: 'gone' });
     const v = validateHome(store.readConfig().blyg_home);
-    return blygQueue.press({ page, threadId: thread_id, scope: 'one', shown: v.ok ? v.settings.confirm : '', by: 'hub-link', join, post: String(post), postVersion: String(postVersion), prompts: String(prompts || '') });
+    return blygQueue.press({ page, threadId: thread_id, scope: thread_ids.length ? 'chosen' : 'one', threadIds: thread_ids, shown: v.ok ? v.settings.confirm : '', by: 'hub-link', join, post: String(post), postVersion: String(postVersion), prompts: String(prompts || '') });
   },
   // what a reply can be added to: for a blyg post's page record (it must be that post's), and for one filed thread
   earlier: ({ page, origin, id }) => {

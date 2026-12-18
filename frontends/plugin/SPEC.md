@@ -15337,6 +15337,38 @@ headers on a WebSocket and a Netlify function cannot carry one, so the Hub's own
 - No Cloudflare change: this host is not behind Access (the Council host is, and a cross-site WebSocket would not carry its cookie).
 - Tests: `hub-live.test.mjs` (tickets, the pipe), `cohere-live.test.mjs`, `tests/council-web.test.mjs` (Council's ticket gate).
 
+### Several drafts on one post, published as one post (2026-12-18, `publish-together`, scope `chosen`)
+The owner stacks several saved drafts that answer the same post and sends them out at once as ONE new post (one queue entry, one run,
+one version), each section being its quote and the owner's comment. Nothing else changes: one draft alone, an addition to an earlier
+reply, and the drawer's own press work as before.
+- The plugin could already publish several threads of a page as one new post (the scope `above`), but `above` takes every unpublished
+  eligible thread above the pressed one, not the ones the owner named, and in page order. So the scope list (`blyg-note SCOPES`) gains a
+  third value, `chosen`: exactly the threads named (`thread_ids`), in the order named, through the same `startNew` path (every check of a
+  new post: eligibility, the limit of 12 threads, the note, the plan, the look). Only the hub link presses it: the drawer's start has no
+  way to name threads and a `chosen` press `by: 'owner'` is refused (400).
+- `publish-together { rids: [rid, …], prompts? }` (`HUB_LINK_ROUTES`): two to 12 saved drafts, each once, in the order the post should
+  hold them (the Hub sends the order their passages stand in the post when it knows it, else the order they were written). Each must be
+  a saved draft of the same post (`post.origin`, `post.id`, one page record), none an addition (`add_to`), none with an entry open, all
+  threads still on the page and unpublished. Otherwise 409 and nothing is pressed: `not-stackable` (not one post, an addition, a
+  rid not saved), `stack-changed` (a draft was deleted on the computer: "One of the drafts for this post was changed or deleted … none
+  of them was published. They are all still drafts."), 409 `stack-pressed` (a draft already waits in the queue).
+- ALL OR NONE. The checks come first; the queue gets ONE press (`blyg-queue press`, scope `chosen`, `threadIds`; the entry's `args.thread_ids`,
+  `snapshot` of every thread as pressed); only when it accepts are the records moved, together, `saved → pressed`, all with the one
+  `entry_id` (the day's limit counts one publish: only the first record carries `pressed_at`). A press the queue refuses, or the key's
+  `drafts-only` setting, leaves every record `saved` with `press.refused` (`stack-changed`, `queue-refused`, `drafts-only`, …).
+- The answer is `{ ok, together: [view, …] }`, one view per rid in the order sent, so the Hub renews every draft from one answer; a repeat
+  of a request already taken (answer lost) is `{ ok, repeated: true, together }` and presses nothing (the same set in any order).
+  A Hub from before it never sends it and publishes drafts one by one; a companion from before it answers 404 and the Hub says so.
+- Every draft's state is derived from the one entry (`entryOf`), so they cannot disagree: queued, publishing, published (one address),
+  or failed (one sentence). A saved record whose thread is named by an open `thread_ids` list takes that entry's state too
+  (`openEntryFor`), so a record the press did not reach before a crash is never pressed again.
+- A draft the owner deletes, or that is otherwise no longer publishable, between the press and the run stops the whole post before anything
+  is written: the queue takes the entry out (`cancelled_for: 'chosen-changed'`, `ENTRY_CANCEL_REASONS`), and the hub link gives EVERY
+  draft back as a saved draft (`press.refused: 'stack-changed'`), as it does for an addition that cannot be made. A draft edited after the
+  press is published as it was pressed (the snapshot), as for one draft. While a stack waits, a draft in it cannot be pressed alone or
+  named in another stack (409).
+- Tests: `test/blyg-queue-chosen.test.mjs` (the real queue and runner), `test/hub-link-together.test.mjs` (the route).
+
 ## Amendment (2026-12-08): the Library on the hub link (trial)
 
 The owner's hosted Hub reads the saved books and papers (page records of kind `book` or `pdf`, nothing else) one section at a time,

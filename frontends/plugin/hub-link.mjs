@@ -36,8 +36,8 @@ import { writeJson, readJsonState, warnUnreadable } from './fsjson.mjs';
 import { createRequire } from 'node:module';
 import { encodedBytes, checkFields, rewriteNote, withPrompts, promptsChangelog, PROMPTS_SAY, EDIT_SAY, STALE_SAY, UNCHANGED_SAY, POST_LIMITS } from './hub-posts.mjs';
 import { ENTRY_STATES, OPEN_STATES, hubChoicesOf } from './blyg-queue.mjs';
-import { RUNNING_MODES } from './blyg-run.mjs';
-import { isPublishableMsg, PROMPT_MODES } from './blyg-note.mjs';
+import { RUNNING_MODES, CHOSEN_GONE_SAY } from './blyg-run.mjs';
+import { isPublishableMsg, PROMPT_MODES, LIMITS as NOTE_LIMITS } from './blyg-note.mjs';
 import { audioTypeOf, sniffAudio, SPEECH_LIMITS } from './hub-speech.mjs';
 import { IMAGE_LIMITS, IMAGE_TYPE, startsLikeJpeg } from './hub-image.mjs';
 import { FIGURE_SERVE_PATH_RE, IMAGE_SERVE_PATH_RE } from './tk-figure-serve.mjs';
@@ -155,6 +155,8 @@ export const HUB_LINK_ROUTES = Object.freeze({
   reply: Object.freeze({ path: '/hub-link/reply', does: 'files a reply as a thread on the post\'s page record; presses it when asked and allowed' }),
   status: Object.freeze({ path: '/hub-link/status', does: 'the state of up to 20 replies by rid' }),
   publish: Object.freeze({ path: '/hub-link/publish', does: 'presses a saved reply into the publish queue' }),
+  // several saved drafts that answer the SAME post, published together as ONE new post (one queue entry, one run, one version): all or none
+  'publish-together': Object.freeze({ path: '/hub-link/publish-together', does: 'presses two or more saved drafts on the same post into the publish queue as one post' }),
   cancel: Object.freeze({ path: '/hub-link/cancel', does: 'takes a reply out of the queue while it has not started, or throws a saved draft away' }),
   // the post the publish queue is paused on (blyg-queue runAction): the run's own retry and forget, only for the reply whose post it is
   retry: Object.freeze({ path: '/hub-link/retry', does: 'tries again the post the queue is paused on (its failed publish step run again)' }),
@@ -455,7 +457,7 @@ export function entryOf(record, entries) {
  */
 /** An OPEN queue entry for a record's thread, whoever pressed it (the owner may press a Hub-filed draft in the drawer), or null. */
 export const openEntryFor = (record, entries) => (record && (entries || []).find(e => e && OPEN_STATES.includes(e.state)
-  && e.page_url === record.page_url && e.thread_id === record.thread_id)) || null;
+  && e.page_url === record.page_url && (e.thread_id === record.thread_id || (Array.isArray(e.thread_ids) && e.thread_ids.includes(record.thread_id))))) || null;
 // (`paused_by`: the post the queue waits on: while its run is being tried again it is publishing; otherwise it waits for the owner. A queued
 // post is blocked while the queue is paused on a run.)
 const entryState = (e, run, queueState = '') => {
@@ -567,6 +569,10 @@ export const HUB_LINK_SAY = Object.freeze({
   'cannot-add': 'Your earlier reply can no longer be added to from here (it changed, or another reply went out since). Publish this one as a new post instead.',
   'cannot-add-outside': 'Your earlier reply was edited by hand on your computer, so this is not added to it from here. Publish it as a new post, or discard it.',
   'cannot-add-changed': 'Your earlier reply changed, so this was not added. Publish it as a new post, or discard it.',
+  // (drafts published together: why they were not, or why they were given back)
+  'stack-changed': CHOSEN_GONE_SAY,
+  'not-stackable': 'These drafts cannot be published together: they must be saved drafts on the same post, none of them an addition to an earlier reply.',
+  'stack-pressed': 'One of these drafts is already waiting to be published, so none of them was pressed.',
   // (a Library note's publish: the same codes as a reply added to an earlier post, said in the words of notes: library-notes RELEASE_SAY)
   'release-open': RELEASE_SAY['release-open'],
   'not-added': RELEASE_SAY['not-added'],
@@ -727,8 +733,15 @@ export function createHubLink(deps) {
    *  publish it as a new post. */
   function giveBack(rid, q) {
     const rec = store.get(rid);
-    if (!rec || rec.step !== 'pressed' || !(rec.add_to || rec.target === 'library')) return;
+    if (!rec || rec.step !== 'pressed') return;
     const e = entryOf(rec, q.entries);
+    // (drafts pressed together that the queue took out because one of them was gone: EVERY one goes back to a saved draft, said why)
+    if (e && e.state === 'cancelled' && e.cancelled_for === 'chosen-changed' && Array.isArray(e.thread_ids) && e.thread_ids.includes(rec.thread_id)) {
+      store.move(rid, 'saved', { entry_id: '', pressed_at: '', press_refused: 'stack-changed' });
+      logState(rid, 'given-back', 'stack-changed');
+      return;
+    }
+    if (!(rec.add_to || rec.target === 'library')) return;
     if (!e || e.state !== 'cancelled' || e.cancelled_for !== 'cannot-add') return;
     store.move(rid, 'saved', { entry_id: '', pressed_at: '', press_refused: 'cannot-add-changed' });
     logState(rid, 'given-back', 'cannot-add');
@@ -771,6 +784,25 @@ export function createHubLink(deps) {
     if (!r || !r.ok || !r.queued) return refuse(r && /not set up/i.test(String(r.error || '')) ? 'not-set-up' : 'queue-refused');
     store.move(rec.rid, 'pressed', { entry_id: String(r.queued.id), pressed_at: clock().toISOString(), press_refused: '', ...(add ? { add_title: add.title, add_address: add.address } : { add_to: '' }) });
     logState(rec.rid, 'pressed');
+    return '';
+  }
+
+  /** SEVERAL SAVED DRAFTS ON ONE POST, PRESSED AS ONE POST: the queue is given ONE press that names every draft's thread (scope chosen), so
+   *  the post is one queue entry, one run and one version, and each draft's record points at that entry. All or none: the checks all come
+   *  first and nothing is written until the queue has accepted the press; a press the queue refuses leaves every record a saved draft.
+   *  `recs`: the records in the order the post will hold them. → '' (pressed) | a refusal code (HUB_LINK_SAY), every record then saved. */
+  async function pressStack(recs, key, prompts) {
+    const note = code => { for (const r of recs) store.note(r.rid, { press_refused: code }); logState(recs[0].rid, 'press-refused', code); return code; };
+    if (key.publish !== 'one-click') return note('drafts-only');
+    if (recs.some(r => openEntryFor(r, deps.queue().entries))) { logState(recs[0].rid, 'press-skipped', 'open-entry'); return 'stack-pressed'; }
+    if (store.pressesSince(86400 * 1000) + holding.presses >= HUB_LINK_LIMITS.publishesPerDay) return note('publishes-per-day');
+    holding.presses++;
+    let r;
+    try { r = await deps.press({ url: recs[0].page_url, thread_id: recs[0].thread_id, thread_ids: recs.map(x => x.thread_id), ...(PROMPT_MODES.includes(prompts) ? { prompts } : {}) }); } finally { holding.presses--; }
+    if (!r || !r.ok || !r.queued) return note(r && r.cancelled_for === 'chosen-changed' ? 'stack-changed' : r && /not set up/i.test(String(r.error || '')) ? 'not-set-up' : 'queue-refused');
+    // (one day's slot for the one post: only the first record carries the press time)
+    recs.forEach((x, i) => store.move(x.rid, 'pressed', { entry_id: String(r.queued.id), pressed_at: i ? '' : clock().toISOString(), press_refused: '', ...(PROMPT_MODES.includes(prompts) ? { prompts } : {}) }));
+    for (const x of recs) logState(x.rid, 'pressed', 'together');
     return '';
   }
 
@@ -1234,6 +1266,38 @@ export function createHubLink(deps) {
       if (pr.prompts && (rec.prompts || '') !== pr.prompts) store.note(rid, { prompts: pr.prompts });
       await pressRecord(store.get(rid), key, as);
       return { status: 200, body: { ok: true, ...viewOf(rid) } };
+    },
+
+    /** PUBLISH TOGETHER: `{ rids: [rid, …], prompts? }`, two or more saved drafts that answer the SAME post, in the order the post should hold
+     *  them (the Hub sends them in the order their passages stand in the post, else the order they were written). One request, one post:
+     *  every rid is pressed into one queue entry, or none is. A repeat of a request that was taken answers `repeated`; every answer carries
+     *  `together`, the view of each rid in the order sent, so the Hub renews them all from one answer. */
+    async 'publish-together'(data, key) {
+      const rids = data.rids;
+      if (!Array.isArray(rids) || rids.length < 2 || rids.length > NOTE_LIMITS.comments || !rids.every(ridOk) || new Set(rids).size !== rids.length) return { status: 400, body: { ok: false, error: `rids: two to ${NOTE_LIMITS.comments} saved drafts, each once` } };
+      const pr = promptsAsked(data);
+      if (pr.error) return { status: 400, body: { ok: false, error: pr.error } };
+      const recs = rids.map(r => store.get(r));
+      if (recs.some(r => !r)) return { status: 404, body: { ok: false, error: 'unknown rid', state: 'unknown' } };
+      const views = () => { const q = deps.queue(); return rids.map(r => viewOf(r, q)); };
+      // (the request was taken before and its answer was lost: every rid is in the one entry already)
+      if (recs.every(r => r.step === 'pressed' && r.entry_id && r.entry_id === recs[0].entry_id)) return { status: 200, body: { ok: true, repeated: true, together: views() } };
+      const refuse = (code, error) => ({ status: 409, body: { ok: false, error, reason: code, say: HUB_LINK_SAY[code] || '', together: views() } });
+      const now = views();
+      // (a draft the owner deleted on the computer is gone: none of them goes)
+      if (now.some(v => v.state === 'cancelled')) return refuse('stack-changed', 'a draft is gone');
+      if (recs.some(r => r.step !== 'saved') || now.some(v => v.state !== 'saved')) return refuse('not-stackable', 'not saved drafts');
+      const same = r => r.target === 'post' && r.post && r.post.origin === recs[0].post.origin && r.post.id === recs[0].post.id && r.page_url === recs[0].page_url;
+      if (!recs.every(r => same(r) && !r.add_to && r.intent === 'draft')) return refuse('not-stackable', 'not on one post');
+      const page = deps.readPage(recs[0].page_url);
+      const threads = recs.map(r => page && (page.threads || []).find(t => t && t.id === r.thread_id));
+      if (new Set(recs.map(r => r.thread_id)).size !== recs.length || threads.some((t, i) => !t || !filedMsgOf(recs[i], t) || t.blyg_published)) return refuse('stack-changed', 'a draft is gone');
+      { const prompts = pr.prompts || (recs.some(r => r.prompts === 'shown') ? 'shown' : '');
+        if (prompts === 'shown' && !threads.some((t, i) => liveGapsOf(filedMsgOf(recs[i], t)).length)) return { status: 400, body: { ok: false, error: PROMPTS_NEED_AGENT_SAY, together: views() } };
+        const why = await pressStack(recs, key, prompts);
+        // (a press the queue or the setting refused leaves every record a saved draft, each view saying why: as one reply's publish does)
+        if (why === 'stack-pressed') return refuse(why, 'a draft is already waiting'); }
+      return { status: 200, body: { ok: true, together: views() } };
     },
 
     // ASK AGAIN for one agent passage of a saved draft (its gap: filled, edited or failed → pending), within the page's hourly limit

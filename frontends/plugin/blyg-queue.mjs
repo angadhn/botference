@@ -45,8 +45,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { writeJson, readJsonState, warnUnreadable } from './fsjson.mjs';
-import { SITE_REFUSALS, RUN_LIVE, RUN_FINISHED, FAILED_MODES, INTERRUPTED_MODES, CONTINUE_FOR, publishedNothing, stepNamed, IllegalMove, EXTENTS, JOINS, settingChangedSay, verifyOnlyFailed } from './blyg-run.mjs';
-import { isBlygId, eligibleThread, isStandAlonePage, isPublishedThread, includedMsgs, SCOPES, PROMPT_MODES, withoutQuoteMarks } from './blyg-note.mjs';
+import { SITE_REFUSALS, RUN_LIVE, RUN_FINISHED, FAILED_MODES, INTERRUPTED_MODES, CONTINUE_FOR, publishedNothing, stepNamed, IllegalMove, EXTENTS, JOINS, settingChangedSay, verifyOnlyFailed, CHOSEN_GONE_SAY } from './blyg-run.mjs';
+import { isBlygId, eligibleThread, isStandAlonePage, isPublishedThread, includedMsgs, SCOPES, PROMPT_MODES, withoutQuoteMarks, LIMITS } from './blyg-note.mjs';
 
 export const ENTRY_STATES = Object.freeze(['queued', 'filling', 'needs_look', 'running', 'reverifying', 'giving_up', 'published', 'failed', 'cancelled']);
 export const ENTRY_MOVES = Object.freeze({
@@ -110,9 +110,11 @@ export const STARTED_BY = Object.freeze(['owner', 'queue']);
 export const PRESSED_BY = Object.freeze(['owner', 'hub-link']);
 /** Why the QUEUE took an entry out (`entry.cancelled_for`; absent: the owner cancelled it, or a later press replaced it):
  *    cannot-add  a Hub addition whose earlier post, when its turn came, was no longer the post a comment there is added to (gone,
- *                changed by hand, another post since): nothing was written; the hub link gives the reply back as a saved draft */
+ *                changed by hand, another post since): nothing was written; the hub link gives the reply back as a saved draft
+ *    chosen-changed  a post of several chosen drafts (scope chosen) found, when its turn came, that one of them was gone or no longer
+ *                publishable: nothing was written, the post was not made; the hub link gives EVERY draft back as saved */
 export const CANNOT_ADD_SAY = 'This comment was to be added to your earlier post, but that post is not there to add to now (it did not go out, or it was changed). Nothing was published. Press Publish on the comment again to choose where it goes.';
-export const ENTRY_CANCEL_REASONS = Object.freeze(['cannot-add']);
+export const ENTRY_CANCEL_REASONS = Object.freeze(['cannot-add', 'chosen-changed']);
 /** The waits before each re-run of a push whose live check failed: three tries over about five minutes (30 s, 90 s, 180 s after the failure). */
 export const VERIFY_BACKOFF_MS = Object.freeze([30_000, 90_000, 180_000]);
 export const VERIFY_TRIES = VERIFY_BACKOFF_MS.length;
@@ -170,6 +172,7 @@ function entryProblem(e) {
   const a = e.args;
   if (!a || typeof a !== 'object' || !SCOPES.includes(a.scope) || !EXTENTS.includes(a.extent) || !isStr(a.upto) || (a.extent === 'upto') !== !!a.upto
     || !(a.join === '' || JOINS.includes(a.join)) || !(a.outside === '' || a.outside === 'replace') || !isStr(a.post) || !isStr(a.post_version)
+    || (a.scope === 'chosen' ? !(Array.isArray(a.thread_ids) && a.thread_ids.length >= 2 && a.thread_ids.every(isStr) && a.thread_ids.includes(e.thread_id) && a.join === '') : a.thread_ids !== undefined)
     || !(a.prompts === undefined || a.prompts === '' || PROMPT_MODES.includes(a.prompts))) return 'args';
   if (!Array.isArray(e.snapshot) || !e.snapshot.length || !e.snapshot.every(t => t && isStr(t.id) && Array.isArray(t.msgs) && t.msgs.every(m => m && typeof m === 'object'))) return 'snapshot';
   if ((e.state === 'running' || e.state === 'reverifying' || e.state === 'giving_up') && !isStr(e.run_id)) return 'run';
@@ -277,8 +280,9 @@ export function createQueue(deps) {
 
   // ---- what was pressed ---------------------------------------------------------------------------------------------------------
   // ONLY the thread(s) the press was for: this thread, and for "this and the ones above" the owner's unpublished threads above it
-  function snapshotOf(page, here, scope) {
+  function snapshotOf(page, here, scope, threadIds = []) {
     const threads = page.threads || [];
+    if (scope === 'chosen') return threadIds.map(n => threads.find(t => t && t.id === n)).filter(Boolean).map(t => ({ id: t.id, msgs: clone(t.msgs || []) }));
     const at = threads.indexOf(here);
     const above = scope === 'above' && !isStandAlonePage(page) ? threads.slice(0, Math.max(0, at)).filter(t => t && eligibleThread(t).ok && !isPublishedThread(t)) : [];
     return [...above, here].map(t => ({ id: t.id, msgs: clone(t.msgs || []) }));
@@ -339,7 +343,7 @@ export function createQueue(deps) {
     moveEntry(e, 'running', { run_id: id, started_by: 'queue' });
     const a = e.args;
     // (`shown` is the setting in force: the look promised at the press is carried by `presence`, the stricter of the two applying)
-    const r = await pub.start({ page: p, threadId: e.thread_id, scope: a.scope, shown: deps.confirmNow(), join: a.join, post: a.post, postVersion: a.post_version,
+    const r = await pub.start({ page: p, threadId: e.thread_id, scope: a.scope, ...(a.scope === 'chosen' ? { threadIds: a.thread_ids } : {}), shown: deps.confirmNow(), join: a.join, post: a.post, postVersion: a.post_version,
       outside: e.presence === 'asked_to_look' ? 'replace' : a.outside, extent: a.extent, upto: a.upto, id, presence: presenceFor(e), drawerText, prompts: a.prompts || '' });
     return settleStart(e, r, id);
   }
@@ -366,6 +370,8 @@ export function createQueue(deps) {
     if (r.ok && e.pressed_by === 'hub-link' && pub.log) pub.log.write(id, { ev: 'note', text: 'pressed from the owner\'s Hub (hub link)' });
     if (r.ok) { if (e.state === 'running' && pub.book.run.id === id) reconcile(e); return r; }
     if (e.state !== 'running') return r;
+    // a post of chosen drafts that found one of them gone: nothing was written, so none is published and each goes back to a draft
+    if (r.cancelled_for === 'chosen-changed' && e.args && e.args.scope === 'chosen') { moveEntry(e, 'cancelled', { cancelled_for: 'chosen-changed' }); return r; }
     if (r.about === 'site' && (siteBusy() || String(r.error || '').includes(LOCK_SAY))) { moveEntry(e, 'queued'); if (rec.state === 'running') { moveQueue('waiting_for_site', { say: SITE_BUSY_SAY }); siteWatch(); } return r; }
     if (r.about === 'site') { moveEntry(e, 'queued'); pauseFor('paused_for_site', { say: String(r.error || '') }); return r; }
     if (r.park || r.outside) moveEntry(e, 'needs_look', { why: NEEDS_LOOK_WHY.includes(r.park) ? r.park : 'outside' });
@@ -550,10 +556,17 @@ export function createQueue(deps) {
    */
   // `prompts`: the post's prompts choice (blyg-note.mjs PROMPT_MODES; '' the default or, for a new version, the post's own), carried
   // with the entry to the run (the drawer's checkbox; the Hub's reply box passes the same field through hub-link.mjs)
-  async function press({ page, threadId, scope, shown, join = '', post = '', postVersion = '', outside = '', extent = 'whole', upto = '', look = false, by = 'owner', prompts = '' }) {
+  async function press({ page, threadId, threadIds = [], scope, shown, join = '', post = '', postVersion = '', outside = '', extent = 'whole', upto = '', look = false, by = 'owner', prompts = '' }) {
     if (prompts && !PROMPT_MODES.includes(prompts)) return { ok: false, status: 400, error: `prompts must be one of ${PROMPT_MODES.join(', ')}` };
     if (!PRESSED_BY.includes(by)) return { ok: false, status: 400, error: 'no such presser' };
     const away = by === 'hub-link';
+    // THE CHOSEN DRAFTS: only the Hub link names them, and only with the scope chosen (two or more, each once, this one among them, no addition)
+    const named = Array.isArray(threadIds) ? threadIds.map(String) : [];
+    if ((scope === 'chosen') !== (named.length > 0)) return { ok: false, status: 400, error: 'thread_ids go with the scope chosen, and only with it' };
+    if (scope === 'chosen') {
+      if (!away) return { ok: false, status: 400, error: 'chosen drafts are published from the Hub link only' };
+      if (named.length < 2 || named.length > LIMITS.comments || new Set(named).size !== named.length || !named.includes(String(threadId)) || join) return { ok: false, status: 400, error: 'chosen drafts: two or more, each once, this one among them, never added to a post' };
+    }
     if (away && look) return { ok: false, status: 400, error: 'a look is asked for at the computer' };
     const inForce = deps.confirmNow();
     // (from the Hub, not set up: refused here; the runner's own refusal would start a run in a dialog nobody is at)
@@ -567,11 +580,19 @@ export function createQueue(deps) {
     const here = (page.threads || []).find(t => t && t.id === threadId);
     if (!here) return { ok: false, status: 404, error: 'That thread is not on this page any more.' };
     if (shown !== inForce) return { ok: false, status: 409, error: settingChangedSay(shown, inForce) };
+    // (a draft named by a post of chosen drafts that is waiting or running is in that post: it is never pressed again, and never named twice)
+    { const inChosen = x => x.page_url === page.url && x.args && x.args.scope === 'chosen' && x.thread_id !== threadId && (x.args.thread_ids || []).includes(threadId);
+      const clash = open().find(x => (scope === 'chosen' ? [...named].some(n => sameThread(x, page.url, n) || (x.args && (x.args.thread_ids || []).includes(n))) : inChosen(x)));
+      if (clash) return { ok: false, status: 409, error: 'A draft of this post is already waiting to be published with others.' }; }
+    if (scope === 'chosen') {
+      const found = named.map(n => (page.threads || []).find(t => t && t.id === n));
+      if (found.some(t => !t || isPublishedThread(t) || !eligibleThread(t).ok)) return { ok: false, status: 409, error: CHOSEN_GONE_SAY, cancelled_for: 'chosen-changed' };
+    }
     // a pause the owner can lift is lifted by their next press (the site may be fixed by now; if not, it pauses again, said again)
     // (…by the owner at the computer: a press from the Hub never lifts one, the owner resolves it where they can see why)
     if (OWNER_RESUMES.includes(rec.state) && !away) moveQueue('running');
     const mineOpen = open().filter(e => sameThread(e, page.url, threadId));
-    const args = { scope, join: join || '', post: String(post || ''), post_version: String(postVersion || ''), outside: outside || '', extent, upto: extent === 'upto' ? String(upto) : '', prompts: prompts || '' };
+    const args = { scope, ...(scope === 'chosen' ? { thread_ids: named } : {}), join: join || '', post: String(post || ''), post_version: String(postVersion || ''), outside: outside || '', extent, upto: extent === 'upto' ? String(upto) : '', prompts: prompts || '' };
     const presence = look ? 'asked_to_look' : inForce === 'always' ? 'promised_look' : 'away';
     const parkedOne = mineOpen.find(e => e.state === 'needs_look');
     const waiting = rec.entries.some(e => e.state === 'queued');
@@ -585,7 +606,7 @@ export function createQueue(deps) {
       // (a post of this thread set aside for a look is the one now run; anything else of this thread still waiting is replaced by it)
       const e = parkedOne || birth({ page, here, args, presence, state: 'running' });
       for (const x of mineOpen) if (x !== e && CANCELLABLE.includes(x.state)) moveEntry(x, 'cancelled', { replaced_by: e.id });
-      if (e.state !== 'running') moveEntry(e, 'running', { args, presence, snapshot: snapshotOf(page, here, scope), run_id: r.view.id, started_by: 'owner' });
+      if (e.state !== 'running') moveEntry(e, 'running', { args, presence, snapshot: snapshotOf(page, here, scope, named), run_id: r.view.id, started_by: 'owner' });
       else Object.assign(e, { run_id: r.view.id, started_by: 'owner' });
       persist(); reconcile(e); announce();
       return r;
@@ -594,7 +615,7 @@ export function createQueue(deps) {
     // pressed while its own entry runs, a new entry goes behind it (a new version)
     const same = mineOpen.find(e => CANCELLABLE.includes(e.state));
     if (same) {
-      Object.assign(same, { args, presence, snapshot: snapshotOf(page, here, scope), label: labelOf(here), seq: ++rec.seq, pressed_at: clock().toISOString(), replaced: (same.replaced || 0) + 1, pressed_by: by });
+      Object.assign(same, { args, presence, snapshot: snapshotOf(page, here, scope, named), label: labelOf(here), seq: ++rec.seq, pressed_at: clock().toISOString(), replaced: (same.replaced || 0) + 1, pressed_by: by });
       if (same.state !== 'queued') moveEntry(same, 'queued');
       else { persist(); announce(); }
       soon();
@@ -647,7 +668,7 @@ export function createQueue(deps) {
   function birth({ page, here, args, presence, state, by = 'owner' }) {
     const e = { id: crypto.randomBytes(6).toString('hex'), seq: ++rec.seq, state, presence, pressed_by: by, at: clock().toISOString(), pressed_at: clock().toISOString(),
       page_url: page.url, page_title: words(page.title, 12), thread_id: here.id, label: labelOf(here), kind: isPublishedThread(here) || args.join === 'add' ? 'edit' : 'new',
-      post: isPublishedThread(here) ? String(here.blyg_published.permalink || '') : args.join === 'add' ? String(args.post || '') : '', args, snapshot: snapshotOf(page, here, args.scope), replaced: 0 };
+      post: isPublishedThread(here) ? String(here.blyg_published.permalink || '') : args.join === 'add' ? String(args.post || '') : '', args, snapshot: snapshotOf(page, here, args.scope, args.thread_ids), replaced: 0 };
     rec.entries.push(e);
     persist(); announce();
     return e;
@@ -703,7 +724,8 @@ export function createQueue(deps) {
       pressed_at: e.pressed_at || '', at: e.at, ahead, run: e.run_id || '', started_by: e.started_by || '', why: e.why || '', replaced: e.replaced || 0,
       result: e.result || null, failure: e.failure || null, paused_by: pausedBy(e), pressed_by: PRESSED_BY.includes(e.pressed_by) ? e.pressed_by : 'owner',
       verify_tries: e.verify_tries || 0, retry_at: e.state === 'reverifying' ? (e.retry_at || '') : '',
-      replaced_by: e.replaced_by || '', cancelled_for: ENTRY_CANCEL_REASONS.includes(e.cancelled_for) ? e.cancelled_for : '' };
+      replaced_by: e.replaced_by || '', cancelled_for: ENTRY_CANCEL_REASONS.includes(e.cancelled_for) ? e.cancelled_for : '',
+      ...(e.args && e.args.scope === 'chosen' ? { thread_ids: e.args.thread_ids.slice() } : {}) };
   }
   function view() {
     return { state: rec.state, max, paused: rec.paused ? { say: rec.paused.say, at: rec.paused.at } : null, entries: rec.entries.map(viewOf),
