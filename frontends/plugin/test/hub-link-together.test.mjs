@@ -28,7 +28,7 @@ async function linkWith({ publish = 'one-click' } = {}) {
       p.threads.push({ id, via: 'hub-link', msgs: [{ ts, author: 'owner', provenance: 'owner-typed', channel: 'hub-link', text: comment }] }); return { url: bound.url, thread_id: id, ts }; },
     press: async a => { state.presses.push(a); if (state.refuse) return state.refuse;
       const id = `e${state.presses.length}`; state.entries.push({ id, state: 'queued', page_url: a.url, thread_id: a.thread_id, ...(a.thread_ids ? { thread_ids: a.thread_ids } : {}) }); return { ok: true, queued: { id } }; },
-    cancel: () => ({ ok: true }), queue: () => ({ entries: state.entries, run: null }), readPage: u => pages.get(u) || null,
+    cancel: id => { const e = state.entries.find(x => x.id === id); if (e) e.state = 'cancelled'; return { ok: true }; }, queue: () => ({ entries: state.entries, run: null }), readPage: u => pages.get(u) || null,
     earlier: () => [], earlierFor: () => state.earlier });
   const srv = http.createServer((q, s) => link.handle(q, s, q.url.split('?')[0]));
   await new Promise(r => srv.listen(0, '127.0.0.1', r));
@@ -175,4 +175,30 @@ test('THE ROUTE IS SIGNED and in the one table: an unsigned request is refused l
   const r = await fetch(`http://127.0.0.1:${k.port}/hub-link/publish-together`, { method: 'POST', body: JSON.stringify({ rids: [R(1), R(2)] }), headers: { 'content-type': 'application/json' } });
   assert.equal(r.status, 401);
   assert.equal(k.state.presses.length, 0);
+});
+
+test('A DRAFT SENT WITH PUBLISH whose press was refused (the queue full, say) is a saved draft like any other: it can be stacked, as its own Publish can', async t => {
+  const k = await linkWith(); t.after(k.close);
+  k.state.refuse = { ok: false, status: 409, error: 'The queue is full.' };
+  const a = await k.draft(R(1), 'x', { intent: 'publish' });
+  assert.equal(a.json.state, 'saved', JSON.stringify(a.json));
+  await k.draft(R(2));
+  k.state.refuse = null;
+  const r = await k.together([R(1), R(2)]);
+  assert.equal(r.status, 200, JSON.stringify(r.json));
+  assert.deepEqual(k.state.presses.at(-1).thread_ids, ['t1', 't2']);
+  assert.deepEqual(await k.states([R(1), R(2)]), ['queued', 'queued']);
+});
+
+test('CANCEL on ONE draft of a waiting post cancels the whole post: every draft is a saved draft again, and each is told so in words; the post can be pressed again', async t => {
+  const k = await linkWith(); t.after(k.close);
+  for (const n of [1, 2, 3]) await k.draft(R(n));
+  assert.equal((await k.together([R(1), R(2), R(3)])).status, 200);
+  const c = await k.send('cancel', { rid: R(2) });
+  assert.equal(c.status, 200, JSON.stringify(c.json));
+  assert.equal(c.json.state, 'saved');
+  assert.match(c.json.press.say, /all back as drafts/);
+  const s = (await k.send('status', { rids: [R(1), R(2), R(3)] })).json.replies;
+  assert.deepEqual(s.map(v => [v.state, v.press && v.press.refused]), Array(3).fill(['saved', 'stack-cancelled']));
+  assert.equal((await k.together([R(1), R(2), R(3)])).status, 200, 'pressed again');
 });

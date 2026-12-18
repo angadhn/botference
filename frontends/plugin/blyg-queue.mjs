@@ -580,10 +580,12 @@ export function createQueue(deps) {
     const here = (page.threads || []).find(t => t && t.id === threadId);
     if (!here) return { ok: false, status: 404, error: 'That thread is not on this page any more.' };
     if (shown !== inForce) return { ok: false, status: 409, error: settingChangedSay(shown, inForce) };
-    // (a draft named by a post of chosen drafts that is waiting or running is in that post: it is never pressed again, and never named twice)
-    { const inChosen = x => x.page_url === page.url && x.args && x.args.scope === 'chosen' && x.thread_id !== threadId && (x.args.thread_ids || []).includes(threadId);
+    // (a draft named by a post of chosen drafts that is open (waiting, set aside for a look, running) is in that post, the lead included:
+    // it is never pressed again, from the drawer or the Hub, and never "looked at" alone; such a press is REFUSED and the entry stays as it was.
+    // The drawer's other choice for a draft the Hub pressed (the latest press replaces it) would shrink the stack, so it is not offered)
+    { const inChosen = x => x.page_url === page.url && x.args && x.args.scope === 'chosen' && (x.args.thread_ids || []).includes(threadId);
       const clash = open().find(x => (scope === 'chosen' ? [...named].some(n => sameThread(x, page.url, n) || (x.args && (x.args.thread_ids || []).includes(n))) : inChosen(x)));
-      if (clash) return { ok: false, status: 409, error: 'A draft of this post is already waiting to be published with others.' }; }
+      if (clash) return { ok: false, status: 409, error: 'This draft is waiting to be published with others as one post, so it cannot be published or looked at on its own. Cancel that from the Hub first; nothing was changed.' }; }
     if (scope === 'chosen') {
       const found = named.map(n => (page.threads || []).find(t => t && t.id === n));
       if (found.some(t => !t || isPublishedThread(t) || !eligibleThread(t).ok)) return { ok: false, status: 409, error: CHOSEN_GONE_SAY, cancelled_for: 'chosen-changed' };

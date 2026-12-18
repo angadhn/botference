@@ -15369,6 +15369,13 @@ reply, and the drawer's own press work as before.
   named in another stack (409).
 - Tests: `test/blyg-queue-chosen.test.mjs` (the real queue and runner), `test/hub-link-together.test.mjs` (the route).
 
+
+Later fixes (2026-12-18): a draft named by an open post of chosen drafts (the lead too) cannot be pressed, or "looked at", from the drawer: it is
+refused in words and the post is left exactly as it was. Any named draft that is gone, published or no longer fit (the lead included) cancels the
+whole post with `chosen-changed` before anything is written. A draft sent with Publish whose press was refused is a saved draft and may be
+stacked (the intent is not asked). Cancelling one draft of a post cancels the post: every draft is a saved draft again (`stack-cancelled`). The post
+links back to the owner's earlier reply on the page, as a single new post does.
+
 ## Amendment (2026-12-08): the Library on the hub link (trial)
 
 The owner's hosted Hub reads the saved books and papers (page records of kind `book` or `pdf`, nothing else) one section at a time,

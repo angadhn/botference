@@ -572,6 +572,7 @@ export const HUB_LINK_SAY = Object.freeze({
   // (drafts published together: why they were not, or why they were given back)
   'stack-changed': CHOSEN_GONE_SAY,
   'not-stackable': 'These drafts cannot be published together: they must be saved drafts on the same post, none of them an addition to an earlier reply.',
+  'stack-cancelled': 'The post of these drafts was cancelled, so none of them was published. They are all back as drafts.',
   'stack-pressed': 'One of these drafts is already waiting to be published, so none of them was pressed.',
   // (a Library note's publish: the same codes as a reply added to an earlier post, said in the words of notes: library-notes RELEASE_SAY)
   'release-open': RELEASE_SAY['release-open'],
@@ -736,9 +737,11 @@ export function createHubLink(deps) {
     if (!rec || rec.step !== 'pressed') return;
     const e = entryOf(rec, q.entries);
     // (drafts pressed together that the queue took out because one of them was gone: EVERY one goes back to a saved draft, said why)
-    if (e && e.state === 'cancelled' && e.cancelled_for === 'chosen-changed' && Array.isArray(e.thread_ids) && e.thread_ids.includes(rec.thread_id)) {
-      store.move(rid, 'saved', { entry_id: '', pressed_at: '', press_refused: 'stack-changed' });
-      logState(rid, 'given-back', 'stack-changed');
+    // (…and the same when the owner cancelled that post, from the Hub or the drawer: the whole post is out, so every draft is a draft again)
+    if (e && e.state === 'cancelled' && Array.isArray(e.thread_ids) && e.thread_ids.includes(rec.thread_id)) {
+      const why = e.cancelled_for === 'chosen-changed' ? 'stack-changed' : 'stack-cancelled';
+      store.move(rid, 'saved', { entry_id: '', pressed_at: '', press_refused: why });
+      logState(rid, 'given-back', why);
       return;
     }
     if (!(rec.add_to || rec.target === 'library')) return;
@@ -1288,7 +1291,7 @@ export function createHubLink(deps) {
       if (now.some(v => v.state === 'cancelled')) return refuse('stack-changed', 'a draft is gone');
       if (recs.some(r => r.step !== 'saved') || now.some(v => v.state !== 'saved')) return refuse('not-stackable', 'not saved drafts');
       const same = r => r.target === 'post' && r.post && r.post.origin === recs[0].post.origin && r.post.id === recs[0].post.id && r.page_url === recs[0].page_url;
-      if (!recs.every(r => same(r) && !r.add_to && r.intent === 'draft')) return refuse('not-stackable', 'not on one post');
+      if (!recs.every(r => same(r) && !r.add_to)) return refuse('not-stackable', 'not on one post');
       const page = deps.readPage(recs[0].page_url);
       const threads = recs.map(r => page && (page.threads || []).find(t => t && t.id === r.thread_id));
       if (new Set(recs.map(r => r.thread_id)).size !== recs.length || threads.some((t, i) => !t || !filedMsgOf(recs[i], t) || t.blyg_published)) return refuse('stack-changed', 'a draft is gone');
@@ -1362,6 +1365,7 @@ export function createHubLink(deps) {
       const r = deps.cancel(e.id);
       if (!r || !r.ok) return { status: 409, body: { ok: false, error: 'it can no longer be cancelled', ...viewOf(rid) } };
       logState(rid, 'cancelled');
+      // (a post of several drafts is cancelled whole: viewOf gives each of its drafts back as a saved draft, said so, as it is read)
       return { status: 200, body: { ok: true, ...viewOf(rid) } };
     },
   };

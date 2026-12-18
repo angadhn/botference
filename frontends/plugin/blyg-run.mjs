@@ -904,6 +904,13 @@ export function createPublisher(deps) {
     if (!home.ok) { log.write(id, { ev: 'note', text: `settings: ${home.errors.join(' | ')}` }); return siteFail(409, 'Publish as blyg is not set up correctly on the companion: its “Where my blyg lives” setting does not pass its check. Open that setting on the companion to see why.'); }
     const S = home.settings;
     const threads = page.threads || [];
+    // A POST OF CHOSEN DRAFTS, FIRST OF ALL: any named thread (the lead included) that is gone, published or no longer fit to go out
+    // cancels the whole post before anything else is asked or written (each draft goes back to being a draft)
+    if (scope === 'chosen') {
+      const names = threadIds.map(String);
+      if (new Set(names).size !== names.length || !names.includes(String(threadId)) || names.length > LIMITS.comments) return fail(400, 'thread_ids must name each draft once, this one among them');
+      if (names.some(n => { const t = threads.find(x => x && x.id === n); return !t || isPublishedThread(t) || !eligibleThread(t).ok; })) return { ...fail(409, CHOSEN_GONE_SAY), cancelled_for: 'chosen-changed' };
+    }
     const at = threads.findIndex(t => t && t.id === threadId);
     if (at < 0) return fail(404, 'That thread is not on this page any more.');
     const here = threads[at];
@@ -1247,9 +1254,10 @@ export function createPublisher(deps) {
     const alone = isStandAlonePage(page);
     const picked = together || (scope === 'one' || alone ? [here] : [...aboveOf(threads, at, S), here]);
     if (picked.length > LIMITS.comments) return fail(409, `At most ${LIMITS.comments} threads can go in one post.`);
-    // the chain: only for one comment, and only when an earlier post from this page is on the record
+    // the chain: only for one comment (or a post of chosen drafts, which is one post answering one earlier reply), and only when an
+    // earlier post from this page is on the record
     let earlier = null;
-    if (scope === 'one' && !alone) {
+    if ((scope === 'one' || together) && !alone) {
       const prev = threads.filter(t => isPublishedThread(t) && t !== here).map(t => t.blyg_published)
         .sort((a, b) => String(b.at).localeCompare(String(a.at)))[0];
       if (prev && prev.title && (prev.address || prev.permalink)) earlier = { title: prev.title, link: prev.address || prev.permalink };

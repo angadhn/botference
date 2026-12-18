@@ -171,3 +171,83 @@ test('A DRAFT INSIDE A WAITING POST cannot be pressed alone, nor named in anothe
   rig.control({});
   await until(() => b.stateOf(r.queued.id) === 'published', 'the post', 20000);
 });
+
+// ---- review fixes: the drawer cannot reshape a waiting post; the lead is as removable as any; the post links back ----
+const drawerPress = (b, url, id, extra = {}) => b.q.press({ page: b.store.get(url), threadId: id, scope: 'one', shown: 'never', by: 'owner', ...extra });
+const stackOf = (b, id) => b.entries().find(e => e.id === id);
+
+test('THE DRAWER pressing the LEAD (or any named draft) of a waiting post is refused, and the post stays exactly as it was', async t => {
+  const rig = makeRig({ confirm: 'never' }); t.after(rig.done);
+  const busy = page(OTHER_PAGE, [hubDraft('o1', 'a passage of another post', 'Something else first.')]);
+  const p = page(POST_PAGE, [hubDraft('d1', 'passage number one here', 'Comment ONE.'), hubDraft('d2', 'passage number two here', 'Comment TWO.'), hubDraft('d3', 'passage number three here', 'Comment THREE.')]);
+  const b = boot(rig, [busy, p]); t.after(() => b.q.stop());
+  rig.control({ apply: 'hold' });
+  await b.hub(OTHER_PAGE, 'o1');
+  const r = await b.together(POST_PAGE, ['d1', 'd2', 'd3']);
+  const before = JSON.stringify(stackOf(b, r.queued.id));
+  for (const id of ['d1', 'd2', 'd3']) {
+    for (const extra of [{}, { scope: 'above' }, { look: true }]) {
+      const got = await drawerPress(b, POST_PAGE, id, extra);
+      assert.deepEqual([got.ok, got.status], [false, 409], `${id} ${JSON.stringify(extra)}: ${got.error}`);
+      assert.match(got.error, /with others as one post/);
+    }
+  }
+  assert.equal(JSON.stringify(stackOf(b, r.queued.id)), before, 'the waiting post was not touched');
+  assert.equal(b.entries().filter(e => e.page_url === POST_PAGE).length, 1, 'no second entry');
+  rig.control({});
+  await until(() => b.stateOf(r.queued.id) === 'published', 'the post', 20000);
+  assert.equal(published(rig).filter(() => true).length, 2, 'the other page and the one post: two runs');
+  assert.equal(new Set(p.threads.map(x => x.blyg_published.permalink)).size, 1);
+});
+
+test('A POST OF CHOSEN DRAFTS SET ASIDE FOR A LOOK ("needs a look"): the drawer\'s look at any of its drafts is refused; the post stays whole and set aside', async t => {
+  const rig = makeRig({ confirm: 'never' }); t.after(rig.done);
+  const p = page(POST_PAGE, [hubDraft('e1', 'an earlier passage here', 'Earlier comment.'), hubDraft('d1', 'passage number one here', 'Comment ONE.'), hubDraft('d2', 'passage number two here', 'Comment TWO.')]);
+  const b = boot(rig, [p]); t.after(() => b.q.stop());
+  rig.control({ plan: 'hold' });
+  const first = await b.hub(POST_PAGE, 'e1');
+  const r = await b.together(POST_PAGE, ['d1', 'd2']);
+  assert.ok(first.ok && r.ok, JSON.stringify([first, r]));
+  rig.control({ plan: 'fail' });
+  await until(() => b.stateOf(first.queued.id) === 'failed', 'the first failed', 20000);
+  rig.control({});
+  await until(() => b.stateOf(r.queued.id) === 'needs_look', 'set aside', 20000);
+  const before = JSON.stringify(stackOf(b, r.queued.id));
+  for (const id of ['d1', 'd2']) {
+    const got = await drawerPress(b, POST_PAGE, id, { look: true });
+    assert.deepEqual([got.ok, got.status], [false, 409], `${id}: ${got.error}`);
+  }
+  const e = stackOf(b, r.queued.id);
+  assert.equal(JSON.stringify(e), before, 'unchanged');
+  assert.deepEqual([e.state, e.thread_ids], ['needs_look', ['d1', 'd2']]);
+});
+
+for (const [what, change] of [
+  ['DELETED', p => { p.threads = p.threads.filter(x => x.id !== 'd1'); }],
+  ['PUBLISHED meanwhile', p => { p.threads[0].blyg_published = { at: '2026-11-20T10:00:00Z', permalink: '/b/x/' }; }],
+]) test(`THE LEAD DRAFT ${what} before the run: the whole post is taken out with chosen-changed, nothing written`, async t => {
+  const rig = makeRig({ confirm: 'never' }); t.after(rig.done);
+  const busy = page(OTHER_PAGE, [hubDraft('o1', 'a passage of another post', 'Something else first.')]);
+  const p = page(POST_PAGE, [hubDraft('d1', 'passage number one here', 'Comment ONE.'), hubDraft('d2', 'passage number two here', 'Comment TWO.')]);
+  const b = boot(rig, [busy, p]); t.after(() => b.q.stop());
+  rig.control({ apply: 'hold' });
+  await b.hub(OTHER_PAGE, 'o1');
+  const r = await b.together(POST_PAGE, ['d1', 'd2']);
+  change(p);
+  rig.control({});
+  await until(() => b.stateOf(r.queued.id) === 'cancelled', 'taken out', 20000);
+  const e = stackOf(b, r.queued.id);
+  assert.deepEqual([e.cancelled_for, e.thread_ids], ['chosen-changed', ['d1', 'd2']]);
+  assert.ok(!allNotes(rig).includes('Comment TWO.'), 'nothing of the post was written');
+  assert.ok(!p.threads.find(x => x.id === 'd2').blyg_published, 'the other draft is not published');
+});
+
+test('A POST OF CHOSEN DRAFTS links back to the owner\'s earlier reply on the post, as a single new post does', async t => {
+  const rig = makeRig({ confirm: 'never' }); t.after(rig.done);
+  const earlier = { ...hubDraft('x0', 'an old passage here', 'An old comment.'), blyg_published: { at: '2026-11-20T10:00:00Z', title: 'An earlier reply', address: 'https://blyg.example.test/b/earlier/', permalink: 'https://blyg.example.test/b/earlier/' } };
+  const p = page(POST_PAGE, [earlier, hubDraft('d1', 'passage number one here', 'Comment ONE.'), hubDraft('d2', 'passage number two here', 'Comment TWO.')]);
+  const b = boot(rig, [p]); t.after(() => b.q.stop());
+  const r = await b.together(POST_PAGE, ['d1', 'd2']);
+  await until(() => b.stateOf(r.queued.id) === 'published', 'the post', 20000);
+  assert.match(allNotes(rig), /Earlier: \[An earlier reply\]\(https:\/\/blyg\.example\.test\/b\/earlier\/\)/);
+});

@@ -614,6 +614,34 @@ await test('PROMPTS FROM THE HUB, to the note: "Publish with prompt" (prompts sh
 });
 
 
+await test('SEVERAL DRAFTS TOGETHER through the real server: the press carries the named threads (scope chosen, in the order sent), one entry, one run, one address', async () => {
+  const rig3 = makeRig({ confirm: 'never' }); rigs.push(rig3);
+  const root3 = tmp('together');
+  setHome(root3, rig3, 'never');
+  const srv3 = await boot(root3, { PLUGIN_HUB_LINK_PER_MINUTE: '100000' });
+  const S = srv3.base, root = root3, rig = rig3;
+  try {
+  const before = rig.calls().filter(x => x.step === 'publish').length;
+  rig.control({ plan: 'hold' });
+  const rids = ['rid-tog1-00001', 'rid-tog2-00002'];
+  for (const [i, rid] of rids.entries()) await reply(S, rid, { comment: `Together draft ${i + 1}.` });
+  const ids = (await threadsOf(S, POST_A)).filter(t => /^Together draft/.test(t.msgs[0].text)).sort((a, b) => a.msgs[0].text.localeCompare(b.msgs[0].text)).map(t => t.id);
+  assert.equal(ids.length, 2);
+  const r = await send(S, 'publish-together', { rids: [rids[1], rids[0]] });
+  assert.equal(r.status, 200, r.body);
+  const q = JSON.parse(fs.readFileSync(path.join(root, '.botference', 'plugin', 'blyg-publish-queue.json'), 'utf8'));
+  const e = q.entries.filter(x => x.args && x.args.scope === 'chosen');
+  assert.equal(e.length, 1, 'one entry for the two drafts');
+  assert.deepEqual([e[0].args.thread_ids, e[0].thread_id, e[0].pressed_by], [[ids[1], ids[0]], ids[1], 'hub-link'], 'the order sent, the first one leading');
+  rig.control({});
+  for (const rid of rids) await waitFor(async () => (await status(S, rid)).state === 'published', `${rid} published`, 60000);
+  assert.equal(rig.calls().filter(x => x.step === 'publish').length, before + 1, 'one publish for both');
+  const [a, b] = await Promise.all(rids.map(rid => status(S, rid)));
+  assert.ok(a.address && a.address === b.address, 'the same address');
+  } finally { await stop(srv3); }
+});
+
+
 cleanup();
 web.close();
 for (const r of rigs) r.done();
