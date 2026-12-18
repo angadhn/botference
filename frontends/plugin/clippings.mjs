@@ -159,13 +159,20 @@ export const clippingPublishable = (settings, c) => !!c && (!c.dropped.length ||
 // body never defines. Nothing here changes a part's markdown or its plain text: what a quote is checked against stays as it was.
 export const FOOTNOTE_LIMITS = Object.freeze({ label: 40, notes: 200, noteChars: 4000 });
 const FOOTNOTE_LABEL = /^[A-Za-z0-9_-]{1,40}$/;
+// (a line inside a fenced code block is not the essay's own writing: no note starts there and no mark is read there)
+const FENCE = /^\s{0,3}(`{3,}|~{3,})/;
 function footnoteDefs(md) {
   const defs = new Map();
-  let at = null;
+  let at = null, gap = false, fence = false;
   for (const line of String(md || '').split(/\r?\n/)) {
-    const m = /^\s{0,3}\[\^([^\]\n]{1,100})\]:\s*(.*)$/.exec(line);
-    if (m) { at = FOOTNOTE_LABEL.test(m[1]) && !defs.has(m[1]) ? m[1] : null; if (at) defs.set(at, [m[2]]); continue; }
-    if (!line.trim()) { at = null; continue; }
+    if (FENCE.test(line)) { fence = !fence; at = null; continue; }
+    if (fence) continue;
+    const m = /^\s*\[\^([^\]\n]{1,100})\]:\s*(.*)$/.exec(line);
+    if (m) { at = FOOTNOTE_LABEL.test(m[1]) && !defs.has(m[1]) ? m[1] : null; gap = false; if (at) defs.set(at, [m[2]]); continue; }
+    if (!line.trim()) { gap = true; continue; }
+    // (after a blank line only an indented line still belongs to the note: its later paragraphs)
+    if (gap && !/^(?: {4}|\t)/.test(line)) at = null;
+    gap = false;
     if (at) defs.get(at).push(line.trim());
   }
   return defs;
@@ -176,8 +183,11 @@ export function footnotesFor(partMd, body) {
   const out = [];
   const seen = new Set();
   const re = /\[\^([^\]\n]{1,100})\](?!:)/g;
-  for (const line of String(partMd || '').split(/\r?\n/)) {
-    if (/^\s{0,3}\[\^[^\]\n]{1,100}\]:/.test(line)) continue;
+  let fence = false;
+  for (const raw of String(partMd || '').split(/\r?\n/)) {
+    if (FENCE.test(raw)) { fence = !fence; continue; }
+    if (fence || /^\s*\[\^[^\]\n]{1,100}\]:/.test(raw)) continue;
+    const line = raw.replace(/(`{1,10})[^`\n]{1,2000}?\1/g, ' ');   // (not inside a code span either)
     for (let m; (m = re.exec(line));) {
       const label = m[1];
       if (seen.has(label) || own.has(label) || !defs.has(label)) continue;

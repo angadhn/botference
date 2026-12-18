@@ -38,3 +38,12 @@ test('the first definition of a label wins; a definition line is never read as a
 test('the part\'s plain text is untouched by any of this (what a quote is checked against)', () => {
   assert.equal(clippingText(ONE), 'One\n\nA claim. Another and the first again.');
 });
+
+test('code is not the essay\'s writing: a mark or a note inside a fence or a code span is not read; a note\'s indented later paragraph is kept', () => {
+  const body = 'Text.[^1] A pattern `[^a]` in code.\n\n```\n[^1]: not the note\nx = y[^2]\n```\n\n[^1]: The note.\n\n    Its second paragraph.\n\nAn ordinary paragraph.\n[^2]: Two.\n[^a]: Never asked for.';
+  assert.deepEqual(footnotesFor('Text.[^1] A pattern `[^a]` in code.\n\n```\nx = y[^2]\n```', body), [{ label: '1', markdown: 'The note. Its second paragraph.' }]);
+});
+
+test('notes written on consecutive lines are each their own', () => {
+  assert.deepEqual(footnotesFor('A.[^1] B.[^2]', 'A.[^1] B.[^2]\n\n[^1]: One.\n[^2]: Two.\n[^3]: Three.'), [{ label: '1', markdown: 'One.' }, { label: '2', markdown: 'Two.' }]);
+});
