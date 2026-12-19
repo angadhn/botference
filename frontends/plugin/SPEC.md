@@ -15438,3 +15438,9 @@ Routes (read only; each answer is bounded by `LIBRARY_LIMITS`; they have a reque
 - `pending` is retried without a timer: whenever `status` is asked and the site is free, on the next `append`, and when a publish run ends (`flushAll`, from the publisher's `onMove`).
 - The Hub's notes line says it in words ("1 comment is waiting to be added to your notes", "1 comment was not added: ...").
 - Not found: the cause of the silent failure seen on 2026-12-09 was not reproduced (see the report); the paths above close every way a comment could vanish without a trace.
+
+## Amendment (2026-12-19): reverify TK access on Codex CLI 0.177.3
+
+- `CODEX_NOTES_VERSION` is now `0.177.3` and only records the last version checked with real runs. The exact-version gate is removed (the owner's decision): any Codex CLI with its code-mode helper reads the notes folders and searches the web; the wrapper (`codexJail`) holds the run whatever the version. Without the helper a run is still held `plain` and its record says so.
+- Reverified with real runs through the contained runner (`BOTFERENCE_CODEX_REAL_SMOKE=1 node --test test/tk-read-codex-real.test.mjs`): a note inside the read root is read and recorded, a file outside it is not disclosed, the fixture Markdown is unchanged and no new file appears, provider web search works inside the wrapper, and an explicit patch-tool attempt is denied.
+- One real figures run through `fill-gap-cli.mjs` in a throwaway folder: one SVG written inside the essay's image folder, nothing written anywhere else.

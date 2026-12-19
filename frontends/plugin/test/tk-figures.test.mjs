@@ -218,7 +218,8 @@ test('Codex: a figures run is its own named run; one this install cannot hold is
   assert.equal(O.codexRunFor({ caps: 'web+figures', ...ok }).caps, 'web+figures');
   assert.equal(O.codexRunFor({ caps: 'web+notes+figures', roots: ['/r'], ...ok }).run, 'notes+figures');
   assert.equal(O.codexRunFor({ caps: 'web+notes+figures', roots: [], ...ok }).run, 'figures');
-  assert.equal(O.codexRunFor({ caps: 'web+figures', version: '9.9.9', helper: true }).run, 'plain');
+  assert.equal(O.codexRunFor({ caps: 'web+figures', version: '9.9.9', helper: true }).run, 'figures', 'no version is the only one allowed');
+  assert.equal(O.codexRunFor({ caps: 'web+figures', ...ok, helper: false }).run, 'plain');
   assert.equal(O.codexRunFor({ caps: 'web', ...ok }).run, 'web-helper');
 });
 
@@ -250,7 +251,7 @@ test('runOneShot refuses a figures run with no grant, and a Codex figures run on
   const r1 = await O.runOneShot('claude', 'x', { caps: 'web+figures' });
   assert.equal(r1.ok, false);
   const { g } = G();
-  const r2 = await O.runOneShot('codex', 'x', { caps: 'web+figures', figures: g, codexBin: '/usr/bin/true', codexCliVersion: async () => '0.0.1', codexHelper: () => true });
+  const r2 = await O.runOneShot('codex', 'x', { caps: 'web+figures', figures: g, codexBin: '/usr/bin/true', codexCliVersion: async () => '0.0.1', codexHelper: () => false });
   assert.equal(r2.ok, false);
   assert.equal(r2.error, O.CODEX_FIGURES_OFF_SAY);
 });
@@ -282,21 +283,21 @@ const codexRun = async (caps, { version, helper = true }) => {
 test('Codex, an install that cannot hold figures: a passage that asks for no figure runs as a no-figures run (record says so); one that asks for a plot is refused', async () => {
   const link = capsFor('link to my post on waves', 'codex');
   assert.equal(link, 'web');
-  const a = await codexRun(link, { version: '0.0.1' });
+  const a = await codexRun(link, { version: '0.0.1', helper: false });
   assert.equal(a.r.error, 'stop here', 'it got as far as the jail: it was not refused');
   assert.equal(a.seen.length, 1);
   assert.equal(a.seen[0].run, 'plain');
   assert.ok(!a.seen[0].figures && !a.seen[0].exec);
   // exactly the jail options a run with no figures grant at all gets
-  const b = await codexRun(T.tkCapsFor({ read: { roots: [] }, agent: 'codex', channel: 'api', figures: false }), { version: '0.0.1' });
+  const b = await codexRun(T.tkCapsFor({ read: { roots: [] }, agent: 'codex', channel: 'api', figures: false }), { version: '0.0.1', helper: false });
   assert.deepEqual(Object.keys(a.seen[0]).sort(), Object.keys(b.seen[0]).sort());
   assert.equal(a.seen[0].run, b.seen[0].run);
-  assert.match(O.codexRunFor({ caps: link, version: '0.0.1', helper: true }).note, new RegExp(O.CODEX_SEARCH_OFF_SAY));
-  const c = await codexRun(capsFor('plot y = sin(x)', 'codex'), { version: '0.0.1' });
+  assert.match(O.codexRunFor({ caps: link, version: '0.0.1', helper: false }).note, new RegExp(O.CODEX_SEARCH_OFF_SAY));
+  const c = await codexRun(capsFor('plot y = sin(x)', 'codex'), { version: '0.0.1', helper: false });
   assert.equal(c.r.error, O.CODEX_FIGURES_OFF_SAY);
   assert.equal(c.seen.length, 0);
 });
-test('Codex, the verified version with its helper: a plot instruction gets figures as before; a link-only one does not', async () => {
+test('Codex with its helper: a plot instruction gets figures as before; a link-only one does not', async () => {
   const ok = { version: O.CODEX_NOTES_VERSION };
   const p = await codexRun(capsFor('plot y = sin(x)', 'codex'), ok);
   assert.equal(p.seen[0].run, 'figures');

@@ -106,8 +106,8 @@ const realNative = p => { try { return fs.realpathSync.native(p); } catch { retu
 // anything that does not fit it. Never a pile of flags:
 //   plain       the shipped profile (oneshot-codex.sb) and nothing more: a run without tools, and any run on a CLI whose tools were not
 //               verified or whose helper is missing (its web search then does not work, and the run's record says so: CODEX_RUN_SAYS)
-//   web-helper  a web run on the verified version: the CLI's own code-mode helper may start (CODEX_CODE_MODE_HOST: the search needs it)
-//   notes       a notes run on the verified version: the helper, and the companion's read-only notes reader under the read roots
+//   web-helper  a web run (any version with the helper): the CLI's own code-mode helper may start (CODEX_CODE_MODE_HOST: the search needs it)
+//   notes       a notes run (any version with the helper): the helper, and the companion's read-only notes reader under the read roots
 //   figures     a web run that may also write figures: the helper, and the companion's figures writer (tk-figures-writer.mjs: it reads the
 //               blog's three trees and writes flat files in the essay's three folders, checked by the same limits as after the run)
 //   notes+figures  both tool servers
@@ -123,7 +123,7 @@ const realNative = p => { try { return fs.realpathSync.native(p); } catch { retu
 //   and LAST, no read or write of the private places under the home folder (CLAUDE_PRIVATE_PLACES, less the CLI's own folder).
 // There is no shell in any of them.
 export const CODEX_RUNS = Object.freeze(['plain', 'web-helper', 'notes', 'figures', 'notes+figures']);
-export const CODEX_FIGURES_OFF_SAY = 'figures are unavailable for Codex on this install of the Codex CLI (they need the verified version and its helper)';
+export const CODEX_FIGURES_OFF_SAY = 'figures are unavailable for Codex on this install of the Codex CLI (they need its code-mode helper beside it)';
 export const CODEX_SEARCH_OFF_SAY = 'web search is unavailable for Codex passages on this install of the Codex CLI';
 /** The helper's path for a CLI binary (its real path), whether or not it is there. */
 export const codexHelperOf = cli => (cli ? path.join(path.dirname(cli), CODEX_CODE_MODE_HOST) : '');
@@ -137,12 +137,10 @@ export function codexRunFor({ caps = 'none', roots = [], version = '', helper = 
   caps = caps.replace('+figures', '');
   if (!Object.prototype.hasOwnProperty.call(TK_CAPS_TIME_MS, caps)) throw new Error(`codex: no such capability set ${JSON.stringify(String(caps)).slice(0, 40)}`);
   if (caps === 'none') return { run: 'plain', caps: 'none', roots: [], note: '' };
-  const verified = version === CODEX_NOTES_VERSION;
-  // (tools were asked for but this install cannot give them: the shipped profile, and the record says what is missing)
-  if (!verified || !helper) {
-    const why = !verified ? `this version (${version || 'unknown'}) is not the one checked (${CODEX_NOTES_VERSION})` : 'its code-mode helper is not installed';
-    return { run: 'plain', caps: 'web', roots: [], note: `${caps === 'web+notes' ? `${CODEX_NOTES_OFF_SAY}; ` : ''}${CODEX_SEARCH_OFF_SAY}: ${why}` };
-  }
+  // NOT TIED TO ONE VERSION (the owner's decision, 2026-12-19): any Codex CLI with its helper beside it reads the notes and searches,
+  // as Claude does. What holds the run is the wrapper around it (codexJail), which is the same whatever the version; CODEX_NOTES_VERSION
+  // only records the last version checked with real runs. `version` is kept for the record's sake and decides nothing.
+  if (!helper) return { run: 'plain', caps: 'web', roots: [], note: `${caps === 'web+notes' ? `${CODEX_NOTES_OFF_SAY}; ` : ''}${CODEX_SEARCH_OFF_SAY}: its code-mode helper is not installed` };
   const f = figures ? '+figures' : '';
   if (caps === 'web+notes' && roots.length) return { run: figures ? 'notes+figures' : 'notes', caps: `web+notes${f}`, roots: roots.slice(), note: '' };
   return { run: figures ? 'figures' : 'web-helper', caps: `web${f}`, roots: [], note: caps === 'web+notes' ? `${CODEX_NOTES_OFF_SAY}: no folder is set` : '' };
@@ -200,14 +198,14 @@ export function codexJail({ env = process.env, work, out, platform = process.pla
 }
 // THE READER a Codex notes run is given (tk-notes-reader.mjs): three read-only tools confined to the read roots, started by the CLI as
 // a tool server, its calls approved on the command line for this run only (the owner's ~/.codex/config.toml is never read or
-// changed: --ignore-user-config). Reverified with real runs on Codex CLI 0.172.0 (2026-11-29), including the reader, web search,
+// changed: --ignore-user-config). Reverified with real runs on Codex CLI 0.177.3 (2026-12-19; before that 0.172.0, 2026-11-29), including the reader, web search,
 // and unchanged fixture Markdown. On any other version the helper stays off and the passage's record explains that notes and
 // working web search are unavailable. The version is cached by the resolved CLI file's identity, not just by companion start.
-export const CODEX_NOTES_VERSION = '0.172.0';
+export const CODEX_NOTES_VERSION = '0.177.3';
 // THE CLI'S OWN HELPER: on 0.167.2 the model reaches a tool server, AND THE WEB SEARCH, only through the CLI's "code mode", which runs
 // in a second program shipped beside the CLI (with that feature off, every call of the reader fails: "code-mode host is disabled";
 // with the program refused by the wrapper, as it was until 2026-11-27, a web passage answered "the web search tool was unavailable":
-// real runs). So a run with tools (web, web+notes) on the verified version may start that one program too. It runs small scripts the model writes, in a bare script engine: asked in a real run
+// real runs). So a run with tools (web, web+notes) may start that one program too. It runs small scripts the model writes, in a bare script engine: asked in a real run
 // to list everything it could reach, it showed the language's own objects and the CLI's tool bindings, and no file, process or network
 // interface. THAT IS THE VENDOR'S DESIGN, NOT A RULE OF THIS WRAPPER: the helper runs under the same profile as the CLI, so the
 // profile cannot stop it reading the CLI's own folder (sign-in included) if a later version gave its scripts a file interface. Hence

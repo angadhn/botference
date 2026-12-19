@@ -277,10 +277,8 @@ test('A CODEX RUN IS HELD IN ONE NAMED VALUE chosen by one function; less than w
   const noHelper = f({ caps: 'web', version: V, helper: false });
   assert.deepEqual([noHelper.run, noHelper.caps], ['plain', 'web']);
   assert.equal(noHelper.note, `${O.CODEX_SEARCH_OFF_SAY}: its code-mode helper is not installed`);
-  const other = f({ caps: 'web+notes', roots: ['/r'], version: '0.168.0', helper: true });
-  assert.deepEqual([other.run, other.caps, other.roots], ['plain', 'web', []]);
-  assert.equal(other.note, `${O.CODEX_NOTES_OFF_SAY}; ${O.CODEX_SEARCH_OFF_SAY}: this version (0.168.0) is not the one checked (${V})`);
-  assert.match(f({ caps: 'web', version: '', helper: true }).note, /this version \(unknown\)/);
+  // no version is the only one allowed: another version, or none known, reads the notes all the same (the wrapper is what holds the run)
+  for (const version of ['0.168.0', '0.999.0', '']) assert.deepEqual(f({ caps: 'web+notes', roots: ['/r'], version, helper: true }), { run: 'notes', caps: 'web+notes', roots: ['/r'], note: '' });
   assert.throws(() => f({ caps: 'everything', version: V, helper: true }), /no such capability set/);
   // runOneShot uses that one value: the jail is asked for exactly the run, with the program whose version was asked
   const seen = [];
@@ -302,13 +300,21 @@ test('A CODEX RUN IS HELD IN ONE NAMED VALUE chosen by one function; less than w
   assert.deepEqual(asked, ['/opt/cli/codex'], 'the version asked is that of the program that is run');
   assert.ok(seen[0].some(a => a.startsWith('mcp_servers.notes=')));
   assert.equal(good.sources.note, undefined);
+  // another version, or none known, is held the same way: the notes are read
   for (const v of ['0.168.0', '']) {
     const r = await run(v);
+    assert.equal(r.ok, true, r.error);
+    assert.deepEqual(JSON.parse(seen[seen.length - 1][0]), { run: 'notes', bin: '/opt/cli/codex', roots: ['/r/one'], reader: true });
+    assert.equal(r.sources.note, undefined);
+  }
+  // without the CLI's helper: no roots, no reader, and the record says why
+  {
+    const r = await run(V, { codexHelper: () => false });
     assert.equal(r.ok, true, r.error);
     const args = seen[seen.length - 1];
     assert.deepEqual(JSON.parse(args[0]), { run: 'plain', bin: '/opt/cli/codex', roots: [], reader: false }, 'no roots, no reader, no helper');
     assert.ok(args.includes('mcp_servers={}'));
-    assert.match(r.sources.note, /^notes reading is off for Codex passages on this version of the Codex CLI; web search is unavailable for Codex passages on this install/);
+    assert.match(r.sources.note, /^notes reading is off for Codex passages on this version of the Codex CLI; web search is unavailable for Codex passages on this install of the Codex CLI: its code-mode helper is not installed/);
   }
   const web = await run(V, { caps: 'web', roots: [] });
   assert.equal(JSON.parse(seen[seen.length - 1][0]).run, 'web-helper');
@@ -319,7 +325,7 @@ test('A CODEX RUN IS HELD IN ONE NAMED VALUE chosen by one function; less than w
   const none = await run(V, { caps: 'none', roots: [] });
   assert.equal(JSON.parse(seen[seen.length - 1][0]).run, 'plain');
   assert.equal(none.ok, true);
-  assert.equal(asked.length, 5, 'a run without tools asks no version');
+  assert.equal(asked.length, 6, 'a run without tools asks no version');
 });
 
 test('the Codex version is that of the program file that is run: asked again when the file changes (an upgrade), kept while it does not', async () => {
@@ -344,8 +350,8 @@ test('the Codex version is that of the program file that is run: asked again whe
     assert.equal(await O.codexVersionOf(path.join(d, 'gone'), { ask }), '', 'no program: no version');
     assert.equal(await O.codexVersionOf('', { ask }), '');
     assert.equal(asks.length, 3);
-    // …and so the run of an upgraded CLI is held plain, with the reason
-    assert.equal(O.codexRunFor({ caps: 'web', version: await O.codexVersionOf(bin, { ask }), helper: true }).run, 'plain');
+    // …and an upgraded CLI is held as any other: no version is the only one allowed
+    assert.equal(O.codexRunFor({ caps: 'web', version: await O.codexVersionOf(bin, { ask }), helper: true }).run, 'web-helper');
   } finally { fs.rmSync(d, { recursive: true, force: true }); }
 });
 
@@ -638,15 +644,15 @@ test('THE PRE-APPROVED HOST LIST IS FOR ONE CLI VERSION: a notes run on another 
   assert.match(say('2.2.0'), /page fetching is off for notes runs on this version of Claude Code \(2\.2\.0/);
   assert.match(say('2.1.330'), /notes runs may fetch pages from the sites their line names/);
   // Codex: the same folders, on the version its reader was verified on; on another, the web only, said plainly
-  assert.match(say('2.1.330'), /Codex CLI 0\.172\.0: Codex passages read \(only read\) the same folders, through the companion's notes reader/);
+  assert.match(say('2.1.330'), /Codex CLI 0\.177\.3: Codex passages read \(only read\) the same folders, through the companion's notes reader/);
   assert.match(say('2.1.330'), /a Claude notes passage fetches pages only from the sites your line names\. A Codex notes passage keeps its\n  provider's web search with no limit by site, so a page or a note that tells the agent to do so could carry text from a note to an\n  outside site/);
   cv = '0.170.0';
-  assert.match(say('2.1.330'), /Codex CLI 0\.170\.0: notes reading is off for Codex passages on this version of the Codex CLI; web search is unavailable for Codex passages on this install of the Codex CLI: this version \(0\.170\.0\) is not the one checked \(0\.172\.0\)\. Codex passages run without notes and without a working web search\./);
+  assert.match(say('2.1.330'), /Codex CLI 0\.170\.0: Codex passages read \(only read\) the same folders/);
   cv = '';
-  assert.match(say('2.1.330'), /Codex CLI \(version unknown\): .*this version \(unknown\) is not the one checked/);
+  assert.match(say('2.1.330'), /Codex CLI \(version unknown\): Codex passages read \(only read\) the same folders/);
   cv = O.CODEX_NOTES_VERSION; helper = false;
   assert.match(say('2.1.330'), /web search is unavailable for Codex passages on this install of the Codex CLI: its code-mode helper is not installed/);
   const none = []; main(['check'], { config: () => ({}), configPath: '/x/config.json', home, say: s => none.push(s), claudeVersion: () => '2.1.330', codexInstall: () => ({ version: O.CODEX_NOTES_VERSION, helper: true }) });
-  assert.match(none.join('\n'), /Codex CLI 0\.172\.0: Codex passages search the web \(no folders are set\)\./);
+  assert.match(none.join('\n'), /Codex CLI 0\.177\.3: Codex passages search the web \(no folders are set\)\./);
   assert.ok(!/A difference to know/.test(none.join('\n')), 'said only when notes are read');
 });

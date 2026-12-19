@@ -31,8 +31,8 @@ export function main(argv, { config = () => readConfig(), configPath = CONFIG_PA
   const install = codexInstall() || {};
   const cv = String(install.version || '');
   const held = codexRunFor({ caps: v.roots.length ? 'web+notes' : 'web', roots: v.roots, version: cv, helper: !!install.helper });
-  if (held.run === 'notes') say(`Codex CLI ${cv}: Codex passages read (only read) the same folders, through the companion's notes reader, and search the web.`);
-  else if (held.run === 'web-helper') say(`Codex CLI ${cv}: Codex passages search the web (no folders are set).`);
+  if (held.run === 'notes') say(`Codex CLI ${cv || '(version unknown)'}: Codex passages read (only read) the same folders, through the companion's notes reader, and search the web.`);
+  else if (held.run === 'web-helper') say(`Codex CLI ${cv || '(version unknown)'}: Codex passages search the web (no folders are set).`);
   else say(`Codex CLI ${cv || '(version unknown)'}: ${held.note}. Codex passages run without notes and without a working web search.`);
   if (v.roots.length) {
     say('A difference to know: a Claude notes passage fetches pages only from the sites your line names. A Codex notes passage keeps its');
