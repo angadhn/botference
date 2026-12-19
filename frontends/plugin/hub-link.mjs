@@ -1433,7 +1433,8 @@ export function createHubLink(deps) {
     if (got.body.length !== declared || bodyHashOf(got.body) !== named) { say('refused body-not-as-signed'); return answer(res, 401, { ok: false, error: 'refused' }); }
     // (speech or images off: said only to a caller that signed)
     if (!spec.on()) return answer(res, 404, { ok: false, error: 'not found' });
-    if (!(READ_ROUTE_NAMES.includes(name) ? libraryWindow : perMinute).take()) { say('limited requests-per-minute'); return answer(res, 429, { ok: false, error: 'limit', limit: 'requests-per-minute' }); }
+    // (a sound or a picture sent in is never a reading route: the ordinary allowance)
+    if (!perMinute.take()) { say('limited requests-per-minute'); return answer(res, 429, { ok: false, error: 'limit', limit: 'requests-per-minute' }); }
     if (spec.sniff(got.body) !== container) { say(`refused ${spec.kind}-bytes`); return answer(res, 415, { ok: false, error: spec.notSay, say: HUB_LINK_SAY[spec.notSay] }); }
     try {
       const r = await routes[name](got.body, key, container);
@@ -1463,7 +1464,8 @@ export function createHubLink(deps) {
     if (got.over) { tooLarge(); try { req.destroy(); } catch { /* gone */ } return; }
     const v = verifySigned({ headers: req.headers, urlPath: url, body: got.body, key, nowSec: Math.floor(ms() / 1000), nonces });
     if (!v.ok) { say(`refused ${v.why}`); return answer(res, 401, { ok: false, error: 'refused' }); }
-    if (!perMinute.take()) { say('limited requests-per-minute'); return answer(res, 429, { ok: false, error: 'limit', limit: 'requests-per-minute' }); }
+    // the Library's reader and the pictures it draws have their own, larger, allowance: a section with many pictures is many requests in a moment
+    if (!(READ_ROUTE_NAMES.includes(name) ? libraryWindow : perMinute).take()) { say('limited requests-per-minute'); return answer(res, 429, { ok: false, error: 'limit', limit: 'requests-per-minute' }); }
     let data;
     try { data = JSON.parse(got.body.toString('utf8')); } catch { return answer(res, 400, { ok: false, error: 'not JSON' }); }
     if (!data || typeof data !== 'object' || Array.isArray(data)) return answer(res, 400, { ok: false, error: 'not a JSON object' });

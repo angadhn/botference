@@ -425,6 +425,9 @@ await test('LIMITS: 20 replies an hour, 10 Hub publishes a day (counted from the
     assert.ok(last, 'refused within the minute');
     assert.ok(last.i >= 25 && last.i <= 30, `after about 30 (${last.i})`);
     assert.equal(last.p.json.limit, 'requests-per-minute');
+    // the Library's reader has its own allowance: with the ordinary one used up, a reading route is still answered (whatever it answers, not the limit)
+    for (let i = 0; i < 60; i++) { const l = await send(s2.base, 'library', {}); assert.notEqual(l.status, 429, `reading request ${i} limited`); }
+    assert.equal((await send(s2.base, 'ping', {})).status, 429, 'and the ordinary allowance is still used up');
   } finally { await stop(s2); }
 });
 
