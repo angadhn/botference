@@ -48,8 +48,8 @@ for (const agent of ['claude', 'codex']) {
     assert.equal(r.links.catalogue, 'catalogue');
     assert.ok(r.links.kept >= 1 && r.links.reduced === 0, JSON.stringify(r.links));
   });
-  test(`REAL ${agent}: not asked for a link, it writes none, catalogue or not`, { skip, timeout: 200000 }, async () => {
-    const r = await passage(agent, 'say in one short sentence why ports depend on tides', { catalogue: catalogueAt('') });
+  test(`REAL ${agent}: a passage that uses none of the posts writes no link, catalogue or not`, { skip, timeout: 200000 }, async () => {
+    const r = await passage(agent, 'say in one short sentence why the sky looks blue at noon', { catalogue: catalogueAt('') });
     assert.deepEqual(wikilinks(r.text), []);
     assert.deepEqual(r.links, { catalogue: 'catalogue', kept: 0, reduced: 0 });
   });
