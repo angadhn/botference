@@ -48,7 +48,9 @@
 //           built helper and the exported model folder both exist.
 //
 //   metal ──▶ torch      (the only move: when the metal worker fails to start
-//                         or dies, the process falls back to torch for good)
+//                         or dies AND torch is installed, the process falls
+//                         back to torch for good; with no torch it stays
+//                         metal and the ordinary failed -> starting applies)
 
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
@@ -77,13 +79,23 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const isFile = p => { try { return fs.statSync(p).isFile(); } catch { return false; } };
 const isDir = p => { try { return fs.statSync(p).isDirectory(); } catch { return false; } };
 
+/** Why the metal worker cannot run, or null. Live dictation needs word times, so a model folder
+ *  exported without the timestamp heads (no alignment.json) is refused. */
+function metalProblem(metal) {
+  if (!isFile(metal.binary)) return 'the helper is not built';
+  if (!isDir(metal.model)) return 'the exported model folder is missing';
+  if (!isFile(path.join(metal.model, 'alignment.json'))) return 'the model folder has no word-timestamp heads (export with --encoder-quant q8 --decoder-quant q4)';
+  return null;
+}
+
 /** The one choice of worker, from configuration. `requested` is BOTFERENCE_COHERE_ENGINE (default torch);
- *  `metalReady` says whether the built helper and the exported model folder both exist.
- *  Returns {worker, why}: `why` is one plain sentence when a request for metal was not honoured, else null. */
-export function chooseCohereWorker({ requested, metalReady }) {
+ *  `metalProblem` is null when the built helper and an exported model folder with word-timestamp heads
+ *  exist, else a short reason. Returns {worker, why}: `why` is one plain sentence when a request for
+ *  metal was not honoured, else null. */
+export function chooseCohereWorker({ requested, metalProblem }) {
   const want = requested === undefined || requested === null || requested === '' ? 'torch' : String(requested).trim().toLowerCase();
   if (!COHERE_WORKERS.includes(want)) return { worker: 'torch', why: `BOTFERENCE_COHERE_ENGINE=${want.slice(0, 20)} is not one of ${COHERE_WORKERS.join(', ')}; using torch` };
-  if (want === 'metal' && !metalReady) return { worker: 'torch', why: 'the metal worker was asked for but the built helper or the exported model folder is missing; using torch' };
+  if (want === 'metal' && metalProblem) return { worker: 'torch', why: `the metal worker was asked for but ${metalProblem}; using torch` };
   return { worker: want, why: null };
 }
 
@@ -95,7 +107,7 @@ export function cohereConfig(env = process.env) {
     model: env.BOTFERENCE_COHERE_METAL_MODEL || path.join(os.homedir(), '.cache', 'cohere-metal', 'full-q8q4'),
   };
   const { worker: workerKind, why: workerNote } = chooseCohereWorker({
-    requested: env.BOTFERENCE_COHERE_ENGINE, metalReady: isFile(metal.binary) && isDir(metal.model) });
+    requested: env.BOTFERENCE_COHERE_ENGINE, metalProblem: metalProblem(metal) });
   return {
     workerKind, workerNote, metal,
     python: env.BOTFERENCE_COHERE_PYTHON || path.join(home, '.venv', 'bin', 'python'),
@@ -160,9 +172,8 @@ export function createCohereBroker(config = cohereConfig()) {
     }
   }
 
-  const installed = () => worker === 'metal'
-    ? isFile(config.metal.binary) && isDir(config.metal.model)
-    : isFile(config.python) && isFile(config.worker) && isDir(config.hf);
+  const torchInstalled = () => isFile(config.python) && isFile(config.worker) && isDir(config.hf);
+  const installed = () => worker === 'metal' ? metalProblem(config.metal) === null : torchInstalled();
 
   /** Kill the worker whole and settle whoever is waiting on it. */
   function killWorker(reason) {
@@ -173,7 +184,7 @@ export function createCohereBroker(config = cohereConfig()) {
   }
   function fail(code, message) {
     killWorker({ code, message });
-    if (worker === 'metal') { moveWorker('torch'); log('the metal worker failed; falling back to torch for the rest of this process'); }
+    if (worker === 'metal' && torchInstalled()) { moveWorker('torch'); log('the metal worker failed; falling back to torch for the rest of this process'); }
     if (state !== 'failed') move('failed');
   }
   function stop() {

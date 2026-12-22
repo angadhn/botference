@@ -75,7 +75,10 @@ the PyTorch worker.
    the port, which needs its own Python environment; see its README):
 
         python tools/export.py --model-dir CohereLabs/cohere-transcribe-2.0 \
-            --out ~/.cache/cohere-metal/full-q8q4
+            --encoder-quant q8 --decoder-quant q4 --out "$HOME/.cache/cohere-metal/full-q8q4"
+
+   Keep both `--...-quant` options: live dictation needs the word-timestamp
+   heads, which the upstream tool leaves out of an unquantized 2.15B export.
 
    The default model folder is `~/.cache/cohere-metal/full-q8q4`;
    `BOTFERENCE_COHERE_METAL_MODEL` points elsewhere (and
@@ -85,10 +88,11 @@ the PyTorch worker.
    status (`cohere.worker` in `GET /dictation/transcribe`) says `torch` or `metal`.
 
 Fallback: `metal` is used only when the built helper and the model folder both
-exist; otherwise the broker uses `torch` and logs one line saying why. If the
+exist (and the folder has `alignment.json`, the sign of those heads); otherwise the broker uses `torch` and logs one line saying why. If the
 metal worker fails to start or dies, the broker's usual `failed` handling
-applies, and from the next start on it uses `torch` for the rest of that
-process's life (logged once). The worker is one named field
+applies, and, when the PyTorch worker is installed, from the next start on it
+uses `torch` for the rest of that process's life (logged once; with no PyTorch
+install it stays on metal and simply restarts). The worker is one named field
 (`COHERE_WORKERS = torch | metal`) moved by one function; the only legal move is
 metal to torch. Restart Council to try metal again.
 
