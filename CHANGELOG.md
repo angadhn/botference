@@ -2,6 +2,8 @@
 
 ## 2026-12-22
 
+- **Cohere dictation: an opt-in faster engine (Metal).** A small Swift helper (`frontends/shared/cohere-metal-worker/`, built with `build.sh`, Command Line Tools only) runs the same 2.15B Cohere Transcribe model on the GPU through the unofficial open-source cohere-metal port, pinned to one commit. It speaks the Python worker's line protocol exactly, so batch clips (`/transcribe`) and live dictation use it unchanged: about five times faster and a third of the memory, with the same words and word times on synthetic speech. Off by default; set `BOTFERENCE_COHERE_ENGINE=metal` and restart. It is used only when the helper is built and the exported model folder exists (otherwise one log line and the PyTorch worker); if it fails to start or dies, the next start and the rest of that process use the PyTorch worker, said once in the log. `GET /dictation/transcribe` now also says which worker is in use (`cohere.worker`). The broker's states, timings and the default are unchanged. Setup in docs/council-cohere-dictation.md.
+
 - **Claude Opus 5.6, Sonnet 5.6 and Sonnet 5.5 on offer; Opus 5.6 is now the default build agent.** `claude-opus-5-6`, `claude-sonnet-5-6` and `claude-sonnet-5-5` (1M context, price not listed) are in the model pickers of the council and the review page and in the built-in table, because the installed Claude Code does not list the 5.6 models yet. Summoned build agents (`summon: [ui]`) and the `builder` in `context-budgets.json` now run Opus 5.6 (was 5.5), and the "safety filter said no" fallback tries Opus 5.6, then 5.5, then Opus 5. Opus 5.5 stays on offer; a model you have set for a chat or a build is unchanged.
 
 ## 2026-12-15

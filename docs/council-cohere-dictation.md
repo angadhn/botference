@@ -51,6 +51,47 @@ to load it when Council starts instead.
 - Audio is converted by ffmpeg to 16 kHz mono WAV in a private temp directory
   that is always removed.
 
+## Optional faster engine: the Metal worker
+
+An opt-in second worker for the same broker: a small Swift helper
+(`frontends/shared/cohere-metal-worker/`) that runs the same 2.15B model on the
+GPU through the open-source [cohere-metal](https://github.com/BradleyFarquharson/cohere-metal)
+port. It speaks exactly the Python worker's line protocol, so callers cannot tell
+the two apart. On a trial machine it answered about five times faster (a 10 s clip
+in 0.04 s against 0.23 s) with about a third of the memory, and gave the same
+words and word times on synthetic speech. It is an **unofficial third-party port,
+pinned to one commit** (`6a63cfa`), not affiliated with Cohere. The default stays
+the PyTorch worker.
+
+1. Build the helper (Apple silicon, macOS 15 or later, Command Line Tools only;
+   the first build fetches the pinned source once, which is the only network use):
+
+        frontends/shared/cohere-metal-worker/build.sh
+
+   The binary lands in `frontends/shared/cohere-metal-worker/.build/release/`
+   (git-ignored); keep that folder together, the binary reads its GPU kernels
+   from the bundle beside it. Its first start compiles the kernels (about 2 s).
+2. Export the model once with the upstream tool (`tools/export.py` in a clone of
+   the port, which needs its own Python environment; see its README):
+
+        python tools/export.py --model-dir CohereLabs/cohere-transcribe-2.0 \
+            --out ~/.cache/cohere-metal/full-q8q4
+
+   The default model folder is `~/.cache/cohere-metal/full-q8q4`;
+   `BOTFERENCE_COHERE_METAL_MODEL` points elsewhere (and
+   `BOTFERENCE_COHERE_METAL_BIN` at another binary).
+3. Turn it on with `BOTFERENCE_COHERE_ENGINE=metal` and restart Council. Turn it
+   off by unsetting it (or `=torch`). The choice is made once at start-up; the
+   status (`cohere.worker` in `GET /dictation/transcribe`) says `torch` or `metal`.
+
+Fallback: `metal` is used only when the built helper and the model folder both
+exist; otherwise the broker uses `torch` and logs one line saying why. If the
+metal worker fails to start or dies, the broker's usual `failed` handling
+applies, and from the next start on it uses `torch` for the rest of that
+process's life (logged once). The worker is one named field
+(`COHERE_WORKERS = torch | metal`) moved by one function; the only legal move is
+metal to torch. Restart Council to try metal again.
+
 ## In the Council page
 
 When `GET /dictation/transcribe` says `cohere.installed`, the engine picker

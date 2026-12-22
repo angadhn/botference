@@ -37,6 +37,18 @@
 // reply the worker is killed whole, the state becomes `failed`, waiters are
 // refused, and the next request starts a fresh one. A `ready` worker idle for
 // IDLE_MS is stopped (state `off`) to give back ~9 GB of memory.
+//
+// Which program is the worker is a second, separate choice, one of COHERE_WORKERS,
+// kept in one field and moved by one function (moveWorker):
+//
+//   torch   cohere_worker.py on PyTorch/MPS. The default.
+//   metal   the opt-in Swift+Metal helper (cohere-metal-worker/), the same line
+//           protocol, about five times faster. Chosen at start-up by
+//           chooseCohereWorker() from BOTFERENCE_COHERE_ENGINE, and only when the
+//           built helper and the exported model folder both exist.
+//
+//   metal ──▶ torch      (the only move: when the metal worker fails to start
+//                         or dies, the process falls back to torch for good)
 
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
@@ -50,6 +62,8 @@ export const COHERE_MODES = Object.freeze(['clean', 'verbatim']);
 export const COHERE_JOBS = Object.freeze(['batch', 'final', 'partial']);
 /** How long a batch clip waits for live work to get out of the way. */
 export const BATCH_WAIT_MS = 5000;
+export const COHERE_WORKERS = Object.freeze(['torch', 'metal']);
+const WORKER_MOVES = Object.freeze({ torch: [], metal: ['torch'] });
 const MOVES = Object.freeze({
   off: ['starting'],
   starting: ['ready', 'failed', 'off'],
@@ -60,10 +74,30 @@ const MOVES = Object.freeze({
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 
+const isFile = p => { try { return fs.statSync(p).isFile(); } catch { return false; } };
+const isDir = p => { try { return fs.statSync(p).isDirectory(); } catch { return false; } };
+
+/** The one choice of worker, from configuration. `requested` is BOTFERENCE_COHERE_ENGINE (default torch);
+ *  `metalReady` says whether the built helper and the exported model folder both exist.
+ *  Returns {worker, why}: `why` is one plain sentence when a request for metal was not honoured, else null. */
+export function chooseCohereWorker({ requested, metalReady }) {
+  const want = requested === undefined || requested === null || requested === '' ? 'torch' : String(requested).trim().toLowerCase();
+  if (!COHERE_WORKERS.includes(want)) return { worker: 'torch', why: `BOTFERENCE_COHERE_ENGINE=${want.slice(0, 20)} is not one of ${COHERE_WORKERS.join(', ')}; using torch` };
+  if (want === 'metal' && !metalReady) return { worker: 'torch', why: 'the metal worker was asked for but the built helper or the exported model folder is missing; using torch' };
+  return { worker: want, why: null };
+}
+
 /** The install location and worker, overridable for tests and odd installs. */
 export function cohereConfig(env = process.env) {
   const home = env.BOTFERENCE_COHERE_HOME || path.join(os.homedir(), '.botference', 'cohere');
+  const metal = {
+    binary: env.BOTFERENCE_COHERE_METAL_BIN || path.join(here, 'cohere-metal-worker', '.build', 'release', 'cohere-metal-worker'),
+    model: env.BOTFERENCE_COHERE_METAL_MODEL || path.join(os.homedir(), '.cache', 'cohere-metal', 'full-q8q4'),
+  };
+  const { worker: workerKind, why: workerNote } = chooseCohereWorker({
+    requested: env.BOTFERENCE_COHERE_ENGINE, metalReady: isFile(metal.binary) && isDir(metal.model) });
   return {
+    workerKind, workerNote, metal,
     python: env.BOTFERENCE_COHERE_PYTHON || path.join(home, '.venv', 'bin', 'python'),
     worker: env.BOTFERENCE_COHERE_WORKER || path.join(here, 'cohere_worker.py'),
     hf: path.join(home, 'hf'),
@@ -87,6 +121,17 @@ export function createCohereBroker(config = cohereConfig()) {
   let carry = '';
   const line = [];          // waiters: {kind, go, no, timer}; batch at the front, finals at the back
   const batchWaitMs = config.batchWaitMs ?? BATCH_WAIT_MS;
+  const log = config.log ?? (m => console.log(`[cohere] ${m}`));
+  let worker = config.workerKind ?? 'torch';   // the one worker-choice field (COHERE_WORKERS); changed only by moveWorker()
+  if (!COHERE_WORKERS.includes(worker)) throw new Error(`cohere: unknown worker ${worker}`);
+  if (config.workerNote) log(config.workerNote);
+  if (worker === 'metal') log('using the metal worker');
+
+  function moveWorker(next) {
+    if (!COHERE_WORKERS.includes(next)) throw new Error(`cohere: unknown worker ${next}`);
+    if (!WORKER_MOVES[worker].includes(next)) throw new Error(`cohere: illegal worker move ${worker} -> ${next}`);
+    worker = next;
+  }
 
   function move(next, kind = null) {
     if (!COHERE_STATES.includes(next)) throw new Error(`cohere: unknown state ${next}`);
@@ -115,10 +160,9 @@ export function createCohereBroker(config = cohereConfig()) {
     }
   }
 
-  const installed = () => {
-    try { return fs.statSync(config.python).isFile() && fs.statSync(config.worker).isFile() && fs.statSync(config.hf).isDirectory(); }
-    catch { return false; }
-  };
+  const installed = () => worker === 'metal'
+    ? isFile(config.metal.binary) && isDir(config.metal.model)
+    : isFile(config.python) && isFile(config.worker) && isDir(config.hf);
 
   /** Kill the worker whole and settle whoever is waiting on it. */
   function killWorker(reason) {
@@ -129,6 +173,7 @@ export function createCohereBroker(config = cohereConfig()) {
   }
   function fail(code, message) {
     killWorker({ code, message });
+    if (worker === 'metal') { moveWorker('torch'); log('the metal worker failed; falling back to torch for the rest of this process'); }
     if (state !== 'failed') move('failed');
   }
   function stop() {
@@ -162,8 +207,9 @@ export function createCohereBroker(config = cohereConfig()) {
     move('starting');
     starting = (async () => {
       const env = { HOME: os.homedir(), PATH: process.env.PATH || '', HF_HOME: config.hf, HF_HUB_OFFLINE: '1', TOKENIZERS_PARALLELISM: 'false', PYTORCH_ENABLE_MPS_FALLBACK: '1', PYTHONUNBUFFERED: '1' };
+      const [cmd, args] = worker === 'metal' ? [config.metal.binary, ['--model', config.metal.model]] : [config.python, [config.worker]];
       let c;
-      try { c = spawn(config.python, [config.worker], { env, stdio: ['pipe', 'pipe', 'ignore'] }); }
+      try { c = spawn(cmd, args, { env, stdio: ['pipe', 'pipe', 'ignore'] }); }
       catch { fail('cohere_failed', 'Cohere worker could not start'); throw new CohereError('cohere_failed', 'Cohere worker could not start'); }
       child = c;
       c.stdout.setEncoding('utf8');
@@ -240,9 +286,9 @@ export function createCohereBroker(config = cohereConfig()) {
     return state;
   }
 
-  return { transcribe, transcribeLive, warm, stop, installed, _move: move, get state() { return state; }, get job() { return job; },
+  return { transcribe, transcribeLive, warm, stop, installed, _move: move, _moveWorker: moveWorker, get worker() { return worker; }, get state() { return state; }, get job() { return job; },
     get waiting() { return line.map(w => w.kind); },
-    status: () => ({ state, installed: installed(), modes: COHERE_MODES }) };
+    status: () => ({ state, installed: installed(), modes: COHERE_MODES, worker }) };
 }
 
 let shared;
