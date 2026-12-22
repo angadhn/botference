@@ -2002,7 +2002,7 @@ Mechanics:
   floor comes back to you with the last footer summary; reply (even just
   "carry on") and they pick up with a fresh allowance.
 - **Agents by strength.** A summon brief may start with a kind tag:
-  `summon: [ui] …` runs Claude Code on Opus 5.5 (anything a person sees),
+  `summon: [ui] …` runs Claude Code on Opus 5.6 (anything a person sees),
   `summon: [logic] …` runs Codex on the room's Codex model (behaviour:
   controller code, adapters, parsing, protocols, shell), and
   `summon: [imagegen] …` runs Codex with its image tool. No tag keeps the
@@ -2031,7 +2031,7 @@ unless you asked.
 
 | Command | What it does |
 |---------|-------------|
-| `/fresh @claude\|@codex\|@both` | **Restart a bot with no memory of this chat.** For a session that has gone wrong — a bot stuck refusing an ordinary topic, or answering a question three turns old. Nothing is carried over: it sees only what you send next, so say the context again. The other bot keeps its memory and is told. In the browser plugin, type it into any chat box or use the `fresh` button beside `relay` in the agents panel. **Separately and automatically:** when Claude Code reports that the running model's *safeguards* declined a message (Fable 5.1 does this on some ordinary technical topics; the error names the model), this chat's Claude switches to the next model in `safeguard_fallback` in `context-budgets.json` — Opus 5.5, then Opus 5 — and retries the same message, with a note in the chat. |
+| `/fresh @claude\|@codex\|@both` | **Restart a bot with no memory of this chat.** For a session that has gone wrong — a bot stuck refusing an ordinary topic, or answering a question three turns old. Nothing is carried over: it sees only what you send next, so say the context again. The other bot keeps its memory and is told. In the browser plugin, type it into any chat box or use the `fresh` button beside `relay` in the agents panel. **Separately and automatically:** when Claude Code reports that the running model's *safeguards* declined a message (Fable 5.1 does this on some ordinary technical topics; the error names the model), this chat's Claude switches to the next model in `safeguard_fallback` in `context-budgets.json` — Opus 5.6, then 5.5, then Opus 5 — and retries the same message, with a note in the chat. |
 | `/relay @claude\|@codex\|@both` | Tear down a model's session, generate a structured handoff, and restart that model immediately in the current botference process. Useful when context is getting long. `@both` (alias `@all`, `/relay-both`) resets both agents at once, token-efficiently: the agent with the most context headroom authors **one** shared handoff, both fresh sessions bootstrap from it, and the restarts run in parallel. Falls back to the free mechanical handoff when both agents are too degraded to author one. |
 | `/autorelay [on\|off]` | Toggle **auto-relay**. When a model's context occupancy crosses 50% of its window, botference relays it automatically (same handoff machinery as `/relay`) before its next turn — never mid-turn or mid free-form thread. On by default; the preference is per-user (`~/.botference/settings.json`) and persists across chats and projects. In the web council, a toggle in the agents panel mirrors this. No argument flips the current state. |
 | `/new-project <title>` | Create a project and file this chat under it. Every `/project` verb is also a command of its own, which reads better as a command than as a menu: `/open-project <id>`, `/assign-project`, `/unfile-project`, `/clear-project`, `/current-project`, `/project-contents`, `/project-github`, `/archive-project`, `/unarchive-project`, `/delete-project`, `/project-from-chat`. A bare `/project <words>` that matches no project now says so loudly and shows the `/new-project` line to create it. |
@@ -2264,7 +2264,7 @@ summon: build the landing page from the outline above — one HTML file,
 ```
 
 Botference starts a fresh agent with that brief and the room's last
-turns, in the project folder. By default it is Claude Code on **Opus 5.5 at
+turns, in the project folder. By default it is Claude Code on **Opus 5.6 at
 `high` effort**; change it under `builder` in `context-budgets.json`, where a
 `for.codex` entry can send Codex's summons to a different builder (say GPT-6
 Sol at `xhigh`) while Claude's go to Opus. Codex can summon because botference
@@ -2310,7 +2310,7 @@ thread —
 
 ```
 codex   I have enough. summon: build the landing page …
-   ↳ agent · Claude Opus 5.5 (high) · summoned by Codex · working… ⏱ 0:42
+   ↳ agent · Claude Opus 5.6 (high) · summoned by Codex · working… ⏱ 0:42
 ```
 
 — which fills in when the agent finishes: `done in 3:10`, its report (what it

@@ -8,7 +8,7 @@ enough, its reply ends with a brief on a line of its own::
       dark theme, save it under projects/acta/artifacts/
 
 Botference reads that line and starts a fresh agent (by default Claude Code
-on Opus 5.5) in the project folder with the brief and the room's recent
+on Opus 5.6) in the project folder with the brief and the room's recent
 history. The agent reports back; the summoner is woken with the report.
 
 This module is the pure part: parsing the line, resolving which agent to
@@ -32,13 +32,13 @@ from video_watch import _FENCE_RE, _unwrap_line
 # line — belong to the brief, so a bot may write a short paragraph.
 _SUMMON_LINE_RE = re.compile(r"^summon\s*:\s*(.*)$", re.IGNORECASE)
 
-# The default builder. Opus 5.5 is the model the reader asked for; `high`
+# The default builder. Opus 5.6 is the model the reader asked for; `high`
 # because its own default (`medium`) is tuned for conversation, not for a
 # build that gets one shot. `timeout_s` 0 means NO cap: a build runs until it
 # is done, the way a sub-agent does — the reader can always press stop.
 DEFAULT_BUILDER = {
     "cli": "claude",
-    "model": "claude-opus-5-5",
+    "model": "claude-opus-5-6",
     "effort": "high",
     "timeout_s": 0,
     # Commands a build agent runs OUTSIDE its sandbox. The macOS sandbox hides
@@ -87,7 +87,7 @@ _TASK_TAG_RE = re.compile(r"^\s*\[(imagegen|ui|logic)\](?:\s|$)", re.I)
 #: "codex" as the model means the room's own Codex model.
 _TASK_DEFAULTS = {
     "imagegen": {"cli": "codex", "model": "codex", "effort": "high"},
-    "ui": {"cli": "claude", "model": "claude-opus-5-5", "effort": "high"},
+    "ui": {"cli": "claude", "model": "claude-opus-5-6", "effort": "high"},
     "logic": {"cli": "codex", "model": "codex", "effort": "high"},
 }
 
@@ -163,7 +163,7 @@ def builder_spec(summoner: str, botference_home: Path | None = None, *,
 
     ``context-budgets.json`` may carry::
 
-        "builder": {"cli": "claude", "model": "claude-opus-5-5",
+        "builder": {"cli": "claude", "model": "claude-opus-5-6",
                     "effort": "high", "timeout_s": 900,
                     "for": {"codex": {"cli": "codex", "model": "gpt-6-sol",
                                       "effort": "xhigh"}}}
@@ -175,7 +175,7 @@ def builder_spec(summoner: str, botference_home: Path | None = None, *,
     the room's Codex model, with separate optional ``builder.tasks.imagegen``
     overrides for model/effort/timeout; general Opus settings do not apply.
     The ``ui`` and ``logic`` tasks work the same way: ``[ui]`` runs Claude
-    Code on Opus 5.5 and ``[logic]`` runs Codex on the room's Codex model,
+    Code on Opus 5.6 and ``[logic]`` runs Codex on the room's Codex model,
     each overridable (cli too) under ``builder.tasks.ui`` / ``.logic``.
     """
     spec = dict(DEFAULT_BUILDER)
@@ -229,7 +229,7 @@ def builder_spec(summoner: str, botference_home: Path | None = None, *,
 
 
 def builder_label(spec: dict) -> str:
-    """`Claude Opus 5.5 (high)` — what the reader sees in the card header."""
+    """`Claude Opus 5.6 (high)` — what the reader sees in the card header."""
     model = str(spec.get("model", ""))
     pretty = model
     m = re.match(r"^claude-([a-z]+)-(\d+)(?:-(\d+))?$", model)

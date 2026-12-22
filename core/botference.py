@@ -546,7 +546,7 @@ _PROJECT_SUBCOMMANDS = (
 )
 
 # Known effort levels (passed through to the underlying CLI)
-# Claude Code: low/medium/high/xhigh/max (Opus 5.5 defaults to medium, the rest high).
+# Claude Code: low/medium/high/xhigh/max (Opus 5.5 and 5.6 default to medium, the rest high).
 # Codex (GPT-6 Sol/Astra): low/medium/high/xhigh/max/ultra; Luna and GPT-5.x have no ultra.
 _CLAUDE_EFFORT_LEVELS = ("low", "medium", "high", "xhigh", "max")
 _CODEX_EFFORT_LEVELS = ("low", "medium", "high", "xhigh", "max", "ultra")
@@ -6591,8 +6591,8 @@ class Botference:
     def _safeguard_fallbacks(self) -> list[str]:
         """Claude models to fall back to, in order, when the running one's
         safeguards refuse an ordinary message. From `safeguard_fallback` in
-        context-budgets.json; Opus 5.5 then Opus 5 by default."""
-        default = ["claude-opus-5-5", "claude-opus-5"]
+        context-budgets.json; Opus 5.6, then 5.5, then Opus 5 by default."""
+        default = ["claude-opus-5-6", "claude-opus-5-5", "claude-opus-5"]
         try:
             data = json.loads(
                 (self.paths.botference_home / "context-budgets.json").read_text(encoding="utf-8"))

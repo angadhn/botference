@@ -90,12 +90,17 @@ BUILTIN: tuple[ModelEntry, ...] = (
     _m("claude-fable-5-2", "claude", 1_000_000, (8.0, 40.0, 0.2, 10.0)),
     _m("claude-fable-5-1", "claude", 1_000_000, (10.0, 50.0, 0.25, 12.5)),
     _m("claude-fable-5", "claude", 1_000_000, (10.0, 50.0, 1.0, 12.5)),
+    # Opus 5.6: 1M window; price not known
+    _m("claude-opus-5-6", "claude", 1_000_000),
     # Opus 5.5 (2026-09-22): Fable-5.1-class, cheaper; default effort medium
     _m("claude-opus-5-5", "claude", 1_000_000),
     _m("claude-opus-5", "claude", 1_000_000),
     _m("claude-opus-4-8", "claude", 1_000_000, (15.0, 75.0, 1.5, 18.75)),
     _m("claude-opus-4-6", "claude", 1_000_000, (15.0, 75.0, 1.5, 18.75)),
     _m("claude-opus-4-7", "claude", 1_000_000, (15.0, 75.0, 1.5, 18.75)),
+    # Sonnet 5.6 / 5.5: 1M window like Sonnet 4.6; prices not known
+    _m("claude-sonnet-5-6", "claude", 1_000_000),
+    _m("claude-sonnet-5-5", "claude", 1_000_000),
     _m("claude-sonnet-4-6", "claude", 1_000_000, (3.0, 15.0, 0.3, 3.75)),
     _m("claude-haiku-4-5", "claude", 200_000, (0.8, 4.0, 0.08, 1.0)),
     _m("gpt-5-latest", "codex", 272_000),

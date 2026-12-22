@@ -110,11 +110,15 @@ class TestBuilderSpec:
         assert summon.builder_task('Annotate an existing image of a scientific chart') == 'build'
         assert summon.builder_task('Explain how imagegen works in a document') == 'build'
 
+    def test_the_default_builder_is_opus_5_6(self):
+        assert summon.DEFAULT_BUILDER["model"] == "claude-opus-5-6"
+        assert summon.builder_label({"model": "claude-opus-5-6", "effort": "high"}) == "Claude Opus 5.6 (high)"
+
     def test_imagegen_routes_either_summoner_to_the_rooms_codex_model(self, tmp_path, monkeypatch):
         monkeypatch.setenv('BOTFERENCE_BUILDER_CLI', 'claude')
-        monkeypatch.setenv('BOTFERENCE_BUILDER_MODEL', 'claude-opus-5-5')
+        monkeypatch.setenv('BOTFERENCE_BUILDER_MODEL', 'claude-opus-5-6')
         (tmp_path / 'context-budgets.json').write_text(json.dumps({
-            'builder': {'cli': 'claude', 'model': 'claude-opus-5-5',
+            'builder': {'cli': 'claude', 'model': 'claude-opus-5-6',
                         'for': {'codex': {'cli': 'claude'}}}}))
         for who in ['claude', 'codex']:
             spec = summon.builder_spec(who, tmp_path, task='imagegen', codex_model='gpt-6-sol')
@@ -157,7 +161,7 @@ class TestBuilderSpec:
             monkeypatch.delenv(env, raising=False)
         spec = summon.builder_spec("claude", tmp_path)
         assert spec["cli"] == "claude"
-        assert spec["model"] == "claude-opus-5-5"
+        assert spec["model"] == "claude-opus-5-6"
         assert spec["effort"] == "high"
         assert spec["timeout_s"] == 0, "no cap by default: a build runs until it is done"
 
@@ -167,18 +171,18 @@ class TestBuilderSpec:
             monkeypatch.delenv(env, raising=False)
         repo = Path(__file__).resolve().parent.parent
         spec = summon.builder_spec("codex", repo)
-        assert spec["model"] == "claude-opus-5-5"
+        assert spec["model"] == "claude-opus-5-6"
 
     def test_a_per_summoner_override(self, tmp_path, monkeypatch):
         monkeypatch.delenv("BOTFERENCE_BUILDER_MODEL", raising=False)
         monkeypatch.delenv("BOTFERENCE_BUILDER_CLI", raising=False)
         monkeypatch.delenv("BOTFERENCE_BUILDER_EFFORT", raising=False)
         (tmp_path / "context-budgets.json").write_text(json.dumps({
-            "builder": {"model": "claude-opus-5-5", "effort": "high",
+            "builder": {"model": "claude-opus-5-6", "effort": "high",
                         "for": {"codex": {"cli": "codex", "model": "gpt-6-sol",
                                           "effort": "xhigh"}}},
         }))
-        assert summon.builder_spec("claude", tmp_path)["model"] == "claude-opus-5-5"
+        assert summon.builder_spec("claude", tmp_path)["model"] == "claude-opus-5-6"
         codex = summon.builder_spec("codex", tmp_path)
         assert (codex["cli"], codex["model"], codex["effort"]) == ("codex", "gpt-6-sol", "xhigh")
 
@@ -215,7 +219,7 @@ class TestBuilderSpec:
         assert summon.builder_task("[LOGIC] fix the parser") == "logic"
         for who in ("claude", "codex"):
             ui = summon.builder_spec(who, tmp_path, task="ui", codex_model="gpt-6-astra")
-            assert (ui["cli"], ui["model"], ui["effort"]) == ("claude", "claude-opus-5-5", "high")
+            assert (ui["cli"], ui["model"], ui["effort"]) == ("claude", "claude-opus-5-6", "high")
             logic = summon.builder_spec(who, tmp_path, task="logic", codex_model="gpt-6-astra")
             assert (logic["cli"], logic["model"]) == ("codex", "gpt-6-astra")
 
@@ -232,7 +236,7 @@ class TestBuilderSpec:
         assert "One test per behaviour, no snapshot tests" in p
 
     def test_labels(self):
-        assert summon.builder_label({"model": "claude-opus-5-5", "effort": "high"}) == "Claude Opus 5.5 (high)"
+        assert summon.builder_label({"model": "claude-opus-5-6", "effort": "high"}) == "Claude Opus 5.6 (high)"
         assert summon.builder_label({"model": "gpt-6-sol", "effort": "xhigh"}) == "GPT-6 Sol (xhigh)"
 
     def test_prompt_carries_brief_summoner_and_report_rule(self):
@@ -392,7 +396,7 @@ class TestSummonInChat:
         await c.handle_input("@claude let's build it", ui)
 
         # the builder got the brief, the summoner and the room
-        assert made and made[0]["model"] == "claude-opus-5-5"
+        assert made and made[0]["model"] == "claude-opus-5-6"
         assert len(builder.send_calls) == 1
         prompt = builder.send_calls[0]
         assert "build the page from the outline" in prompt
@@ -403,7 +407,7 @@ class TestSummonInChat:
         cards = [e for e in ui.agent_entries if e[2]["card"] == "report"]
         assert [e[2]["status"] for e in cards] == ["working", "done"]
         assert cards[0][2]["summoned_by"] == "claude"
-        assert cards[0][2]["label"] == "Claude Opus 5.5 (high)"
+        assert cards[0][2]["label"] == "Claude Opus 5.6 (high)"
         assert cards[1][1].startswith("Built projects/p/artifacts/index.html")
         # the parent is the summoner's own message
         parent = cards[0][2]["parent_stream_id"]
@@ -853,7 +857,7 @@ class TestFreshRestart:
         assert any("Usage: /fresh" in t for sp, t in ui.room_entries if sp == "system")
 
 
-# ── the model's own safety filter said no → fall back to Opus 5.5 ──
+# ── the model's own safety filter said no → fall back to Opus 5.6 ──
 
 
 REFUSAL = ("API Error: Fable 5.1's safeguards flagged this message "
@@ -863,7 +867,7 @@ REFUSAL = ("API Error: Fable 5.1's safeguards flagged this message "
 
 @pytest.mark.asyncio
 class TestSafeguardFallback:
-    async def test_a_refused_resume_switches_to_opus_5_5_and_retries(self, tmp_path):
+    async def test_a_refused_resume_switches_to_opus_5_6_and_retries(self, tmp_path):
         c, claude, codex, ui = _make_botference(
             claude_responses=[_ok("first turn fine"), _ok(REFUSAL), _ok("Entry vehicles: the answer.")],
             tmp_path=tmp_path,
@@ -871,14 +875,14 @@ class TestSafeguardFallback:
         claude.model = "claude-fable-5-1[1m]"
         await c.handle_input("@claude hello", ui)
         await c.handle_input("@claude hypersonic glide vehicle entry dynamics?", ui)
-        assert claude.model == "claude-opus-5-5"
+        assert claude.model == "claude-opus-5-6"
         assert len(claude.resume_calls) == 2, "the message was retried once on the new model"
         assert "safeguards declined" in claude.resume_calls[1]
         assert "Entry vehicles: the answer." in [t for sp, t in ui.room_entries if sp == "claude"]
-        notices = [t for sp, t in ui.room_entries if sp == "system" and "Switching this chat's Claude to claude-opus-5-5" in t]
+        notices = [t for sp, t in ui.room_entries if sp == "system" and "Switching this chat's Claude to claude-opus-5-6" in t]
         assert len(notices) == 1
         # saved with the chat
-        assert c._session_payload()["claude"]["model"] == "claude-opus-5-5"
+        assert c._session_payload()["claude"]["model"] == "claude-opus-5-6"
 
     async def test_a_refused_first_turn_is_retried_too(self, tmp_path):
         c, claude, codex, ui = _make_botference(
@@ -887,20 +891,20 @@ class TestSafeguardFallback:
         )
         claude.model = "claude-fable-5-1"
         await c.handle_input("@claude entry corridor design", ui)
-        assert claude.model == "claude-opus-5-5"
+        assert claude.model == "claude-opus-5-6"
         assert len(claude.send_calls) == 2
         assert "Fine on Opus." in [t for sp, t in ui.room_entries if sp == "claude"]
 
     async def test_the_list_runs_out(self, tmp_path):
         c, claude, codex, ui = _make_botference(
-            claude_responses=[_ok(REFUSAL), _ok(REFUSAL), _ok(REFUSAL), _ok("never")],
+            claude_responses=[_ok(REFUSAL), _ok(REFUSAL), _ok(REFUSAL), _ok(REFUSAL), _ok("never")],
             tmp_path=tmp_path,
         )
         claude.model = "claude-fable-5-1"
         await c.handle_input("@claude hello", ui)
-        # fable → opus-5-5 → opus-5, then stop
+        # fable → opus-5-6 → opus-5-5 → opus-5, then stop
         assert claude.model == "claude-opus-5"
-        assert len(claude.send_calls) + len(claude.resume_calls) == 3
+        assert len(claude.send_calls) + len(claude.resume_calls) == 4
         assert any("every model on the fallback list" in t for sp, t in ui.room_entries if sp == "system")
 
     async def test_codex_and_ordinary_errors_are_left_alone(self, tmp_path):

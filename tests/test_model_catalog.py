@@ -78,9 +78,11 @@ def sources(tmp_path, monkeypatch):
 # be deliberate.
 OLD_CONTEXT_WINDOWS = {
     "claude-fable-5-2": 1_000_000, "claude-fable-5-1": 1_000_000,
-    "claude-fable-5": 1_000_000, "claude-opus-5-5": 1_000_000,
+    "claude-fable-5": 1_000_000, "claude-opus-5-6": 1_000_000,
+    "claude-opus-5-5": 1_000_000,
     "claude-opus-5": 1_000_000, "claude-opus-4-8": 1_000_000,
     "claude-opus-4-6": 1_000_000, "claude-opus-4-7": 1_000_000,
+    "claude-sonnet-5-6": 1_000_000, "claude-sonnet-5-5": 1_000_000,
     "claude-sonnet-4-6": 1_000_000, "claude-haiku-4-5": 200_000,
     "gpt-5-latest": 272_000, "gpt-6.3-astra": 272_000, "gpt-6-astra": 1_050_000, "gpt-6-sol": 1_050_000,
     "gpt-6-luna": 1_050_000, "gpt-5.6-sol": 1_050_000, "gpt-5.6-terra": 1_050_000,
@@ -111,6 +113,14 @@ class TestBuiltinTable:
         assert list(mc.builtin_context_windows().items()) == list(OLD_CONTEXT_WINDOWS.items())
         assert cli_adapters._CONTEXT_WINDOWS == OLD_CONTEXT_WINDOWS
         assert providers._CONTEXT_WINDOWS == OLD_CONTEXT_WINDOWS
+
+    def test_the_three_new_claude_ids_are_offered_with_no_price(self):
+        ids = mc.builtin_ids("claude")
+        for i in ("claude-opus-5-6", "claude-sonnet-5-6", "claude-sonnet-5-5"):
+            assert i in ids
+            assert mc.price_of(i) is None
+        assert ids.index("claude-opus-5-6") < ids.index("claude-opus-5-5") < ids.index("claude-opus-5")
+        assert ids.index("claude-sonnet-5-6") < ids.index("claude-sonnet-5-5") < ids.index("claude-sonnet-4-6")
 
     def test_prices_unchanged_and_none_invented(self):
         from tools._pricing import PRICING
@@ -184,12 +194,12 @@ class TestDiscoveryStates:
 
     def test_ok(self, sources):
         claude, codex, write = sources
-        write(claude, _claude_file([_claude_model("claude-sonnet-5-5")]))
+        write(claude, _claude_file([_claude_model("claude-sonnet-9-1")]))
         write(codex, _codex_file([_codex_model("gpt-6.1-sol", 1)]))
         reads = mc.discover()
         assert reads["claude"].state == "ok"
         assert reads["codex"].state == "ok"
-        assert [m.id for m in reads["claude"].models] == ["claude-sonnet-5-5"]
+        assert [m.id for m in reads["claude"].models] == ["claude-sonnet-9-1"]
 
     @pytest.mark.parametrize("payload", [
         "{not json",
@@ -233,10 +243,10 @@ class TestDiscoveryStates:
 
     def test_discovery_off_reads_nothing(self, sources, monkeypatch):
         claude, codex, write = sources
-        write(claude, _claude_file([_claude_model("claude-sonnet-5-5")]))
+        write(claude, _claude_file([_claude_model("claude-sonnet-9-1")]))
         monkeypatch.setenv("BOTFERENCE_MODEL_DISCOVERY", "0")
         assert mc.discover() == {}
-        assert "claude-sonnet-5-5" not in mc.offered_ids("claude")
+        assert "claude-sonnet-9-1" not in mc.offered_ids("claude")
 
     def test_state_is_one_named_value(self):
         with pytest.raises(ValueError):
@@ -345,7 +355,7 @@ class TestMerge:
         claude, codex, write = sources
         write(claude, _claude_file([
             _claude_model("claude-opus-5-5"),
-            _claude_model("claude-sonnet-5-5", 900_000),
+            _claude_model("claude-sonnet-9-1", 900_000),
             _claude_model("claude-fable-5-1"),
         ]))
         write(codex, _codex_file([
@@ -355,7 +365,7 @@ class TestMerge:
             _codex_model("gpt-6.1-terra", 2),
         ]))
         claude_ids = mc.offered_ids("claude")
-        assert claude_ids[:3] == ["claude-opus-5-5", "claude-sonnet-5-5", "claude-fable-5-1"]
+        assert claude_ids[:3] == ["claude-opus-5-5", "claude-sonnet-9-1", "claude-fable-5-1"]
         rest = [i for i in mc.builtin_ids("claude") if i not in ("claude-opus-5-5", "claude-fable-5-1")]
         assert claude_ids[3:] == rest
         codex_ids = mc.offered_ids("codex")
@@ -365,16 +375,16 @@ class TestMerge:
 
     def test_builtin_numbers_win_and_new_models_have_no_price(self, sources):
         claude, codex, write = sources
-        write(claude, _claude_file([_claude_model("claude-sonnet-5-5", 900_000)]))
+        write(claude, _claude_file([_claude_model("claude-sonnet-9-1", 900_000)]))
         write(codex, _codex_file([
             _codex_model("gpt-6-sol", 1, window=272_000),
             _codex_model("gpt-6.1-sol", 2, window=500_000),
         ]))
         assert mc.context_window("gpt-6-sol") == 1_050_000      # built-in wins
         assert mc.context_window("gpt-6.1-sol") == 500_000      # from the CLI
-        assert mc.context_window("claude-sonnet-5-5") == 900_000
+        assert mc.context_window("claude-sonnet-9-1") == 900_000
         assert mc.price_of("gpt-6.1-sol") is None
-        assert mc.price_of("claude-sonnet-5-5") is None
+        assert mc.price_of("claude-sonnet-9-1") is None
         assert ("gpt-6-sol", 1_050_000, 272_000) in mc.context_disagreements()
         # the adapters' lookups see discovered windows too
         import cli_adapters  # noqa: F401  (imports model_catalog the same way)
@@ -384,7 +394,7 @@ class TestMerge:
     def test_default_models_do_not_change(self, sources):
         import botference_ink_bridge as binkb
         claude, codex, write = sources
-        write(claude, _claude_file([_claude_model("claude-sonnet-5-5")]))
+        write(claude, _claude_file([_claude_model("claude-sonnet-9-1")]))
         write(codex, _codex_file([_codex_model("gpt-6.1-sol", 1)]))
         src = Path(binkb.__file__).read_text(encoding="utf-8")
         assert 'parser.add_argument("--openai-model", default="gpt-6.3-astra")' in src
@@ -459,10 +469,10 @@ class TestSeenRecord:
     def test_several_new_models_make_one_sentence(self, seen, sources):
         claude, codex, write = sources
         mc.new_model_notice()
-        write(claude, _claude_file([_claude_model("claude-sonnet-5-5", name="Sonnet 5.5")]))
+        write(claude, _claude_file([_claude_model("claude-sonnet-9-1", name="Sonnet 9.1")]))
         write(codex, _codex_file([_codex_model("gpt-6.1-sol", 1, name="GPT-6.1-Sol")]))
         text = mc.new_model_notice()
-        assert text == ("New models on offer: Sonnet 5.5 (claude-sonnet-5-5) and "
+        assert text == ("New models on offer: Sonnet 9.1 (claude-sonnet-9-1) and "
                         "GPT-6.1-Sol (gpt-6.1-sol). Pick them from the model menu.")
         assert "\n" not in text
 

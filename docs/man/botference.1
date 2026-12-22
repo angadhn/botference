@@ -107,7 +107,7 @@ summon agents, are woken with the reports and summon again, until the work
 is done, a bot is blocked, you type, or a backstop stops a runaway: 40 bot
 turns or 8 hours after one message, four rounds of summon-and-wake in a
 row, 24 agents per bot per message.
-\fBsummon: [ui]\fR runs Claude Code on Opus 5.5, \fBsummon: [logic]\fR runs
+\fBsummon: [ui]\fR runs Claude Code on Opus 5.6, \fBsummon: [logic]\fR runs
 Codex, \fBsummon: [imagegen]\fR runs Codex with its image tool. Several
 \fBsummon:\fR lines run as several agents at the same time, six at a time
 (\fBbuilder.parallel\fR in context-budgets.json); when both bots summon in
@@ -559,6 +559,7 @@ Session management, including per-participant model and effort switches.
 Effort levels: Claude low/medium/high/xhigh/max; Codex low/medium/high/xhigh/max/ultra.
 Models added 2026-09-23: claude-opus-5-5, gpt-6-sol, gpt-6-luna.
 Model added 2026-11-09: claude-fable-5-2.
+Models added 2026-12-22: claude-opus-5-6, claude-sonnet-5-6, claude-sonnet-5-5.
 Since 2026-11-10 the model menus also offer models the installed
 \fBclaude\fR and \fBcodex\fR tools list themselves (Codex models it hides
 excepted), so newly released models appear without an update. A model never
