@@ -193,7 +193,7 @@ test('local mode: boots, serves the app shell + assets, replays bridge history o
   assert.equal(page.status, 200);
   const html = await page.text();
   assert.match(html, /botference/);
-  assert.match(html, /Let a chat begin/);
+  assert.match(html, /What shall we think about\?/);
   for (const a of ['/assets/app.js', '/assets/style.css']) {
     assert.equal((await fetch(s.base + a)).status, 200, `${a} serves`);
   }
@@ -627,9 +627,9 @@ test('UI smoke: transcript, sidebar, completions, slash input verbatim (happy-do
   // empty state shows before any content
   assert.equal(doc.getElementById('empty').hasAttribute('hidden'), false);
 
-  // a list of chats and projects draws the left panel: it opens on the Chats
-  // pill (the open chat is filed nowhere), which lists the loose chats; the
-  // project and its chat are one tap away under Projects
+  // a list of chats and projects draws the left panel: it opens on all the
+  // chats, newest first, each saying which project it is filed in; a scope
+  // chip narrows the list to one project
   C.handle({
     type: 'projects', active_project_id: 'p1', inbox_session_count: 3,
     inbox_sessions: [{ session_id: 'inb00001', title: 'Loose thought', updated_at: '2026-01-01T00:00:00Z', active: false }],
@@ -640,11 +640,11 @@ test('UI smoke: transcript, sidebar, completions, slash input verbatim (happy-do
   });
   const panel = doc.getElementById('projects');
   assert.match(panel.textContent, /Loose thought/);
-  assert.doesNotMatch(panel.textContent, /First chat|Inbox|Recent/, 'a filed chat lives only under Projects');
-  doc.querySelector('#panel-pills [data-pill="projects"]').click();
-  assert.match(panel.textContent, /Demo project/);
-  doc.querySelector('.lp-proj[data-pid="p1"]').click();
+  assert.match(panel.textContent, /First chat\s*Demo project/, 'a filed chat is listed with its project');
+  assert.ok(panel.textContent.indexOf('First chat') < panel.textContent.indexOf('Loose thought'), 'newest first');
+  doc.querySelector('#panel-pills [data-scope="project"][data-pid="p1"]').click();
   assert.match(panel.textContent, /First chat/);
+  assert.doesNotMatch(panel.textContent, /Loose thought/, 'the scope narrows the list to the project');
 
   // clicking a chat re-attaches this tab's stream to that chat's bridge
   doc.querySelector('.lp-row [data-act="open"][data-sid="abc12345"]').click();
@@ -3292,7 +3292,7 @@ test('tasks: the owner\'s ticks are kept — across re-issues, in the panel and 
   assert.deepEqual(panelItems(doc), ['Rebuild the deflator', 'Redraw figure 3']);
 });
 
-test('tasks: the red dot counts what changed while the panel was not in view, and opening the panel clears it',
+test('tasks: the bracketed number counts what changed while the panel was not in view, and opening the panel clears it',
   { skip: HAPPY ? false : 'happy-dom not installed (cd tests && npm install)' }, async t => {
   const { w, doc, C } = await mkHarness(t);
   C.handle({ type: 'replay_done' });
@@ -3304,7 +3304,7 @@ test('tasks: the red dot counts what changed while the panel was not in view, an
   C.handle({ type: 'room', speaker: 'claude', text: TASKS_V1 });
   assert.equal(C.state.taskAttention, 'changed');
   assert.equal(C.state.taskChanged, 3);
-  assert.deepEqual(shown(), ['3', '3'], 'on the header control and on the tasks pill: the same count');
+  assert.deepEqual(shown(), ['(3)', '(3)'], 'on the header control and on the tasks pill: the same count, bracketed');
   assert.match(doc.getElementById('agents-toggle').getAttribute('aria-label'), /3 task changes/);
 
   C.handle({ type: 'room', speaker: 'codex', text: TASKS_V2 }); // 1 ticked, 1 added

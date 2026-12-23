@@ -1,5 +1,7 @@
-// The web council's left panel: two pills (Chats / Projects), flat lists, one
-// "more" menu per row, a search box, Settings at the foot.
+// The web council's left panel: every chat in one list, newest first in day
+// groups, each row saying which project it is filed in; scope chips that
+// narrow it to one project (or show the projects); one "more" menu per row;
+// a search box; Settings at the foot.
 //
 // What the panel shows, what one row is doing and whether the panel is out
 // are three named modes: one list, one field and one setter each, with a pure
@@ -59,7 +61,8 @@ const asked = posts => posts.filter(p => p.url === '/panel').map(p => {
   const { bridge, ...rest } = p.body;
   return rest;
 });
-const rowsOf = list => [...list.querySelectorAll('.lp-row .t')].map(b => b.textContent.trim());
+const rowsOf = list => [...list.querySelectorAll('.lp-row .t')].map(b => (b.querySelector('.lp-title') || b).textContent.trim());
+const DAY_LABELS = ['Today', 'Yesterday', 'Previous 7 days', 'Previous 30 days', 'Earlier'];
 
 const NOW = Date.now();
 const ago = h => new Date(NOW - h * 3600 * 1000).toISOString();
@@ -88,16 +91,16 @@ const SNAP = (open = '') => ({
 // ── the three named modes: pure rules ───────────────────────────────────────
 test('panel view: one list, one pure rule for the moves', dom, async t => {
   const { C } = await mkPanel(t);
-  assert.deepEqual([...C.PANEL_VIEWS], ['chats', 'projects', 'inside-project', 'search']);
+  assert.deepEqual([...C.PANEL_VIEWS], ['all', 'project', 'projects', 'search']);
   assert.ok(Object.isFrozen(C.PANEL_VIEWS));
-  const chats = { view: 'chats' }, projects = { view: 'projects' };
-  const inA = { view: 'inside-project', pid: 'a' }, inB = { view: 'inside-project', pid: 'b' };
+  const chats = { view: 'all' }, projects = { view: 'projects' };
+  const inA = { view: 'project', pid: 'a' }, inB = { view: 'project', pid: 'b' };
   const s1 = { view: 'search', query: '' }, s2 = { view: 'search', query: 'ke' };
   for (const [from, to, ok] of [
     [chats, projects, true], [projects, chats, true], [projects, inA, true], [inA, projects, true],
     [inA, inB, true], [chats, s1, true], [s1, s2, true], [s2, chats, true], [s2, inA, true],
     [chats, chats, false], [projects, projects, false], [inA, inA, false], [s1, s1, false],
-    [projects, { view: 'inside-project' }, false],        // inside which project?
+    [projects, { view: 'project' }, false],        // inside which project?
     [chats, { view: 'search' }, false],                   // a search has words, even if none yet
     [chats, { view: 'recent' }, false], [{ view: 'recent' }, chats, false],
     [null, chats, false], [chats, null, false],
@@ -157,13 +160,13 @@ test('the setters refuse an illegal move, and the old on/off flags are gone', do
   for (const gone of ['openProjects', 'openContents', 'lastActivePid', 'menuKey', 'archOpen', 'filingAsked']) {
     assert.equal(gone in C.state, false, `state.${gone} is gone`);
   }
-  assert.deepEqual({ ...C.state.panel }, { view: 'chats' });
+  assert.deepEqual({ ...C.state.panel }, { view: 'all' });
   assert.equal(C.setPanelView('chats'), false, 'already there');
-  assert.equal(C.setPanelView('inside-project', { pid: 'nowhere' }), false, 'no such project');
-  assert.equal(C.setPanelView('inside-project', {}), false);
+  assert.equal(C.setPanelView('project', { pid: 'nowhere' }), false, 'no such project');
+  assert.equal(C.setPanelView('project', {}), false);
   assert.equal(C.setPanelView('everything'), false);
-  assert.deepEqual({ ...C.state.panel }, { view: 'chats' });
-  assert.equal(C.setPanelView('inside-project', { pid: 'orbit' }), true);
+  assert.deepEqual({ ...C.state.panel }, { view: 'all' });
+  assert.equal(C.setPanelView('project', { pid: 'orbit' }), true);
   assert.ok(Object.isFrozen(C.state.panel));
 
   assert.deepEqual({ ...C.state.row }, { mode: 'resting', key: '' });
@@ -183,23 +186,36 @@ test('the setters refuse an illegal move, and the old on/off flags are gone', do
 });
 
 // ── the two pills ───────────────────────────────────────────────────────────
-test('Chats lists the chats filed nowhere; a filed chat lives only under Projects', dom, async t => {
+test('All chats lists every chat newest first, in day groups, each saying which project it is in', dom, async t => {
   const { C, list, $, click } = await mkPanel(t);
   assert.match(list.textContent, /Loading/);
   C.handle(SNAP());
-  assert.deepEqual(rowsOf(list), ['Tea kettle notes', 'Packing list',
-    'A very long title about choosing a name for the garden shed door', 'Bread timings']);
-  assert.ok($('#panel-pills [data-pill="chats"]').classList.contains('on'));
-  assert.equal($('#panel-pills [data-pill="projects"]').classList.contains('on'), false);
+  assert.deepEqual(rowsOf(list), ['Tea kettle notes', 'Chapter two outline', 'Seed order', 'Packing list',
+    'A very long title about choosing a name for the garden shed door', 'Kettle of fish', 'Bread timings'],
+    'loose and filed chats together; an archived project’s chats are left to search');
+  const tagOf = sid => list.querySelector(`[data-sid="${sid}"] .lp-tag`);
+  assert.equal(tagOf('orb00001').textContent, 'Orbit notes book');
+  assert.equal(tagOf('gar00001').textContent, 'Garden plan');
+  assert.equal(tagOf('loose001'), null, 'a loose chat names no project');
+  assert.match(tagOf('orb00001').getAttribute('style'), /--hue:\d+/, 'each project has its own colour');
+  assert.equal(tagOf('orb00001').getAttribute('style'), tagOf('orb00002').getAttribute('style'));
+  const labels = [...list.querySelectorAll('.lp-label')].map(l => l.textContent.trim());
+  assert.ok(labels.length >= 2 && labels.every(l => DAY_LABELS.includes(l)), labels.join());
+  assert.deepEqual(labels, DAY_LABELS.filter(l => labels.includes(l)), 'the groups run newest to oldest');
+  assert.ok($('#panel-pills [data-scope="all"]').classList.contains('on'));
+  // the scope chips: all, the live projects by latest activity, then the projects
+  assert.deepEqual([...$('#panel-pills').querySelectorAll('.scope')].map(b => b.textContent.trim()),
+    ['All chats', 'Orbit notes book', 'Garden plan', 'Projects']);
+  assert.equal($('#panel-pills [data-scope="projects"]').classList.contains('on'), false);
   // none of the old furniture
   assert.doesNotMatch(list.textContent, /Recent|Inbox|contents|archive project/i);
   assert.equal(list.querySelector('h2'), null, 'no section headings');
   assert.equal($('#new-project'), null);
   assert.equal($('#new-chat-menu'), null);
 
-  click('#panel-pills [data-pill="projects"]');
+  click('#panel-pills [data-scope="projects"]');
   assert.deepEqual({ ...C.state.panel }, { view: 'projects' });
-  assert.ok($('#panel-pills [data-pill="projects"]').classList.contains('on'));
+  assert.ok($('#panel-pills [data-scope="projects"]').classList.contains('on'));
   const projs = [...list.querySelectorAll('.lp-proj')];
   assert.deepEqual(projs.map(p => p.querySelector('b').textContent), ['Orbit notes book', 'Garden plan', 'Attic clear-out']);
   assert.match(projs[0].textContent, /2 chats · 2h ago/);
@@ -210,15 +226,24 @@ test('Chats lists the chats filed nowhere; a filed chat lives only under Project
   assert.ok(projs[2].classList.contains('muted'));
 
   click('.lp-proj[data-pid="orbit"]');
-  assert.deepEqual({ ...C.state.panel }, { view: 'inside-project', pid: 'orbit' });
+  assert.deepEqual({ ...C.state.panel }, { view: 'project', pid: 'orbit' });
   assert.deepEqual(rowsOf(list), ['Chapter two outline', 'Kettle of fish']);
   assert.equal(list.querySelector('.lp-ptitle b').textContent, 'Orbit notes book');
-  assert.ok($('#panel-pills [data-pill="projects"]').classList.contains('on'), 'still under Projects');
-  click('.lp-back');
+  assert.ok($('#panel-pills [data-scope="project"][data-pid="orbit"]').classList.contains('on'), 'its chip is lit');
+  assert.equal(list.querySelector('[data-sid="orb00001"] .lp-tag'), null, 'inside a project the rows do not repeat its name');
+  assert.match(list.querySelector('.lp-pmeta').textContent, /2 chats/);
+  // a chip goes straight to a project; the scope is kept on this device
+  click('#panel-pills [data-scope="project"][data-pid="garden"]');
+  assert.deepEqual({ ...C.state.panel }, { view: 'project', pid: 'garden' });
+  assert.deepEqual(rowsOf(list), ['Seed order']);
+  assert.equal(doc0(list).defaultView.localStorage.getItem('council-panel-scope'), 'garden');
+  click('#panel-pills [data-scope="projects"]');
   assert.deepEqual({ ...C.state.panel }, { view: 'projects' });
-  click('#panel-pills [data-pill="chats"]');
-  assert.deepEqual({ ...C.state.panel }, { view: 'chats' });
+  click('#panel-pills [data-scope="all"]');
+  assert.deepEqual({ ...C.state.panel }, { view: 'all' });
+  assert.equal(doc0(list).defaultView.localStorage.getItem('council-panel-scope'), '');
 });
+const doc0 = el => el.ownerDocument;
 
 test('newest first: chats by last activity; a project rises with its newest chat', dom, async t => {
   const { C, list, click } = await mkPanel(t);
@@ -230,15 +255,15 @@ test('newest first: chats by last activity; a project rises with its newest chat
   snap.projects[1].sessions.push({ session_id: 'gar00002', title: 'Fence quote', updated_at: ago(0.5), active: false });
   snap.projects[1].session_count = 2;
   C.handle(snap);
-  assert.deepEqual(rowsOf(list), ['Tea kettle notes', 'Packing list',
-    'A very long title about choosing a name for the garden shed door', 'Bread timings']);
-  click('#panel-pills [data-pill="projects"]');
+  assert.deepEqual(rowsOf(list), ['Fence quote', 'Tea kettle notes', 'Chapter two outline', 'Seed order', 'Packing list',
+    'A very long title about choosing a name for the garden shed door', 'Kettle of fish', 'Bread timings']);
+  click('#panel-pills [data-scope="projects"]');
   const projs = [...list.querySelectorAll('.lp-proj')];
   assert.deepEqual(projs.map(p => p.querySelector('b').textContent), ['Garden plan', 'Orbit notes book', 'Attic clear-out']);
   assert.match(projs[0].textContent, /2 chats · 30m ago/);
   click('.lp-proj[data-pid="orbit"]');
   assert.deepEqual(rowsOf(list), ['Chapter two outline', 'Kettle of fish']);
-  click('.lp-back');
+  click('#panel-pills [data-scope="projects"]');
   click('.lp-proj[data-pid="garden"]');
   assert.deepEqual(rowsOf(list), ['Fence quote', 'Seed order']);
 });
@@ -248,33 +273,75 @@ test('an older-chats note says how many are not listed', dom, async t => {
   assert.match(list.textContent, /126 older chats not shown/);
 });
 
-test('the panel opens where the open chat lives, once per chat', dom, async t => {
+test('the open chat is always findable: a scope it is not in gives way to all chats, once per chat', dom, async t => {
   const { C, list, click, wsUrls, tick } = await mkPanel(t);
   C.handle(SNAP('orb00001'));
-  assert.deepEqual({ ...C.state.panel }, { view: 'inside-project', pid: 'orbit' });
+  assert.deepEqual({ ...C.state.panel }, { view: 'all' }, 'the panel opens on every chat');
   assert.ok(list.querySelector('.lp-row.active [data-sid="orb00001"]'));
-  // browsing away is not undone by the next list that arrives
-  click('#panel-pills [data-pill="chats"]');
+  assert.equal(list.querySelector('.lp-row.active [data-sid="orb00001"]').getAttribute('aria-current'), 'true');
+  // a scope the open chat is in is kept
+  click('#panel-pills [data-scope="project"][data-pid="orbit"]');
   C.handle(SNAP('orb00001'));
-  assert.deepEqual({ ...C.state.panel }, { view: 'chats' });
-  // opening a loose chat: the tab moves to it, and the panel shows Chats
-  click('#panel-pills [data-pill="projects"]');
-  click('#panel-pills [data-pill="chats"]');
+  assert.deepEqual({ ...C.state.panel }, { view: 'project', pid: 'orbit' });
+  // browsing to another project is not undone by the next list for the same chat
+  click('#panel-pills [data-scope="project"][data-pid="garden"]');
+  C.handle(SNAP('orb00001'));
+  assert.deepEqual({ ...C.state.panel }, { view: 'project', pid: 'garden' });
+  // opening a chat elsewhere (from search): the new open chat is not in
+  // Garden plan, so the list goes to all chats where it can be seen
+  C.setPanelView('search', { query: 'pack' });
   click('.lp-row [data-act="open"][data-sid="loose002"]');
   await tick();
   assert.match(wsUrls[wsUrls.length - 1], /\/ws\?chat=loose002$/);
   C.setAttachMode('open');
   C.handle(SNAP('loose002'));
-  assert.deepEqual({ ...C.state.panel }, { view: 'chats' });
-  // a project that goes away while it is on screen: back to the list
-  C.setPanelView('inside-project', { pid: 'garden' });
+  assert.deepEqual({ ...C.state.panel }, { view: 'all' });
+  // a project that goes away while it is on screen: back to the projects
+  C.setPanelView('project', { pid: 'garden' });
   const without = SNAP('loose002');
   without.projects = without.projects.filter(p => p.id !== 'garden');
   C.handle(without);
   assert.deepEqual({ ...C.state.panel }, { view: 'projects' });
-  assert.deepEqual({ ...C.homeView(SNAP(), 'gar00001') }, { view: 'inside-project', pid: 'garden' });
-  assert.deepEqual({ ...C.homeView(SNAP(), 'loose001') }, { view: 'chats' });
-  assert.deepEqual({ ...C.homeView(null, '') }, { view: 'chats' });
+  assert.deepEqual({ ...C.homeView(SNAP(), 'gar00001') }, { view: 'project', pid: 'garden' });
+  assert.deepEqual({ ...C.homeView(SNAP(), 'loose001') }, { view: 'all' });
+  assert.deepEqual({ ...C.homeView(null, '') }, { view: 'all' });
+});
+
+test('the scope this device chose last is where the next visit opens', dom, async t => {
+  const { C, w } = await mkPanel(t);
+  w.localStorage.setItem('council-panel-scope', 'garden');
+  C.handle(SNAP('gar00001'));
+  assert.deepEqual({ ...C.state.panel }, { view: 'project', pid: 'garden' });
+});
+
+test('a remembered scope the open chat is not in, or that is gone, gives way to all chats', dom, async t => {
+  const one = await mkPanel(t);
+  one.w.localStorage.setItem('council-panel-scope', 'garden');
+  one.C.handle(SNAP('orb00001'));
+  assert.deepEqual({ ...one.C.state.panel }, { view: 'all' });
+  const two = await mkPanel(t);
+  two.w.localStorage.setItem('council-panel-scope', 'no-such-project');
+  two.C.handle(SNAP());
+  assert.deepEqual({ ...two.C.state.panel }, { view: 'all' });
+});
+
+test('the header names the chat and its project; a tap on it, or Cmd-K, goes to the list', dom, async t => {
+  const { C, doc, $, click } = await mkPanel(t);
+  C.handle(SNAP('orb00001'));
+  C.handle({ type: 'status', title: 'Chapter two outline' });
+  assert.equal($('#st-title').textContent, 'Chapter two outline');
+  assert.equal($('#st-where').textContent, 'Orbit notes book');
+  assert.equal($('#st-where').hasAttribute('hidden'), false);
+  click('#st-open');
+  assert.equal(C.state.slideOut, 'open', 'a phone: the drawer slides out');
+  click('#side-close');
+  doc.dispatchEvent(new doc.defaultView.KeyboardEvent('keydown', { key: 'k', metaKey: true, bubbles: true }));
+  assert.equal(C.state.slideOut, 'open');
+  assert.equal(doc.activeElement, $('#panel-search'));
+  assert.equal(C.state.panel.view, 'search');
+  // a loose chat names no project
+  C.handle(SNAP('loose001'));
+  assert.equal($('#st-where').hasAttribute('hidden'), true);
 });
 
 // ── one way to start a chat ─────────────────────────────────────────────────
@@ -285,13 +352,13 @@ test('New chat is one button; inside a project it says so and files the chat the
   click('#new-chat');
   await tick();
   assert.deepEqual(sent(posts), ['/new --inbox'], 'one tap, and nobody is asked where it goes');
-  C.setPanelView('inside-project', { pid: 'orbit' });
+  C.setPanelView('project', { pid: 'orbit' });
   assert.equal($('#new-chat-label').textContent, 'New chat in Orbit notes book');
   click('#new-chat');
   await tick();
   assert.deepEqual(sent(posts), ['/new --inbox', '/new --project orbit']);
   // an archived project takes no new chats
-  C.setPanelView('inside-project', { pid: 'attic' });
+  C.setPanelView('project', { pid: 'attic' });
   assert.equal($('#new-chat-label').textContent, 'New chat');
   click('#new-chat');
   await tick();
@@ -318,7 +385,7 @@ test('search: the latest chats from everywhere, then titles as you type', dom, a
   assert.match(list.querySelector('.lp-label').textContent, /Latest chats/);
   assert.deepEqual(rowsOf(list).slice(0, 4),
     ['Tea kettle notes', 'Chapter two outline', 'Seed order', 'Packing list'], 'newest first, from everywhere');
-  assert.equal(list.querySelector('.lp-row [data-sid="orb00001"]').parentElement.querySelector('.lp-tag').textContent,
+  assert.equal(list.querySelector('.lp-row [data-sid="orb00001"]').querySelector('.lp-tag').textContent,
     'Orbit notes book', 'a filed chat says which project');
   assert.equal($('#panel-pills .on'), null, 'neither pill is lit while searching');
   assert.equal($('#panel-search-x').hasAttribute('hidden'), false);
@@ -335,24 +402,28 @@ test('search: the latest chats from everywhere, then titles as you type', dom, a
 
   // the cross puts back the list that was there before
   click('#panel-search-x');
-  assert.deepEqual({ ...C.state.panel }, { view: 'chats' });
+  assert.deepEqual({ ...C.state.panel }, { view: 'all' });
   assert.equal(box.value, '');
   // …and so does Escape, from inside a project
-  C.setPanelView('inside-project', { pid: 'garden' });
+  C.setPanelView('project', { pid: 'garden' });
   box.focus();
   type(box, 'pack');
   key(box, 'Escape');
-  assert.deepEqual({ ...C.state.panel }, { view: 'inside-project', pid: 'garden' });
-  // picking a result opens it and shows where it lives
+  assert.deepEqual({ ...C.state.panel }, { view: 'project', pid: 'garden' });
+  // picking a result opens it and puts back the list; the open chat is not
+  // in Garden plan, so the next list shows every chat
   box.focus();
   type(box, 'chapter');
   click('.lp-row [data-act="open"][data-sid="orb00001"]');
   await tick();
   assert.match(wsUrls[wsUrls.length - 1], /\/ws\?chat=orb00001$/);
-  assert.deepEqual({ ...C.state.panel }, { view: 'inside-project', pid: 'orbit' });
+  assert.deepEqual({ ...C.state.panel }, { view: 'project', pid: 'garden' });
+  C.setAttachMode('open');
+  C.handle(SNAP('orb00001'));
+  assert.deepEqual({ ...C.state.panel }, { view: 'all' });
   // a pill leaves the search as well
   box.focus();
-  click('#panel-pills [data-pill="projects"]');
+  click('#panel-pills [data-scope="projects"]');
   assert.deepEqual({ ...C.state.panel }, { view: 'projects' });
 });
 
@@ -388,7 +459,7 @@ test('only one row is ever busy; a tap elsewhere puts it to rest', dom, async t 
   assert.equal(C.state.row.mode, 'resting');
   // changing list
   click('.more[data-key="chat:loose001"]');
-  click('#panel-pills [data-pill="projects"]');
+  click('#panel-pills [data-scope="projects"]');
   assert.equal(C.state.row.mode, 'resting');
 });
 
@@ -422,7 +493,7 @@ test('Move to project: pick from the list; the note says where it went and offer
   assert.equal(note.querySelector('[data-act="undo"]'), null);
 
   // out of a project: "No project", and the project it is in is ticked
-  C.setPanelView('inside-project', { pid: 'orbit' });
+  C.setPanelView('project', { pid: 'orbit' });
   click('.more[data-key="chat:orb00002"]');
   click('.lp-menu [data-act="move"]');
   assert.ok(list.querySelector('.lp-menu [data-pid="orbit"]').classList.contains('here'));
@@ -435,7 +506,7 @@ test('Move to project: pick from the list; the note says where it went and offer
   click('.lp-menu [data-act="move-to"][data-pid=""]');
   await tick();
   assert.deepEqual(asked(posts)[2], { action: 'move', sid: 'orb00002', project: '' });
-  assert.match(note.textContent, /Moved to Chats\./);
+  assert.match(note.textContent, /Taken out of its project\./);
   assert.equal(sent(posts).length, 0, 'nothing was typed into the open chat');
 });
 
@@ -470,7 +541,7 @@ test('Archive from the row, with Undo', dom, async t => {
 test('New project: a text box in the list; typed words survive a redraw', dom, async t => {
   const { C, list, click, key, posts, tick } = await mkPanel(t);
   C.handle(SNAP());
-  click('#panel-pills [data-pill="projects"]');
+  click('#panel-pills [data-scope="projects"]');
   click('.lp-quiet[data-act="new-project"]');
   assert.deepEqual({ ...C.state.row }, { mode: 'naming-new-project', key: 'new-project' });
   let box = list.querySelector('.lp-input');
@@ -499,7 +570,7 @@ test('New project: a text box in the list; typed words survive a redraw', dom, a
   // a tap elsewhere keeps what was typed, as if Enter had been pressed
   click('.lp-quiet[data-act="new-project"]');
   list.querySelector('.lp-input').value = 'Loft';
-  click('#panel-pills [data-pill="chats"]');
+  click('#panel-pills [data-scope="all"]');
   await tick();
   assert.deepEqual(asked(posts)[1], { action: 'new-project', title: 'Loft' });
   assert.equal(sent(posts).length, 0);
@@ -510,7 +581,7 @@ test('a project keeps its own actions in its one "more" menu', dom, async t => {
   const snap = SNAP();
   snap.projects[1].github = 'https://example.invalid/me/garden';
   C.handle(snap);
-  C.setPanelView('inside-project', { pid: 'orbit' });
+  C.setPanelView('project', { pid: 'orbit' });
   click('.more[data-key="project:orbit"]');
   assert.deepEqual({ ...C.state.row }, { mode: 'menu', key: 'project:orbit' });
   assert.deepEqual([...list.querySelectorAll('.lp-menu [role="menuitem"]')].map(b => b.textContent.trim()),
@@ -523,14 +594,14 @@ test('a project keeps its own actions in its one "more" menu', dom, async t => {
   await tick();
   assert.deepEqual(asked(posts)[1], { action: 'project-unarchive', project: 'orbit' });
   // a project already on GitHub offers a push; publishing is confirmed by the bots, in the chat
-  C.setPanelView('inside-project', { pid: 'garden' });
+  C.setPanelView('project', { pid: 'garden' });
   click('.more[data-key="project:garden"]');
   assert.match(list.querySelector('.lp-menu [data-act="proj-github"]').textContent, /Push to GitHub/);
   click('.lp-menu [data-act="proj-github"]');
   await tick();
   assert.deepEqual(sent(posts), ['/project github garden'], 'the one job that is the bots’ own goes to the chat');
   // an archived project: bring it back, or delete it
-  C.setPanelView('inside-project', { pid: 'attic' });
+  C.setPanelView('project', { pid: 'attic' });
   assert.match(list.querySelector('.lp-ptitle .lp-tag').textContent, /archived/);
   click('.more[data-key="project:attic"]');
   assert.deepEqual([...list.querySelectorAll('.lp-menu [role="menuitem"]')].map(b => b.textContent.trim()),
@@ -606,10 +677,10 @@ test('Delete asks in the row itself: Keep or Delete', dom, async t => {
   // a tap elsewhere is a Keep too
   click('.more[data-key="chat:loose004"]');
   click('.lp-menu [data-act="delete"]');
-  click('#panel-pills [data-pill="projects"]');
+  click('#panel-pills [data-scope="projects"]');
   assert.equal(C.state.row.mode, 'resting');
   assert.equal(posts.length, 0);
-  click('#panel-pills [data-pill="chats"]');
+  click('#panel-pills [data-scope="all"]');
   // Delete
   click('.more[data-key="chat:loose004"]');
   click('.lp-menu [data-act="delete"]');
@@ -684,7 +755,7 @@ test('Move to project: "New project…" makes one and files the chat in it', dom
 test('Delete project asks in place, and says what goes with it', dom, async t => {
   const { C, list, $, click, posts, tick } = await mkPanel(t);
   C.handle(SNAP());
-  C.setPanelView('inside-project', { pid: 'orbit' });
+  C.setPanelView('project', { pid: 'orbit' });
   click('.more[data-key="project:orbit"]');
   click('.lp-menu [data-act="proj-delete"]');
   assert.deepEqual({ ...C.state.row }, { mode: 'confirming-delete', key: 'project:orbit' });
@@ -723,7 +794,7 @@ test('a project’s files are read once, when the project is opened in the panel
   C.handle(snap);
   const asked = () => gets.filter(u => u.startsWith('/project-contents'));
   assert.equal(asked().length, 0, 'nothing is read until the project is opened');
-  click('#panel-pills [data-pill="projects"]');
+  click('#panel-pills [data-scope="projects"]');
   click('.lp-proj[data-pid="orbit"]');
   assert.equal(C.state.contents.orbit.load, 'loading');
   assert.match(list.textContent, /Reading the folder/);
@@ -735,7 +806,7 @@ test('a project’s files are read once, when the project is opened in the panel
   assert.match(list.textContent, /2\.0 KB/);
   assert.equal(list.querySelector('.lp-file a').getAttribute('href'), 'https://example.invalid/me/orbit');
   // leaving and coming back does not ask twice
-  click('.lp-back');
+  click('#panel-pills [data-scope="projects"]');
   click('.lp-proj[data-pid="orbit"]');
   await tick(20);
   assert.equal(asked().length, 1);
@@ -767,18 +838,19 @@ test('Settings at the foot holds the theme, the typing switch and Project connec
   assert.equal(C.state.row.mode, 'resting');
 });
 
-test('phone: the burger slides the panel out and back; it opens where the open chat lives', dom, async t => {
+test('phone: the burger slides the panel out and back; the open chat is in the list it opens on', dom, async t => {
   const { C, doc, $, click, tick } = await mkPanel(t);
   C.handle(SNAP('orb00001'));
   const body = doc.body;
   assert.equal(body.classList.contains('side-open'), false);
-  click('#panel-pills [data-pill="chats"]');
+  click('#panel-pills [data-scope="project"][data-pid="garden"]');
   click('#burger');
   assert.equal(C.state.slideOut, 'open');
   assert.ok(body.classList.contains('side-open'));
   assert.equal($('#backdrop').hasAttribute('hidden'), false);
   assert.equal($('#burger').getAttribute('aria-expanded'), 'true');
-  assert.deepEqual({ ...C.state.panel }, { view: 'inside-project', pid: 'orbit' }, 'opened where the open chat lives');
+  assert.deepEqual({ ...C.state.panel }, { view: 'all' }, 'Garden plan does not hold the open chat: all chats');
+  assert.ok(doc.querySelector('#projects .lp-row.active [data-sid="orb00001"]'));
   // closing puts a busy row to rest
   click('.more[data-key="chat:orb00002"]');
   click('#side-close');
@@ -1017,7 +1089,7 @@ test('web-page chats: where their read stands is one named list with a pure rule
   assert.ok(Object.isFrozen(C.state.pageChats));
 });
 
-test('web-page chats sit in Chats under their own label and open where they live', dom, async t => {
+test('web-page chats sit under all chats with their own label and open where they live', dom, async t => {
   const { C, list, $, click, gets, posts, tick } = await mkPanel(t, {
     fetchJson: url => (url === '/page-chats' ? PAGES() : null),
   });
@@ -1026,23 +1098,25 @@ test('web-page chats sit in Chats under their own label and open where they live
   assert.ok(gets.includes('/page-chats'), 'the list is asked for once the chats arrive');
   assert.equal(C.state.pageChats.load, 'ready');
   const labels = [...list.querySelectorAll('.lp-label')].map(l => l.textContent.trim());
-  assert.deepEqual(labels, ['On web pages']);
+  assert.equal(labels[labels.length - 1], 'On web pages');
+  assert.ok(labels.slice(0, -1).every(l => DAY_LABELS.includes(l)));
+  const pageLabel = [...list.querySelectorAll('.lp-label')].pop();
   assert.deepEqual(pageRows(list), ['A page about kettles', 'example.org/seed-catalogue'],
     'a page with no name shows its address; a malformed id is dropped');
   // the label comes after the council's own loose chats
   const all = [...list.querySelectorAll('.lp-row, .lp-label')];
-  assert.ok(all.indexOf(list.querySelector('.lp-label')) > all.indexOf(list.querySelector('[data-sid="loose004"]').closest('.lp-row')));
+  assert.ok(all.indexOf(pageLabel) > all.indexOf(list.querySelector('[data-sid="loose004"]').closest('.lp-row')));
   const link = list.querySelector('.lp-row.page a.t');
   assert.equal(link.getAttribute('href'), `http://pages.example.test/p/${PID('a')}`);
   assert.equal(link.getAttribute('target'), '_blank');
   assert.match(link.getAttribute('rel'), /noopener/);
   assert.equal(link.hasAttribute('data-act'), false, 'a plain link: the panel does not catch it');
   // they are not the council's chats: no web-page row under Projects
-  click('#panel-pills [data-pill="projects"]');
+  click('#panel-pills [data-scope="projects"]');
   assert.equal(list.querySelectorAll('.lp-row.page').length, 0);
-  // a tap on Chats asks again
+  // a tap on All chats asks again
   const before = gets.filter(u => u === '/page-chats').length;
-  click('#panel-pills [data-pill="chats"]');
+  click('#panel-pills [data-scope="all"]');
   await tick();
   assert.equal(gets.filter(u => u === '/page-chats').length, before + 1);
   assert.equal(pageRows(list).length, 2);
@@ -1057,15 +1131,15 @@ test('a web-page chat read that fails keeps the rows already shown', dom, async 
   await tick();
   assert.equal(pageRows(list).length, 2);
   answer = { ok: false, error: 'no' };
-  click('#panel-pills [data-pill="projects"]');
-  click('#panel-pills [data-pill="chats"]');
+  click('#panel-pills [data-scope="projects"]');
+  click('#panel-pills [data-scope="all"]');
   await tick();
   assert.equal(C.state.pageChats.load, 'failed');
   assert.equal(pageRows(list).length, 2, 'still on screen');
   // more than are listed: says so, and where to look
   answer = PAGES({ total: 45 });
-  click('#panel-pills [data-pill="projects"]');
-  click('#panel-pills [data-pill="chats"]');
+  click('#panel-pills [data-scope="projects"]');
+  click('#panel-pills [data-scope="all"]');
   await tick();
   assert.equal(C.state.pageChats.load, 'ready');
   assert.match(list.textContent, /43 more\. Search finds them by name\./);
@@ -1090,7 +1164,7 @@ test('a web-page chat’s menu has one thing: Copy into the council', dom, async
   assert.equal(C.state.row.mode, 'resting');
   assert.deepEqual(asked(posts), [], 'not on the controller’s /panel path');
   const note = $('#panel-note');
-  assert.match(note.textContent, /Copied into Chats\./);
+  assert.match(note.textContent, /Copied into your chats\./);
   assert.equal(note.querySelector('[data-act="undo"]'), null);
   click('#panel-note [data-act="note-open"]');
   await tick();

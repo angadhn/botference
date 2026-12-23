@@ -1,59 +1,72 @@
-/* botference council — a chat-shaped frontend in the same design language as
-   the review pages (warm paper light / warm near-black dark, serif prose,
-   sans chrome). Tokens only: every component themes through these. */
-/* Palette: one warm clay family, three speaker identities that never collide
-   — Claude clay, Codex blue, you green — each with a light and a dark value
-   picked for contrast against its own surface rather than reused across both.
-   Type carries the same distinction: Claude speaks in the serif, Codex in the
-   grotesque, so a scroll past a screenful of prose still says who is talking.
-   Every component themes through these tokens; nothing hard-codes a colour. */
+/* botference council — the room where you, Claude and Codex talk.
+   Tokens only: every component themes through these; nothing hard-codes a
+   colour. A quiet neutral paper (light) and a soft graphite (dark); one teal
+   accent for the interface, which is also your own colour in the room; and
+   one identity per agent that never collides with it: Claude clay, Codex
+   blue. Type carries the same distinction: Claude speaks in the serif, Codex
+   in the grotesque, you and the chrome in the system sans. */
 :root {
-  --bg: #faf7f0; --fg: #2a2419; --heading: #1c1710; --muted: #786d5c;
-  --line: rgba(217, 119, 87, 0.22); --accent: #cf6640; --accent-hover: #b04f2e;
-  --card: #fffdf8; --card-line: #e6ddcd; --rail: #f3ecdf;
+  --bg: #f7f6f3; --fg: #24272c; --heading: #131518; --muted: #676c75;
+  --faint: #8d919a;
+  --line: rgba(31, 122, 114, .24); --accent: #1d746c; --accent-hover: #145a53;
+  --card: #ffffff; --card-line: #e3e1dc; --rail: #efeee9; --raise: #ffffff;
+  --hover: rgba(20, 24, 30, .05); --press: rgba(20, 24, 30, .09);
+  --code-bg: #f1f0ec; --code-fg: #24272c;
   --serif: "Iowan Old Style", "Source Serif Pro", Charter, "Apple Garamond",
     "Hoefler Text", Georgia, ui-serif, serif;
   --sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
-  --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  /* per-speaker type: kin to the plugin's, one serif voice and one sans */
+  --mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, monospace;
   --font-claude: var(--serif);
   --font-codex: "Avenir Next", "Segoe UI", Inter, "Helvetica Neue",
     ui-sans-serif, system-ui, sans-serif;
-  --claude: #c05c34; --codex: #2f6ea8; --you: #0f7f61; --gemini: #5b58d6;
+  --claude: #b4532a; --codex: #2b62ad; --you: #1d746c; --gemini: #5b58d6;
   --agent: #7a6a3f;
-  --bad: #b3403a; --ok: rgba(46, 160, 67, 0.75);
-  --shadow: 0 4px 14px rgba(0, 0, 0, .1);
+  --bad: #b3403a; --ok: #2f8a4c;
+  --shadow: 0 1px 2px rgba(20, 24, 30, .06), 0 6px 20px rgba(20, 24, 30, .07);
+  --shadow-lift: 0 2px 6px rgba(20, 24, 30, .08), 0 18px 48px rgba(20, 24, 30, .16);
+  --r-s: 8px; --r-m: 12px; --r-l: 20px;
+  --safe-top: env(safe-area-inset-top, 0px); --safe-bottom: env(safe-area-inset-bottom, 0px);
+  --safe-left: env(safe-area-inset-left, 0px); --safe-right: env(safe-area-inset-right, 0px);
   color-scheme: light;
 }
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
-    --bg: #17140f; --fg: #e9e0d2; --heading: #f7efe0; --muted: #a2977f;
-    --line: rgba(217, 119, 87, 0.2); --accent: #e0805e; --accent-hover: #ee9678;
-    --card: #221d16; --card-line: rgba(226, 190, 160, 0.16); --rail: #1d1913;
-    --claude: #e0805e; --codex: #6ba8e2; --you: #3ecfa0; --gemini: #9a92f2;
-    --agent: #c8b273;
-    --ok: rgba(63, 185, 80, 0.8); --shadow: 0 6px 20px rgba(0, 0, 0, .45);
+    --bg: #141518; --fg: #e2e3e6; --heading: #f4f4f6; --muted: #9a9ea7; --faint: #767a83;
+    --line: rgba(76, 193, 173, .26); --accent: #52c2ae; --accent-hover: #7fd6c6;
+    --card: #1d1f23; --card-line: #2d3036; --rail: #18191c; --raise: #24262b;
+    --hover: rgba(255, 255, 255, .05); --press: rgba(255, 255, 255, .09);
+    --code-bg: #101114; --code-fg: #dcdde1;
+    --claude: #e08a62; --codex: #79a8ea; --you: #52c2ae; --gemini: #9a92f2;
+    --agent: #c8b273; --ok: #5cc27a;
+    --shadow: 0 1px 2px rgba(0, 0, 0, .3), 0 8px 24px rgba(0, 0, 0, .35);
+    --shadow-lift: 0 2px 8px rgba(0, 0, 0, .4), 0 20px 56px rgba(0, 0, 0, .55);
     color-scheme: dark;
   }
 }
 /* explicit theme (segmented control stamps data-theme on <html>): overrides
    prefers-color-scheme in BOTH directions; absence of data-theme = system */
 :root[data-theme="light"] {
-  --bg: #faf7f0; --fg: #2a2419; --heading: #1c1710; --muted: #786d5c;
-  --line: rgba(217, 119, 87, 0.22); --accent: #cf6640; --accent-hover: #b04f2e;
-  --card: #fffdf8; --card-line: #e6ddcd; --rail: #f3ecdf;
-  --claude: #c05c34; --codex: #2f6ea8; --you: #0f7f61; --gemini: #5b58d6;
-  --agent: #7a6a3f;
-  --ok: rgba(46, 160, 67, 0.75); --shadow: 0 4px 14px rgba(0, 0, 0, .1);
+  --bg: #f7f6f3; --fg: #24272c; --heading: #131518; --muted: #676c75; --faint: #8d919a;
+  --line: rgba(31, 122, 114, .24); --accent: #1d746c; --accent-hover: #145a53;
+  --card: #ffffff; --card-line: #e3e1dc; --rail: #efeee9; --raise: #ffffff;
+  --hover: rgba(20, 24, 30, .05); --press: rgba(20, 24, 30, .09);
+  --code-bg: #f1f0ec; --code-fg: #24272c;
+  --claude: #b4532a; --codex: #2b62ad; --you: #1d746c; --gemini: #5b58d6;
+  --agent: #7a6a3f; --ok: #2f8a4c;
+  --shadow: 0 1px 2px rgba(20, 24, 30, .06), 0 6px 20px rgba(20, 24, 30, .07);
+  --shadow-lift: 0 2px 6px rgba(20, 24, 30, .08), 0 18px 48px rgba(20, 24, 30, .16);
   color-scheme: light;
 }
 :root[data-theme="dark"] {
-  --bg: #17140f; --fg: #e9e0d2; --heading: #f7efe0; --muted: #a2977f;
-  --line: rgba(217, 119, 87, 0.2); --accent: #e0805e; --accent-hover: #ee9678;
-  --card: #221d16; --card-line: rgba(226, 190, 160, 0.16); --rail: #1d1913;
-  --claude: #e0805e; --codex: #6ba8e2; --you: #3ecfa0; --gemini: #9a92f2;
-    --agent: #c8b273;
-  --ok: rgba(63, 185, 80, 0.8); --shadow: 0 6px 20px rgba(0, 0, 0, .45);
+  --bg: #141518; --fg: #e2e3e6; --heading: #f4f4f6; --muted: #9a9ea7; --faint: #767a83;
+  --line: rgba(76, 193, 173, .26); --accent: #52c2ae; --accent-hover: #7fd6c6;
+  --card: #1d1f23; --card-line: #2d3036; --rail: #18191c; --raise: #24262b;
+  --hover: rgba(255, 255, 255, .05); --press: rgba(255, 255, 255, .09);
+  --code-bg: #101114; --code-fg: #dcdde1;
+  --claude: #e08a62; --codex: #79a8ea; --you: #52c2ae; --gemini: #9a92f2;
+  --agent: #c8b273; --ok: #5cc27a;
+  --shadow: 0 1px 2px rgba(0, 0, 0, .3), 0 8px 24px rgba(0, 0, 0, .35);
+  --shadow-lift: 0 2px 8px rgba(0, 0, 0, .4), 0 20px 56px rgba(0, 0, 0, .55);
   color-scheme: dark;
 }
 
@@ -769,7 +782,7 @@ main { position: relative }
 .warn-badge { color: var(--bad); font-size: .8em; line-height: 1 }
 
 /* ── agents panel: right rail on wide desktop, right slide-over otherwise ── */
-#agents-body { display: flex; flex-direction: column; gap: .8rem }
+#agents-body { display: flex; flex-direction: column; gap: 1rem }
 .chip-label { font: .66rem var(--sans); text-transform: uppercase;
   letter-spacing: .06em; color: var(--muted) }
 #agent-cards { display: flex; flex-direction: column; gap: .7rem }
@@ -945,17 +958,15 @@ a.art-name:hover { text-decoration: underline }
   text-transform: uppercase; letter-spacing: .06em; color: var(--muted) }
 .task-mirror-head:hover { color: var(--accent) }
 .task-mirror-none { margin: .2rem 0 0; color: var(--muted) }
-/* the one badge on the page, asked for by name: a red dot with how many task
-   items changed since the owner last had the panel open on the tasks */
-.task-dot { display: inline-flex; align-items: center; justify-content: center;
-  min-width: 16px; height: 16px; padding: 0 4px; border-radius: 999px; box-sizing: border-box;
-  background: #d23a3a; color: #fff; font: 700 .62rem/1 var(--sans); letter-spacing: 0;
-  text-transform: none; vertical-align: middle }
+/* how many task items changed since the owner last had the panel open on
+   the tasks (asked for by name): a quiet bracketed number, never a badge */
+.task-dot { display: inline; margin-left: .25rem; padding: 0; background: none;
+  color: var(--accent); font: 600 .72rem/1 var(--sans); letter-spacing: 0;
+  text-transform: none; font-variant-numeric: tabular-nums }
 .task-dot[hidden] { display: none }
 #agents-toggle { position: relative }
-#agents-toggle .task-dot { position: absolute; top: 1px; right: -2px;
-  box-shadow: 0 0 0 2px var(--bg) }
-.ap-viewpill .task-dot { margin-left: .35rem; position: relative; top: -1px }
+#agents-toggle .task-dot { position: absolute; top: 2px; right: -4px; font-size: .66rem }
+.ap-viewpill .task-dot { margin-left: .2rem }
 .ap-top { display: flex; align-items: flex-start; gap: .5rem; margin: 0 0 .9rem }
 .ap-top .ap-viewpill { margin: 0; flex: 1; width: auto }
 #agents-close { flex: none; border: 0; background: none; color: var(--muted);
@@ -1296,3 +1307,372 @@ body.agents-open #agents-panel { transform: translateX(0) }
 .replies.runner-pair .pair-col[data-who="claude"] { border-top: 2px solid color-mix(in srgb, var(--claude) 60%, transparent); padding-top: .4rem }
 .replies.runner-pair .pair-col[data-who="codex"] { border-top: 2px solid color-mix(in srgb, var(--codex) 60%, transparent); padding-top: .4rem }
 .ps-lanes:has(.ps-lane:only-child) { grid-template-columns: minmax(0, 1fr) }
+
+/* ═════════════════════════════════════════════════════════════════════════
+   The room, drawn again. Everything above still holds; what follows sets the
+   type scale, the hierarchy of voices, the header, the chat list, the
+   composer and the panel. Breakpoints: a phone (<= 900px) gets the lists as
+   a full-height drawer and the panel as a bottom sheet; a wide screen (>=
+   1101px) keeps both rails open beside the chat.
+   ═════════════════════════════════════════════════════════════════════════ */
+
+body { font: 16px/1.6 var(--sans); -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility; -webkit-text-size-adjust: 100% }
+button { border-radius: var(--r-s) }
+button:hover { border-color: color-mix(in srgb, var(--accent) 60%, var(--card-line)); color: var(--fg) }
+button:focus-visible, a:focus-visible, textarea:focus-visible, input:focus-visible,
+select:focus-visible, [tabindex]:focus-visible {
+  outline: 2px solid var(--accent); outline-offset: 2px; border-radius: var(--r-s) }
+::selection { background: color-mix(in srgb, var(--accent) 24%, transparent) }
+code { background: var(--code-bg); border: 1px solid var(--card-line); padding: .06em .32em;
+  border-radius: 5px; font-size: .86em }
+
+/* ── the header: menu, the chat's name and where it lives, the voices ── */
+#top { gap: .35rem; min-height: 56px; padding: calc(.4rem + var(--safe-top)) .6rem .4rem;
+  border-bottom: 1px solid var(--card-line); background: var(--bg) }
+#burger, #agents-toggle, #top-new { flex: none; width: 40px; height: 40px; min-height: 40px;
+  padding: 0; display: inline-flex; align-items: center; justify-content: center;
+  border: 0; border-radius: 10px; background: none; color: var(--muted) }
+#burger:hover, #agents-toggle:hover, #top-new:hover { background: var(--hover); color: var(--fg) }
+#top-new svg { width: 19px; height: 19px; display: block }
+#statusbar { gap: .6rem; align-items: center; font: .8rem var(--sans) }
+#st-open { flex: 1 1 auto; min-width: 0; max-width: 100%; display: flex; flex-direction: column;
+  align-items: flex-start; gap: 0; padding: .2rem .55rem; border: 0; border-radius: 10px;
+  background: none; text-align: left; color: var(--fg); cursor: pointer }
+#st-open:hover { background: var(--hover); color: var(--fg) }
+#st-title { display: block; max-width: 100%; font: 600 .95rem/1.3 var(--sans); color: var(--heading);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex: none }
+#st-title:empty::before { content: "New chat"; color: var(--muted); font-weight: 500 }
+#st-line { display: flex; align-items: center; gap: .5rem; max-width: 100%; min-width: 0;
+  font: .74rem/1.35 var(--sans); color: var(--muted); white-space: nowrap }
+#st-where { display: inline-flex; align-items: center; gap: .35rem; min-width: 0;
+  overflow: hidden; text-overflow: ellipsis }
+#st-where::before { content: ""; flex: none; width: 7px; height: 7px; border-radius: 50%;
+  background: hsl(var(--hue, 0) 52% 52%) }
+#st-where[hidden] { display: none }
+#st-conn { flex: none; display: inline-flex; align-items: center; gap: .3rem }
+#st-conn.ok { color: var(--ok) }
+#st-ctx { flex: none; font: .72rem var(--sans); color: var(--faint); font-variant-numeric: tabular-nums }
+#avatars { gap: .15rem; margin: 0 .25rem }
+.avatar-ring { width: 30px; height: 30px; padding: 2px; opacity: .55 }
+#help-btn { width: 40px; height: 40px; border: 0; background: none; color: var(--muted);
+  font: 600 .95rem var(--sans); border-radius: 10px }
+#help-btn:hover { background: var(--hover); color: var(--fg) }
+
+/* ── the transcript: one reading column, voices told apart by type ── */
+.chat-col { max-width: 46rem; padding: 0 1.5rem }
+#transcript { padding-top: 1.4rem; padding-bottom: 1.6rem; gap: 1.6rem }
+/* a long chat: what is off screen is not laid out until it comes near */
+#transcript > .msg:not(.streaming):not(:nth-last-child(-n+12)) {
+  content-visibility: auto; contain-intrinsic-size: auto 240px }
+#empty { margin-top: 20vh }
+#empty h1 { font: 400 1.85rem/1.25 var(--serif); letter-spacing: -.01em }
+#empty p { font: .92rem/1.7 var(--sans); color: var(--muted) }
+#empty code { font-size: .82em }
+
+/* the agents: no bubble; a small signature line over the prose */
+.msg.claude, .msg.codex { border-left: 0; border-radius: 0; padding: 0; background: none }
+.msg .who { gap: .5rem; margin-bottom: .45rem; font: 600 .84rem/1.2 var(--sans);
+  text-transform: none; letter-spacing: 0; color: var(--heading) }
+.msg.claude > .who, .msg.codex > .who { color: color-mix(in srgb, var(--author) 82%, var(--heading)) }
+.msg .who .avatar { width: 22px; height: 22px }
+.msg .body { font: 1.04rem/1.72 var(--serif); color: var(--fg) }
+.msg.claude .body { font-family: var(--font-claude); font-size: 1.06rem }
+.msg.codex .body { font-family: var(--font-codex); font-size: .99rem; line-height: 1.7 }
+.md-p { margin: 0 0 .85rem }
+.md-list { margin: .3rem 0 .9rem; padding-left: 1.4rem }
+.md-list li { margin: .3rem 0; padding-left: .15rem }
+.md-h { margin: 1.5rem 0 .5rem; font: 650 .78rem/1.4 var(--sans); letter-spacing: .06em;
+  text-transform: uppercase; color: var(--heading) }
+.md-h1, .md-h2 { font: 650 1.16rem/1.35 var(--sans); letter-spacing: -.005em; text-transform: none }
+.md-h3 { font: 650 1rem/1.4 var(--sans); text-transform: none; letter-spacing: 0 }
+.msg .body > .md-h:first-child { margin-top: .2rem }
+
+/* code: its own quiet surface, the language named, one tap to copy */
+.msg .body pre { position: relative; margin: .9rem 0; padding: 2.1rem 1rem .9rem;
+  font: .84rem/1.6 var(--mono); color: var(--code-fg); background: var(--code-bg);
+  border: 1px solid var(--card-line); border-radius: var(--r-m); tab-size: 4 }
+.msg .body pre::before { content: attr(data-lang); position: absolute; top: .55rem; left: 1rem;
+  font: 500 .7rem/1 var(--sans); color: var(--muted); text-transform: lowercase }
+.msg .body pre:not([data-lang])::before { content: "code" }
+.pre-copy { position: absolute; top: .3rem; right: .35rem; min-height: 28px; padding: 0 .55rem;
+  border: 0; border-radius: 7px; background: none; color: var(--muted);
+  font: 500 .72rem var(--sans) }
+.pre-copy::after { content: "Copy" }
+.pre-copy:hover { background: var(--hover); color: var(--fg) }
+/* tables: hairlines, numbers lined up, a header that stays put while it scrolls */
+.msg .body .tbl-wrap { margin: .9rem 0; border: 1px solid var(--card-line); border-radius: var(--r-m) }
+.msg .body table { width: 100%; font: .86rem/1.5 var(--sans); font-variant-numeric: tabular-nums }
+.msg .body th, .msg .body td { border: 0; border-bottom: 1px solid var(--card-line); padding: .5rem .8rem }
+.msg .body tr:last-child td { border-bottom: 0 }
+.msg .body th { background: var(--rail); font-weight: 600; font-size: .8rem; color: var(--muted) }
+/* drafts handed over */
+.msg .body blockquote { background: var(--rail); border: 0; border-left: 3px solid var(--line);
+  border-radius: 0 var(--r-m) var(--r-m) 0 }
+.bq-copy { border: 0; background: none }
+.bq-copy:hover { background: var(--hover); color: var(--fg) }
+
+/* you: one soft bubble on the right, in your own ink */
+.msg.user { max-width: min(85%, 36rem); padding: .65rem 1.05rem; border: 0;
+  border-radius: 20px 20px 6px 20px;
+  background: color-mix(in srgb, var(--you) 10%, var(--card));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--you) 18%, transparent) }
+.msg.user .body { font: 1rem/1.6 var(--sans); color: var(--heading) }
+.msg.user > .who { display: none }
+.msg.user { position: relative }
+.msg.user .msg-acts { position: absolute; right: .2rem; top: 100%; margin-top: .15rem }
+:is(.msg.claude, .msg.codex) > .who > span:not(.avatar):not(.vbadge) { text-transform: capitalize }
+
+/* system notes: small, centred, between hairlines — never a voice */
+.msg.system:not(.block) { display: flex; align-items: center; gap: .8rem; width: 100%;
+  font: .78rem/1.5 var(--sans); color: var(--faint) }
+.msg.system:not(.block)::before, .msg.system:not(.block)::after { content: ""; flex: 1;
+  height: 1px; background: var(--card-line) }
+.msg.system:not(.block) .body { flex: 0 1 auto; max-width: 80%; text-align: center }
+.msg.system:not(.block) .msg-acts { display: none }
+.msg.system.block { border-radius: var(--r-m) }
+
+/* message actions: quiet, out of the reading line */
+.msg-acts { margin-top: .4rem; gap: .15rem }
+.msg-copy { min-height: 30px; padding: .2rem .45rem; color: var(--faint) }
+.msg-copy:hover { background: var(--hover); color: var(--fg) }
+
+/* the live caret: a soft bar in the speaker's colour */
+.msg.streaming .body > :last-child::after, .msg.streaming .body:empty::after {
+  content: ""; display: inline-block; width: .5em; height: 1.05em; margin-left: .12em;
+  vertical-align: -.16em; border-radius: 2px; background: var(--author, var(--accent));
+  opacity: .7; animation: blink 1.1s steps(1) infinite }
+
+/* build agents: a card under the message that called it */
+.replies { margin: .8rem 0 .2rem; padding-left: 0; border-left: 0; gap: .6rem }
+.msg.agent { border: 1px solid var(--card-line); border-radius: var(--r-m);
+  padding: .7rem .9rem .6rem; background: var(--card); box-shadow: var(--shadow) }
+.msg.agent::before { content: ""; position: absolute; left: -1px; top: .9rem; bottom: .9rem; width: 3px;
+  border-radius: 0 3px 3px 0; background: color-mix(in srgb, var(--agent) 75%, transparent) }
+.msg.agent.working::before { background: var(--accent) }
+.msg.agent.failed::before, .msg.agent.timeout::before { background: var(--bad) }
+.msg.agent .agent-head { font: 600 .76rem/1.5 var(--sans); color: var(--heading); gap: .25rem .4rem }
+.msg.agent .agent-kind { font-size: .66rem; color: var(--agent) }
+.msg.agent .agent-status { padding: 0 .45rem; border-radius: 999px; background: var(--rail);
+  font-size: .7rem; line-height: 1.6 }
+.msg.agent .agent-status.done { color: var(--ok); background: color-mix(in srgb, var(--ok) 12%, transparent) }
+.msg.agent .agent-status.working { color: var(--accent); background: color-mix(in srgb, var(--accent) 12%, transparent) }
+.msg.agent .agent-status.failed, .msg.agent .agent-status.timeout {
+  background: color-mix(in srgb, var(--bad) 12%, transparent) }
+.msg.agent .body, .msg.claude .msg.agent .body, .msg.codex .msg.agent .body {
+  font: .96rem/1.65 var(--serif) }
+.summon-row { border-radius: var(--r-s); border: 1px solid var(--card-line);
+  border-left: 3px solid color-mix(in srgb, var(--agent) 70%, transparent); background: var(--card);
+  padding: .55rem .75rem; min-height: 44px; align-items: center }
+.summon-row:hover { background: var(--hover) }
+.msg.card, .msg.lane { border-radius: var(--r-m); box-shadow: var(--shadow) }
+.tools { border-left-color: var(--card-line) }
+
+/* ── the composer: a floating card, within a thumb's reach ── */
+#composer { padding: .2rem 0 calc(.75rem + var(--safe-bottom));
+  background: linear-gradient(to top, var(--bg) 62%, color-mix(in srgb, var(--bg) 0%, transparent)) }
+.composer-box { border-radius: 24px; border-color: var(--card-line); background: var(--raise);
+  box-shadow: var(--shadow) }
+.composer-box:focus-within { border-color: color-mix(in srgb, var(--accent) 45%, var(--card-line));
+  box-shadow: var(--shadow), 0 0 0 3px color-mix(in srgb, var(--accent) 12%, transparent) }
+#route-row { gap: .3rem; padding: .6rem .9rem 0 }
+#route-row .rpill { font: 500 .76rem/1 var(--sans); padding: .42rem .7rem; min-height: 30px;
+  border-color: transparent; background: var(--rail); color: var(--muted) }
+#route-row .rpill:hover { color: var(--fg); background: var(--press) }
+#route-row .rpill.on { background: color-mix(in srgb, var(--accent) 14%, transparent);
+  border-color: transparent; color: var(--accent); font-weight: 600 }
+#input { padding: .7rem 1.1rem .35rem; font: 16px/1.55 var(--sans); max-height: 40dvh }
+.composer-row { gap: .35rem; padding: .2rem .5rem .55rem .6rem }
+#attach, #mic, #send { width: 38px; height: 38px; border: 0 }
+#attach, #mic { background: none }
+#attach:hover, #mic:hover { background: var(--hover); color: var(--fg) }
+#send { background: var(--accent); color: var(--bg) }
+#send:hover:not(:disabled) { background: var(--accent-hover); color: var(--bg) }
+#send:disabled { background: var(--press); color: var(--faint) }
+#stop { display: inline-flex; align-items: center; gap: .4rem; min-height: 36px; padding: 0 .85rem;
+  border: 1px solid var(--card-line); border-radius: 999px; background: var(--card);
+  color: var(--fg); font: 600 .78rem var(--sans) }
+#stop[hidden] { display: none }
+#stop:hover { color: var(--bad); border-color: var(--bad); background: var(--card) }
+.stop-sq { width: 9px; height: 9px; border-radius: 2px; background: currentColor }
+.dict-engine { border: 0; background: var(--rail); border-radius: 999px; padding: .3rem .6rem;
+  height: 30px; color: var(--muted) }
+.composer-hint { font: .72rem var(--sans); color: var(--faint) }
+#complete { border-radius: 14px; box-shadow: var(--shadow-lift); padding: .3rem }
+#complete .opt { border-radius: 9px; min-height: 42px }
+#complete .opt.sel, #complete .opt:hover { background: var(--hover) }
+#complete .opt.sel { box-shadow: inset 2px 0 0 var(--accent) }
+
+#jump { display: inline-flex; align-items: center; gap: .35rem; min-height: 36px;
+  padding: 0 .9rem 0 .7rem; border: 1px solid var(--card-line); border-radius: 999px;
+  background: var(--raise); color: var(--fg); font: 500 .78rem var(--sans);
+  box-shadow: var(--shadow) }
+#jump[hidden] { display: none }
+#jump svg { width: 15px; height: 15px }
+#sync { top: calc(64px + var(--safe-top)); background: var(--raise) }
+#toast { border-radius: 999px; box-shadow: var(--shadow-lift) }
+
+/* ── the chat list ── */
+#side { width: 288px; background: var(--rail); border-right: 1px solid var(--card-line) }
+body.side-collapsed #side { margin-left: -288px }
+#side.lp { --row: 40px; --lp-text: .88rem; --lp-small: .74rem; --lp-label: .72rem; --lp-gut: .7rem }
+.side-head { padding: calc(.8rem + var(--safe-top)) .7rem .5rem 1rem; min-height: 52px }
+.brand { display: inline-flex; align-items: center; gap: .55rem; font: 650 .98rem var(--sans);
+  letter-spacing: -.005em }
+.brand-mark { width: 22px; height: 22px; border-radius: 6px; display: block }
+.lp-new { margin: .1rem var(--lp-gut) .45rem; min-height: 40px; border: 1px solid var(--card-line);
+  border-radius: 10px; background: var(--card); color: var(--heading); font-weight: 600;
+  box-shadow: 0 1px 1px rgba(0, 0, 0, .03) }
+.lp-new:hover { background: var(--card); color: var(--heading); border-color: color-mix(in srgb, var(--accent) 50%, var(--card-line)) }
+.lp-new svg { color: var(--accent) }
+.lp-search { border: 0; background: var(--press); min-height: 38px; border-radius: 10px;
+  margin-bottom: .55rem }
+.lp-search:focus-within { background: var(--card); box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 45%, transparent) }
+.lp-kbd { flex: none; padding: .05rem .35rem; border: 1px solid var(--card-line); border-radius: 5px;
+  font: .66rem var(--sans); color: var(--faint); background: var(--card) }
+.lp-search:focus-within .lp-kbd, .lp-search:has(#panel-search-x:not([hidden])) .lp-kbd { display: none }
+@media (hover: none) { .lp-kbd { display: none } }
+/* the scope chips: every chat, a project, the projects */
+.lp-scopes { display: flex; gap: .3rem; flex: none; margin: 0 0 .3rem; padding: 0 var(--lp-gut) .25rem;
+  overflow-x: auto; scrollbar-width: none; scroll-padding: 0 var(--lp-gut);
+  -webkit-mask-image: linear-gradient(90deg, #000 calc(100% - 1.2rem), transparent);
+  mask-image: linear-gradient(90deg, #000 calc(100% - 1.2rem), transparent) }
+.lp-scopes::-webkit-scrollbar { display: none }
+.scope { flex: none; display: inline-flex; align-items: center; gap: .35rem; max-width: 11rem;
+  min-height: 30px; padding: 0 .7rem; border: 1px solid var(--card-line); border-radius: 999px;
+  background: none; color: var(--muted); font: 500 .76rem var(--sans); white-space: nowrap }
+.scope span:last-child { overflow: hidden; text-overflow: ellipsis }
+.scope:hover { color: var(--fg); background: var(--hover) }
+.scope.on { background: var(--heading); border-color: var(--heading); color: var(--bg) }
+.scope.on:hover { color: var(--bg); background: var(--heading) }
+.lp-dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: hsl(var(--hue, 0) 52% 52%) }
+.lp-list { padding: .1rem .45rem 1rem }
+.lp-label { padding: 1rem .6rem .3rem; font: 600 .72rem var(--sans); letter-spacing: .01em; color: var(--faint) }
+.lp-label:first-child { padding-top: .35rem }
+/* a chat row: its title, then where it lives and when it last moved */
+.lp-row { min-height: 52px; padding: 0 .15rem 0 .6rem; border-radius: 10px; gap: .2rem }
+.lp-row:hover { background: var(--hover) }
+.lp-row .t { display: flex; flex-direction: column; justify-content: center; gap: .1rem; padding: .35rem 0;
+  white-space: normal; overflow: hidden }
+.lp-title { display: block; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  font: 500 var(--lp-text)/1.3 var(--sans); color: var(--fg) }
+.lp-meta { display: flex; align-items: center; gap: .45rem; min-width: 0;
+  font: var(--lp-small)/1.3 var(--sans); color: var(--faint); white-space: nowrap }
+.lp-row .lp-meta .when { padding: 0; font-size: inherit; color: inherit }
+.lp-tag { display: inline-flex; align-items: center; gap: .3rem; max-width: 70%; min-width: 0;
+  color: var(--muted); font-size: inherit }
+.lp-tag::before { content: ""; flex: none; width: 7px; height: 7px; border-radius: 50%;
+  background: hsl(var(--hue, 0) 52% 52%) }
+.lp-row.active { background: var(--card); box-shadow: 0 0 0 1px var(--card-line), 0 1px 2px rgba(0, 0, 0, .04);
+  font-weight: inherit }
+.lp-row.active .lp-title { font-weight: 650; color: var(--heading) }
+.lp-row.page .t { flex-direction: row; align-items: center }
+@media (hover: hover) and (min-width: 901px) {
+  .lp-row:hover .lp-meta .when, .lp-row:focus-within .lp-meta .when { display: inline }
+}
+.lp-proj { min-height: 56px; border-radius: 10px; gap: .65rem }
+.lp-proj:hover { background: var(--hover) }
+.lp-ptitle { padding: .45rem .1rem .1rem .6rem; gap: .5rem }
+.lp-ptitle b { font: 650 1.02rem/1.3 var(--sans) }
+.lp-pmeta { padding: 0 .6rem .4rem; font: var(--lp-small) var(--sans); color: var(--faint) }
+.lp-quiet { color: var(--accent); font-weight: 500 }
+.lp-foot { border-top: 1px solid var(--card-line); padding-bottom: calc(.3rem + var(--safe-bottom)) }
+.row-menu { border-radius: var(--r-m); box-shadow: var(--shadow-lift); padding: .3rem }
+.lp-note { border-radius: var(--r-m) }
+
+/* ── the panel: tasks, artifacts, agents ── */
+#agents-panel { background: var(--rail); padding: calc(.9rem + var(--safe-top)) 1rem calc(1rem + var(--safe-bottom)) }
+.ap-grab { display: none }
+.ap-viewpill { border: 0; background: var(--press); border-radius: 10px; padding: 3px }
+.ap-viewpill .seg-btn { font: 600 .8rem var(--sans); text-transform: none; letter-spacing: 0;
+  padding: .45rem 0; min-height: 34px; border-radius: 8px; color: var(--muted) }
+.ap-viewpill .seg-btn + .seg-btn { border-left: 0 }
+.ap-viewpill .seg-btn.on { background: var(--card); color: var(--heading);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, .08), 0 0 0 1px var(--card-line) }
+.agent-card, .bill-row, #tasks-body, #artifacts-body, #ptasks-body { border-radius: var(--r-m);
+  border-color: var(--card-line) }
+.agent-card { padding: .8rem .85rem; gap: .55rem }
+.ac-name, .bill-name { font-size: .86rem }
+.chip-label { font: 600 .7rem var(--sans); letter-spacing: .04em }
+.ms-select { min-height: 36px; border-radius: 8px; font-size: .8rem }
+.ac-pick > span { font-size: .68rem; text-transform: none; letter-spacing: 0; width: 3.2rem }
+.ac-gauge { height: 5px; border: 0; background: var(--press) }
+#tasks-body, #artifacts-body { font-size: .84rem }
+.art-row { padding: .5rem 0 }
+.seg { border-radius: 9px }
+.seg-btn.on { background: color-mix(in srgb, var(--accent) 14%, var(--card)); color: var(--accent) }
+
+/* ── a wide screen: both rails stay; the chat sits between them ── */
+@media (min-width: 1101px) {
+  #agents-panel { width: 300px; border-left: 1px solid var(--card-line) }
+}
+
+/* ── a tablet or a phone: the list is a drawer, the panel a bottom sheet ── */
+@media (max-width: 1100px) {
+  #agents-panel { inset: auto 0 0 0; width: auto; max-height: min(86dvh, 52rem);
+    border-left: 0; border-top: 1px solid var(--card-line); border-radius: 20px 20px 0 0;
+    padding-top: .4rem; transform: translateY(102%); transition: transform .24s cubic-bezier(.2, .8, .2, 1);
+    box-shadow: var(--shadow-lift); overscroll-behavior: contain }
+  body.agents-open #agents-panel { transform: translateY(0) }
+  .ap-grab { display: block; width: 38px; height: 5px; margin: .1rem auto .7rem; border-radius: 3px;
+    background: var(--card-line) }
+  .ap-top { position: sticky; top: -.4rem; z-index: 2; margin: 0 -1rem .9rem; padding: .3rem 1rem .5rem;
+    background: var(--rail) }
+}
+@media (min-width: 701px) and (max-width: 1100px) {
+  #agents-panel { left: auto; right: 1rem; width: min(440px, calc(100vw - 2rem)); bottom: 0 }
+}
+@media (max-width: 900px) {
+  #side { width: min(92vw, 380px); box-shadow: var(--shadow-lift); transition: transform .24s cubic-bezier(.2, .8, .2, 1) }
+  #side.lp { --row: 46px; --lp-text: .98rem; --lp-small: .8rem; --lp-gut: 1rem }
+  /* one-thumb reach: the search and New chat sit at the bottom of the drawer */
+  #side { display: flex; flex-direction: column }
+  #side > .side-head { order: 0 }
+  #side > .lp-scopes { order: 1; padding-top: .1rem }
+  #side > .lp-list { order: 2 }
+  #side > .lp-note { order: 3 }
+  #side > .lp-search { order: 4; margin: .55rem var(--lp-gut) .5rem; min-height: 46px }
+  #side > .lp-new { order: 5; margin: 0 var(--lp-gut) .55rem; min-height: 48px; justify-content: center;
+    background: var(--heading); color: var(--bg); border-color: var(--heading) }
+  #side > .lp-new svg { color: var(--bg) }
+  #side > .lp-new:hover { color: var(--bg); background: var(--heading) }
+  #side > .lp-foot { order: 6 }
+  .lp-row { min-height: 58px }
+  .scope { min-height: 36px; padding: 0 .85rem; font-size: .84rem }
+  .lp-label { padding-top: 1.1rem }
+  .chat-col { padding: 0 1rem }
+  #transcript { gap: 1.4rem }
+  .msg.claude .body { font-size: 1.04rem }
+  .msg.codex .body { font-size: .98rem }
+  .msg.user { max-width: 88% }
+  .msg .body pre { margin-left: -.35rem; margin-right: -.35rem; font-size: .8rem }
+  #top { padding-left: .35rem; padding-right: .35rem; gap: .1rem }
+  #avatars { display: none }
+  #st-open { padding: .15rem .35rem }
+  #jump { bottom: calc(8.2rem + var(--safe-bottom)) }
+  #composer { padding-bottom: calc(.5rem + var(--safe-bottom)) }
+  .composer-box { border-radius: 22px }
+  #route-row { padding: .55rem .75rem 0 }
+  #route-row .rpill { min-height: 32px; padding: .45rem .8rem }
+  #attach, #mic, #send { width: 42px; height: 42px }
+  #send svg, #attach svg, #mic svg { width: 19px; height: 19px }
+}
+/* the keyboard is up (a short viewport): the composer keeps its words and
+   loses its chrome, so the reply being read stays on screen */
+@media (max-width: 900px) and (max-height: 560px) {
+  #route-row { padding-top: .35rem }
+  #route-row .rpill { min-height: 28px; padding: .3rem .65rem }
+  #input { padding-top: .45rem; max-height: 6.5rem }
+  #composer { padding-bottom: .35rem }
+  #top { min-height: 48px; padding-top: .2rem; padding-bottom: .2rem }
+  #st-line { display: none }
+}
+@media (prefers-reduced-motion: reduce) {
+  #agents-panel, #side { transition: none }
+}
+@media (forced-colors: active) {
+  .scope.on, .lp-row.active { outline: 2px solid CanvasText }
+}
+.msg .body pre code { border: 0; background: none; padding: 0; font-size: inherit; border-radius: 0 }
+.lp-search input:focus-visible { outline: none }
+#complete .opt code, #help-pop .help-row code { border: 0 }

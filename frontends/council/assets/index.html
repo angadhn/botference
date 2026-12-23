@@ -22,29 +22,28 @@
 
 <aside id="side" class="lp" aria-label="chats and projects">
   <div class="side-head">
-    <span class="brand">botference <em>council</em></span>
+    <span class="brand"><img class="brand-mark" src="/assets/icon.svg" alt="" width="22" height="22">Council</span>
     <button id="side-close" aria-label="close the panel">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>
     </button>
   </div>
   <!-- the one way to start a chat: loose from the lists, "in <project>" from inside one -->
   <button id="new-chat" class="lp-new" type="button">
-    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h8"/><path d="M16.4 3.6a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>
     <span id="new-chat-label">New chat</span>
   </button>
   <div class="lp-search">
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.5 4.5"/></svg>
     <input id="panel-search" type="text" autocomplete="off" spellcheck="false"
-      enterkeyhint="search" placeholder="Search all chats" aria-label="search all chats by title">
+      enterkeyhint="search" placeholder="Find a chat" aria-label="find a chat by its title, in any project">
+    <kbd class="lp-kbd" aria-hidden="true">⌘K</kbd>
     <button id="panel-search-x" type="button" data-act="search-x" aria-label="close search" hidden>
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>
     </button>
   </div>
-  <div id="panel-pills" class="seg lp-pills" role="tablist" aria-label="which list">
-    <button class="seg-btn" type="button" role="tab" data-act="pill" data-pill="chats">Chats</button>
-    <button class="seg-btn" type="button" role="tab" data-act="pill" data-pill="projects">Projects</button>
-  </div>
-  <nav id="projects" class="lp-list" aria-label="chats and projects"></nav>
+  <!-- the scope: every chat, or one project's; drawn by renderScopes -->
+  <div id="panel-pills" class="lp-scopes" role="tablist" aria-label="which chats to list"></div>
+  <nav id="projects" class="lp-list" aria-label="chats"></nav>
   <!-- what just happened, with a way back: "Moved to <project>. Undo" -->
   <div id="panel-note" class="lp-note" role="status" hidden></div>
   <div class="lp-foot">
@@ -67,17 +66,24 @@
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
     </button>
     <div id="statusbar" aria-live="polite">
-      <span id="st-conn" class="conn">connecting…</span>
-      <span id="st-title" title="this chat"></span>
+      <!-- the chat's name and where it is filed; a tap opens the list of chats -->
+      <button id="st-open" type="button" aria-label="this chat — open the list of chats">
+        <span id="st-title" title="this chat"></span>
+        <span id="st-line"><span id="st-where" hidden></span><span id="st-conn" class="conn">connecting…</span></span>
+      </button>
       <span id="st-ctx" title="context occupancy — details in the agents panel"></span>
     </div>
     <div id="avatars" aria-label="participants"></div>
     <!-- the /help popup: what can be typed here, one line each -->
+    <button id="top-new" type="button" aria-label="new chat" title="New chat">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h8"/><path d="M16.4 3.6a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>
+    </button>
     <button id="help-btn" type="button" aria-label="commands" title="Commands you can type (/help)">?</button>
     <!-- narrow screens: opens the agents panel as a right-side drawer -->
     <button id="agents-toggle" aria-label="open agents panel" aria-expanded="false">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12h4l2.5-7 4 14 2.5-7h5"/></svg>
-      <!-- how many task items changed since the panel was last open; the only counter on the page -->
+      <!-- how many task items changed since the panel was last open, as a quiet
+           bracketed number (the owner asked for it by name) -->
       <span class="task-dot" hidden aria-hidden="true"></span>
     </button>
   </header>
@@ -95,10 +101,10 @@
   <div id="chat" tabindex="-1">
     <div id="empty">
       <div class="empty-marks" aria-hidden="true"></div>
-      <h1>Let a chat begin.</h1>
-      <p>You, Claude, and Codex in one room.<br>
-      Plain text goes to <code>@all</code> — or address <code>@claude</code>,
-      <code>@codex</code>, or type <code>/</code> for commands.</p>
+      <h1>What shall we think about?</h1>
+      <p>You, Claude and Codex in one room. A plain message goes to both;
+      start with <code>@claude</code> or <code>@codex</code> to ask one,
+      or type <code>/</code> for commands.</p>
     </div>
     <div id="transcript" class="chat-col" aria-live="polite"></div>
   </div>
@@ -106,7 +112,9 @@
   <div id="detail-scrim" hidden></div>
   <div id="detail" role="dialog" aria-label="build agent brief" tabindex="-1" hidden></div>
 
-  <button id="jump" hidden>↓ latest</button>
+  <button id="jump" hidden aria-label="jump to the latest message">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14M5.5 12.5 12 19l6.5-6.5"/></svg><span>Latest</span>
+  </button>
   <div id="sync" hidden>syncing…</div>
   <div id="toast" role="status" aria-live="polite" hidden></div>
 
@@ -146,7 +154,7 @@
           <button id="mic" type="button" aria-label="dictate" title="tap to dictate — tap again to stop" hidden>
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="2.5" width="6" height="11.5" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21M8.5 21h7"/></svg>
           </button>
-          <button id="stop" hidden>◼ stop</button>
+          <button id="stop" hidden aria-label="stop the answer"><span class="stop-sq" aria-hidden="true"></span>Stop</button>
           <span class="composer-hint">Enter for a new line · Shift+Enter or ⌘Enter to send</span>
           <button id="send" aria-label="send" disabled>
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5M5.5 11.5 12 5l6.5 6.5"/></svg>
@@ -164,11 +172,12 @@
     <!-- one panel, two views: the pill swaps between the chat's task list and
          the agents' setup (cards, relay, billing, facts) — both were one long
          scroll and neither read well for it -->
+    <div class="ap-grab" aria-hidden="true"></div>
     <div class="ap-top">
       <div class="seg ap-viewpill" role="group" aria-label="panel view">
-        <button class="seg-btn" data-apview="tasks" aria-pressed="false">tasks<span class="task-dot" hidden aria-hidden="true"></span></button>
-        <button class="seg-btn" data-apview="artifacts" aria-pressed="false">artifacts</button>
-        <button class="seg-btn on" data-apview="agents" aria-pressed="true">agents</button>
+        <button class="seg-btn" data-apview="tasks" aria-pressed="false">Tasks<span class="task-dot" hidden aria-hidden="true"></span></button>
+        <button class="seg-btn" data-apview="artifacts" aria-pressed="false">Artifacts</button>
+        <button class="seg-btn on" data-apview="agents" aria-pressed="true">Agents</button>
       </div>
       <!-- narrow screens: the panel is a sheet over the chat, and this closes it -->
       <button id="agents-close" type="button" aria-label="close the panel">

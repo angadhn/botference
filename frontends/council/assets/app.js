@@ -346,7 +346,7 @@
     projects: null,
     // The left panel. Three named modes, each moved only by its own setter
     // (the lists and the rules are at "left panel" below):
-    panel: Object.freeze({ view: 'chats' }),            // what the list shows: one of PANEL_VIEWS — setPanelView
+    panel: Object.freeze({ view: 'all' }),              // what the list shows: one of PANEL_VIEWS — setPanelView
     row: Object.freeze({ mode: 'resting', key: '' }),   // what ONE row is doing: one of ROW_MODES — setRowMode
     slideOut: 'closed',                                 // the panel itself: one of SLIDE_MODES — setSlideOut
     panelNote: null,           // "Moved to X. Undo": null or {text, undo, open} — setPanelNote
@@ -1170,6 +1170,12 @@
         const code = mk('code');
         code.textContent = buf.join('\n');
         pre.appendChild(code);
+        // a copy button for the code alone; its label is drawn by CSS so the
+        // block's own text (and a copy of the whole message) is only the code
+        const cp = mk('button', 'pre-copy');
+        cp.type = 'button';
+        cp.setAttribute('aria-label', 'copy the code');
+        pre.appendChild(cp);
         frag.appendChild(pre);
         continue;
       }
@@ -1447,6 +1453,12 @@
     // The draft box's own copy: the blockquote's text alone, button excluded.
     // Read innerText from the LIVE node (a detached clone loses the line
     // breaks between paragraphs) with the button display:none'd for the read.
+    const preBtn = e.target.closest('.pre-copy');
+    if (preBtn) {
+      const code = preBtn.parentNode && preBtn.parentNode.querySelector('code');
+      if (code) copyText(code.textContent);
+      return;
+    }
     const bqBtn = e.target.closest('.bq-copy');
     if (bqBtn) {
       const q = bqBtn.closest('blockquote');
@@ -1879,7 +1891,8 @@
     const on = to === 'changed';
     for (const dot of document.querySelectorAll('.task-dot')) {
       dot.hidden = !on;
-      dot.textContent = on ? (count > 9 ? '9+' : String(count)) : '';
+      // a quiet bracketed number, never a red badge
+      dot.textContent = on ? `(${count > 99 ? '99+' : count})` : '';
     }
     if (els.agentsToggle) {
       els.agentsToggle.setAttribute('aria-label',
@@ -4034,7 +4047,13 @@
     if (!offscreen()) { updateEmpty(); follow(wasPinned); }
   }
 
-  // ── left panel: two pills (Chats / Projects), flat lists, one "more" per row ──
+  // ── left panel: every chat in one list, a scope to narrow it to a project ──
+  //
+  // One list of every chat, newest first, in day groups; each row says which
+  // project it is filed in (a coloured dot and the name), so a chat is found
+  // without first knowing where it lives. A row of scope chips above narrows
+  // the list to one project (its chats, its menu, its files) and back; the
+  // last scope chosen is kept on this device. Search looks everywhere.
   //
   // Three things can be "open" here and each is ONE named mode in ONE field,
   // moved by ONE setter that refuses a move its pure rule does not allow:
@@ -4090,27 +4109,45 @@
     return out;
   }
   const findChat = sid => allChats().find(c => c.s.session_id === sid) || null;
-  // where the panel should open for a chat: inside its project, else Chats
+  // where a chat is filed: { view: 'project', pid } for a filed chat, else
+  // { view: 'all' }. The header says it; the panel uses it to decide whether
+  // the open chat is in the scope on screen.
   function homeView(snapshot, sid) {
     if (sid) {
       for (const pr of (snapshot && snapshot.projects) || []) {
-        if ((pr.sessions || []).some(s => s.session_id === sid)) return { view: 'inside-project', pid: pr.id };
+        if ((pr.sessions || []).some(s => s.session_id === sid)) return { view: 'project', pid: pr.id };
       }
     }
-    return { view: 'chats' };
+    return { view: 'all' };
+  }
+  // a project's own colour: a hue from its id, the same on every device
+  const projectHue = pid => parseInt(hashText(String(pid || '')), 36) % 360;
+  // the day groups of a list, by last activity
+  function dayGroup(iso) {
+    const t = Date.parse(iso || '');
+    if (!t) return 'Earlier';
+    const d0 = new Date(); d0.setHours(0, 0, 0, 0);
+    const day = 86400e3, start = d0.getTime();
+    if (t >= start) return 'Today';
+    if (t >= start - day) return 'Yesterday';
+    if (t >= start - 6 * day) return 'Previous 7 days';
+    if (t >= start - 29 * day) return 'Previous 30 days';
+    return 'Earlier';
   }
 
   // ---- what the list shows ------------------------------------------------
-  //   chats           the chats filed nowhere (and, below them, web-page chats)
-  //   projects        the list of projects
-  //   inside-project  one project's chats (which one: state.panel.pid)
-  //   search          chat titles from everywhere (state.panel.query); `back`
-  //                   is the view to return to when the search is closed
-  const PANEL_VIEWS = Object.freeze(['chats', 'projects', 'inside-project', 'search']);
+  //   all       every chat, newest first in day groups, each with its project
+  //             (and, below them, web-page chats)
+  //   project   one project's chats, its menu and its files (state.panel.pid)
+  //   projects  the list of projects: to pick one, make one, or see archived
+  //   search    chat titles from everywhere (state.panel.query); `back` is the
+  //             view to return to when the search is closed
+  const PANEL_VIEWS = Object.freeze(['all', 'project', 'projects', 'search']);
+  const SCOPE_KEY = 'council-panel-scope';
   function panelViewMove(from, to) {
     if (!from || !to || !PANEL_VIEWS.includes(from.view) || !PANEL_VIEWS.includes(to.view)) return false;
-    if (to.view === 'inside-project') {
-      return !!to.pid && (from.view !== 'inside-project' || from.pid !== to.pid);
+    if (to.view === 'project') {
+      return !!to.pid && (from.view !== 'project' || from.pid !== to.pid);
     }
     if (to.view === 'search') {
       return typeof to.query === 'string' && (from.view !== 'search' || from.query !== to.query);
@@ -4120,27 +4157,42 @@
   function setPanelView(view, detail = {}) {
     const from = state.panel;
     let to = { view };
-    if (view === 'inside-project') to = { view, pid: detail.pid || '' };
+    if (view === 'project') to = { view, pid: detail.pid || '' };
     if (view === 'search') {
       to = { view, query: typeof detail.query === 'string' ? detail.query : '',
         back: from.view === 'search' ? from.back : from };
     }
     if (!panelViewMove(from, to)) return false;
-    if (view === 'inside-project' && !projectById(to.pid)) return false;
+    if (view === 'project' && !projectById(to.pid)) return false;
     state.panel = Object.freeze(to);
+    // the scope is kept on this device: the next visit opens on it
+    if (view === 'all' || view === 'project') {
+      try { localStorage.setItem(SCOPE_KEY, view === 'project' ? to.pid : ''); } catch { }
+    }
     if (state.row.mode !== 'resting') setRowMode('resting');
-    if (view === 'inside-project') loadContents(to.pid);
+    if (view === 'project') loadContents(to.pid);
     renderPanel();
     return true;
   }
+  // the scope this device last chose, once the projects are known
+  function restoreScope() {
+    let pid = '';
+    try { pid = localStorage.getItem(SCOPE_KEY) || ''; } catch { }
+    if (pid && projectById(pid) && state.panel.view === 'all') setPanelView('project', { pid });
+  }
+  // the open chat must be findable: a scope it is not in gives way to all
   function goHome() {
-    const h = homeView(state.projects, state.currentSid);
-    return setPanelView(h.view, h);
+    if (state.panel.view === 'project') {
+      const pr = projectById(state.panel.pid);
+      const there = pr && (pr.sessions || []).some(s => s.session_id === state.currentSid);
+      if (state.currentSid && !there) return setPanelView('all');
+    }
+    return false;
   }
   function leaveSearch() {
     if (state.panel.view !== 'search') return;
-    const back = state.panel.back || { view: 'chats' };
-    if (!setPanelView(back.view, back)) setPanelView('chats');
+    const back = state.panel.back || { view: 'all' };
+    if (!setPanelView(back.view, back)) setPanelView('all');
     if (typeof els.search.blur === 'function') els.search.blur();
   }
 
@@ -4279,7 +4331,7 @@
     if (to === 'copying') setPanelNote({ text: 'Copying…' });
     else if (to === 'done') {
       const pr = c.project ? projectById(c.project) : null;
-      const where = pr ? (pr.title || pr.id) : c.project ? 'its project' : 'Chats';
+      const where = pr ? (pr.title || pr.id) : c.project ? 'its project' : 'your chats';
       setPanelNote({ text: c.reused ? `Already in ${where}.` : `Copied into ${where}.`, open: c.sid });
     } else if (to === 'failed') setPanelNote({ text: c.error });
     if (state.row.mode === 'menu' && state.row.key.startsWith('page:')) renderPanel();
@@ -4313,14 +4365,33 @@
       try { localStorage.setItem(SIDE_KEY, to === 'closed' ? 'collapsed' : ''); } catch { /* this visit only */ }
     }
     if (to === 'closed' && state.row.mode !== 'resting') setRowMode('resting');
-    // on a phone the panel always opens where the open chat lives
-    if (to === 'open' && narrow()) { goHome(); loadPageChats(); }
+    // on a phone the panel opens with the open chat in view
+    if (to === 'open' && narrow()) { goHome(); loadPageChats(); revealActive(); }
     applySlide();
     return true;
   }
   // only a phone's slide-out is closed by picking something
   function closeSide() { if (narrow()) setSlideOut('closed'); }
   els.burger.addEventListener('click', () => setSlideOut(state.slideOut === 'open' ? 'closed' : 'open'));
+  // the chat's name in the header is the way to the other chats
+  const stOpen = document.getElementById('st-open');
+  if (stOpen) stOpen.addEventListener('click', () => {
+    if (narrow()) setSlideOut('open');
+    else { if (state.slideOut !== 'open') setSlideOut('open'); focusSearch(); }
+  });
+  const topNew = document.getElementById('top-new');
+  if (topNew) topNew.addEventListener('click', () => els.newChat.click());
+  // Cmd-K / Ctrl-K: find a chat
+  function focusSearch() {
+    if (state.slideOut !== 'open') setSlideOut('open');
+    try { els.search.focus(); els.search.select(); } catch { }
+  }
+  document.addEventListener('keydown', e => {
+    if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && (e.key === 'k' || e.key === 'K')) {
+      e.preventDefault();
+      focusSearch();
+    }
+  });
   els.sideClose.addEventListener('click', closeSide);
   els.backdrop.addEventListener('click', closeSide);
   {
@@ -4461,9 +4532,10 @@
     if (mode === 'confirming-delete') {
       return askHtml('lp-row', key, `Delete “${title}”?`, `data-act="delete-yes" data-sid="${sid}"`);
     }
+    const where = tag ? `<span class="lp-tag" style="--hue:${projectHue(pid)}">${esc(tag)}</span>` : '';
     let html = `<div class="lp-row${s.active ? ' active' : ''}${mode !== 'resting' ? ' has-menu' : ''}" data-key="${esc(key)}">
-      <button class="t" type="button" data-act="open" data-sid="${sid}" title="${esc(title)}">${esc(title)}</button>${
-        tag ? `<span class="lp-tag">${esc(tag)}</span>` : ''}<span class="when">${relTime(s.updated_at)}</span>
+      <button class="t" type="button" data-act="open" data-sid="${sid}" title="${esc(title)}"${s.active ? ' aria-current="true"' : ''}>`
+      + `<span class="lp-title">${esc(title)}</span><span class="lp-meta">${where}<span class="when">${relTime(s.updated_at)}</span></span></button>
       <button class="more" type="button" data-act="more" data-key="${esc(key)}" aria-haspopup="true"
         aria-expanded="${mode !== 'resting'}" aria-label="more for ${esc(title)}">${LP_ICON.more}</button>`;
     if (mode === 'menu') html += chatMenu(s);
@@ -4506,20 +4578,36 @@
     return '<div class="lp-label">On web pages</div>' + shown.map(pageRow).join('')
       + (more > 0 ? `<div class="lp-empty">${more} more. Search finds them by name.</div>` : '');
   }
-  function chatsHtml(p) {
-    const rows = newestChats(p.inbox_sessions);
+  // rows under their day labels; `rowOf` draws one
+  function grouped(list, rowOf) {
+    let html = '', at = '';
+    for (const c of list) {
+      const g = dayGroup(c.s.updated_at);
+      if (g !== at) { html += `<div class="lp-label">${g}</div>`; at = g; }
+      html += rowOf(c);
+    }
+    return html;
+  }
+  // every chat, live projects' and loose ones; archived projects' chats are
+  // found by search (and under Projects)
+  function allHtml(p) {
+    const rows = allChats().filter(c => !c.pid || isLive(projectById(c.pid) || {}))
+      .sort((a, b) => byNewest(a.s, b.s));
     let html = rows.length
-      ? rows.map(s => chatRow(s, '')).join('')
-      : '<div class="lp-empty">No chats here yet. Chats in a project are under Projects.</div>';
-    html += olderNote(p.inbox_session_count || 0, rows.length);
+      ? grouped(rows, c => chatRow(c.s, c.pid, { tag: c.project }))
+      : '<div class="lp-empty">No chats yet. Write a message to start one.</div>';
+    const listed = (p.inbox_sessions || []).length + allProjects().filter(isLive).reduce((n, pr) => n + (pr.sessions || []).length, 0);
+    const total = (p.inbox_session_count || (p.inbox_sessions || []).length)
+      + allProjects().filter(isLive).reduce((n, pr) => n + (pr.session_count ?? (pr.sessions || []).length), 0);
+    html += olderNote(total, listed);
     return html + pageChatsHtml();
   }
   function projRow(pr) {
     const n = pr.session_count ?? (pr.sessions || []).length;
     const latest = projectLatest(pr);
     const when = latest ? relTime(latest) : '';
-    return `<button class="lp-proj${isLive(pr) ? '' : ' muted'}" type="button" data-act="enter" data-pid="${esc(pr.id)}">
-      <span class="pn"><b>${esc(pr.title || pr.id)}</b><i>${plural(n, 'chat')}${when ? ` · ${when} ago` : ''}</i></span>${LP_ICON.go}</button>`;
+    return `<button class="lp-proj${isLive(pr) ? '' : ' muted'}" type="button" data-act="enter" data-pid="${esc(pr.id)}" style="--hue:${projectHue(pr.id)}">
+      <span class="lp-dot" aria-hidden="true"></span><span class="pn"><b>${esc(pr.title || pr.id)}</b><i>${plural(n, 'chat')}${when ? ` · ${when} ago` : ''}</i></span>${LP_ICON.go}</button>`;
   }
   function projectsHtml() {
     const all = allProjects();
@@ -4552,18 +4640,19 @@
     const title = pr.title || pr.id;
     const rows = newestChats(pr.sessions);
     const n = pr.session_count ?? rows.length;
-    let html = `<div class="lp-crumb"><button class="lp-back" type="button" data-act="pill" data-pill="projects">${LP_ICON.back}Projects</button></div>`;
+    let html = '';
     html += mode === 'confirming-delete'
       // a project takes its chats and its folder with it, so the question says so
       ? askHtml('lp-ptitle', key, `Delete “${title}”, its ${plural(n, 'chat')} and its files?`,
         `data-act="proj-delete-yes" data-pid="${esc(pr.id)}"`)
-      : `<div class="lp-ptitle${mode !== 'resting' ? ' has-menu' : ''}" data-key="${esc(key)}">
-        <b title="${esc(title)}">${esc(title)}</b>${isLive(pr) ? '' : '<span class="lp-tag">archived</span>'}
+      : `<div class="lp-ptitle${mode !== 'resting' ? ' has-menu' : ''}" data-key="${esc(key)}" style="--hue:${projectHue(pr.id)}">
+        <span class="lp-dot" aria-hidden="true"></span><b title="${esc(title)}">${esc(title)}</b>${isLive(pr) ? '' : '<span class="lp-tag">archived</span>'}
         <button class="more" type="button" data-act="more" data-key="${esc(key)}" aria-haspopup="true"
           aria-expanded="${mode !== 'resting'}" aria-label="more for the project ${esc(title)}">${LP_ICON.more}</button>${
           mode === 'menu' ? projMenu(pr) : ''}</div>`;
+    html += `<div class="lp-pmeta">${plural(n, 'chat')}${projectLatest(pr) ? ` · active ${relTime(projectLatest(pr))} ago` : ''}</div>`;
     html += rows.length
-      ? rows.map(s => chatRow(s, pr.id)).join('')
+      ? grouped(rows.map(s => ({ s })), c => chatRow(c.s, pr.id))
       : '<div class="lp-empty">No chats yet.</div>';
     html += olderNote(pr.session_count ?? rows.length, rows.length);
     return html + filesHtml(pr);
@@ -4602,16 +4691,13 @@
   function renderPanel() {
     const p = state.projects;
     const v = state.panel;
-    const here = v.view === 'inside-project' ? projectById(v.pid) : null;
+    const here = v.view === 'project' ? projectById(v.pid) : null;
     // the one way to start a chat says where the chat will go
     const label = here && isLive(here) ? `New chat in ${here.title || here.id}` : 'New chat';
     els.newChatLabel.textContent = label;
     els.newChat.title = label;
-    for (const b of els.pills.querySelectorAll('[data-pill]')) {
-      const on = v.view !== 'search' && (b.dataset.pill === 'chats') === (v.view === 'chats');
-      b.classList.toggle('on', on);
-      b.setAttribute('aria-selected', String(on));
-    }
+    renderScopes();
+    renderWhere();
     els.searchX.hidden = v.view !== 'search';
     if (v.view !== 'search' && els.search.value) els.search.value = '';
     const settingsOpen = state.row.mode === 'menu' && state.row.key === 'settings';
@@ -4623,7 +4709,7 @@
     const kept = old ? { key: old.dataset.key, value: old.value, focused: document.activeElement === old,
       a: old.selectionStart, b: old.selectionEnd } : null;
     els.projects.innerHTML = !p ? '<div class="lp-empty">Loading…</div>'
-      : v.view === 'chats' ? chatsHtml(p)
+      : v.view === 'all' ? allHtml(p)
       : v.view === 'projects' ? projectsHtml()
       : v.view === 'search' ? searchHtml(v.query)
       : here ? insideHtml(here) : '';
@@ -4643,13 +4729,53 @@
     const popup = els.projects.querySelector('.lp-menu');
     if (popup && typeof popup.scrollIntoView === 'function') popup.scrollIntoView({ block: 'nearest' });
   }
+  // The scope chips: all chats, the live projects by latest activity, and
+  // the list of projects. One is lit: the view on screen (none in search).
+  const SCOPE_CHIPS = 6;
+  function renderScopes() {
+    const v = state.panel;
+    const live = projectsByNewest(allProjects().filter(isLive));
+    // the scoped project always has its chip, even when it is not recent
+    const shown = live.slice(0, SCOPE_CHIPS);
+    if (v.view === 'project' && !shown.some(pr => pr.id === v.pid)) {
+      const pr = projectById(v.pid);
+      if (pr) shown.push(pr);
+    }
+    const chip = (on, attrs, body) => `<button class="scope${on ? ' on' : ''}" type="button" role="tab" aria-selected="${on}" ${attrs}>${body}</button>`;
+    els.pills.innerHTML = chip(v.view === 'all', 'data-act="scope" data-scope="all"', 'All chats')
+      + shown.map(pr => chip(v.view === 'project' && v.pid === pr.id,
+        `data-act="scope" data-scope="project" data-pid="${esc(pr.id)}" style="--hue:${projectHue(pr.id)}" title="${esc(pr.title || pr.id)}"`,
+        `<span class="lp-dot" aria-hidden="true"></span><span>${esc(pr.title || pr.id)}</span>`)).join('')
+      + chip(v.view === 'projects', 'data-act="scope" data-scope="projects"', 'Projects');
+    const on = els.pills.querySelector('.scope.on');
+    if (on && typeof on.scrollIntoView === 'function' && els.pills.scrollWidth > els.pills.clientWidth) {
+      try { on.scrollIntoView({ block: 'nearest', inline: 'nearest' }); } catch { }
+    }
+  }
+  // the header says which chat this is and where it is filed
+  function renderWhere() {
+    const sub = document.getElementById('st-where');
+    if (!sub) return;
+    const c = state.currentSid ? findChat(state.currentSid) : null;
+    sub.textContent = c && c.project ? c.project : '';
+    sub.style.setProperty('--hue', c && c.pid ? projectHue(c.pid) : 0);
+    sub.hidden = !(c && c.project);
+    const t = els.stTitle;
+    if (t && !t.textContent && c) t.textContent = chatTitle(c.s);
+  }
+  // bring the open chat's row into view (opening the panel on a phone)
+  function revealActive() {
+    const row = els.projects.querySelector('.lp-row.active');
+    if (row && typeof row.scrollIntoView === 'function') { try { row.scrollIntoView({ block: 'center' }); } catch { } }
+  }
   // a list from the controller just landed (state.projects, state.currentSid)
   function panelOnSnapshot() {
-    if (state.panel.view === 'inside-project' && !projectById(state.panel.pid)) setPanelView('projects');
+    if (state.panel.view === 'project' && !projectById(state.panel.pid)) setPanelView('projects');
     if (state.row.mode !== 'resting' && !rowKeyExists(state.row.key)) setRowMode('resting');
     if (state.pageChats.load === 'idle') loadPageChats();
-    // the panel opens where the open chat lives — once per chat, so browsing
-    // the lists afterwards is never undone by the next list that arrives
+    if (!state.homedSid) restoreScope();
+    // a new open chat must be in the list on screen — once per chat, so
+    // browsing the lists afterwards is never undone by the next list
     if (state.currentSid && state.currentSid !== state.homedSid) {
       state.homedSid = state.currentSid;
       if (state.panel.view !== 'search') goHome();
@@ -4680,7 +4806,7 @@
     const to = pid ? projectById(pid) : null;
     if (pid && !to) return;
     if (!await panelAct('move', { sid, pid })) return;
-    setPanelNote({ text: to ? `Moved to ${to.title || to.id}.` : 'Moved to Chats.',
+    setPanelNote({ text: to ? `Moved to ${to.title || to.id}.` : 'Taken out of its project.',
       undo: { action: 'move', args: { sid, pid: c.pid } } });
   }
   // "New project…" at the end of a chat's move list: make it, then file the chat
@@ -4777,10 +4903,7 @@
   }
   function openChat(sid) {
     if (state.row.mode !== 'resting') setRowMode('resting');
-    if (state.panel.view === 'search') {
-      const h = homeView(state.projects, sid);
-      if (!setPanelView(h.view, h)) setPanelView('chats');
-    }
+    if (state.panel.view === 'search') leaveSearch();
     switchTo(sid);
     closeSide();
   }
@@ -4810,13 +4933,13 @@
     if (act === 'note-open') { setPanelNote(null); return openChat(d.sid); }
     // the rest move between lists, so a busy row rests first
     restRow();
-    if (act === 'pill') {
+    if (act === 'scope') {
       if (state.panel.view === 'search' && typeof els.search.blur === 'function') els.search.blur();
-      // a tap on Chats also asks for the web-page chats again
-      if (d.pill !== 'projects') loadPageChats();
-      return setPanelView(d.pill === 'projects' ? 'projects' : 'chats');
+      // a tap on All chats also asks for the web-page chats again
+      if (d.scope === 'all') loadPageChats();
+      return setPanelView(d.scope, d.scope === 'project' ? { pid: d.pid } : {});
     }
-    if (act === 'enter') return setPanelView('inside-project', { pid: d.pid });
+    if (act === 'enter') return setPanelView('project', { pid: d.pid });
     if (act === 'search-x') return leaveSearch();
     if (act === 'open') return openChat(d.sid);
     return false;
@@ -4854,7 +4977,7 @@
   els.search.addEventListener('input', () => setPanelView('search', { query: els.search.value }));
   els.newChat.addEventListener('click', () => {
     const v = state.panel;
-    const here = v.view === 'inside-project' ? projectById(v.pid) : null;
+    const here = v.view === 'project' ? projectById(v.pid) : null;
     restRow();
     leaveSearch();
     snapshotCurrent();
