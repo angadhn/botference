@@ -108,9 +108,9 @@ async function startServer({ hosted = false, noauth = false, env = {}, access = 
 }
 
 // read SSE events from /events until pred(events) or timeout
-async function sseUntil(base, pred, { headers = {}, timeout = 8000 } = {}) {
+async function sseUntil(base, pred, { headers = {}, timeout = 8000, query = '' } = {}) {
   const ac = new AbortController();
-  const r = await fetch(`${base}/events`, { headers, signal: ac.signal });
+  const r = await fetch(`${base}/events${query}`, { headers, signal: ac.signal });
   assert.equal(r.status, 200);
   const reader = r.body.getReader();
   const events = [];
@@ -1087,15 +1087,87 @@ test('SSE replay ends with an explicit replay_done boundary, after the whole his
   assert.equal(typeof events[iDone].count, 'number');
 });
 
+// ------------------------------------------------- the replay cursor
+
+// Every recorded event carries its place in the chat's history (seq) and the
+// hello says which history it is (epoch). A page that reconnects naming the
+// last event it holds is sent only what came after it — the fix for a phone
+// that came back from the background and replayed the whole chat.
+test('a reconnect that names its cursor is sent only what is new; any other cursor gets everything', async t => {
+  const s = await startServer();
+  t.after(s.stop);
+  const first = await sseUntil(s.base, evs => evs.some(e => e.type === 'replay_done')
+    && evs.some(e => e.type === 'ready'));
+  const hello = first.find(e => e.type === 'hello');
+  assert.equal(hello.replay, 'full', 'a page with no cursor gets the whole history');
+  assert.match(hello.epoch, /^[\w.-]+$/);
+  const recorded = first.filter(e => typeof e.seq === 'number');
+  assert.ok(recorded.length >= 2, 'recorded events carry seq');
+  assert.deepEqual(recorded.map(e => e.seq), [...recorded.map(e => e.seq)].sort((a, b) => a - b), 'in order');
+  assert.equal(first.find(e => e.type === 'completion_context').seq, undefined, 'pinned context is not history');
+  const done = first.find(e => e.type === 'replay_done');
+  const cursor = done.head;
+  assert.equal(done.seq, undefined, 'the boundary is not history');
+  assert.equal(done.epoch, hello.epoch);
+
+  // a turn happens while the page is away
+  await post(s.base, '/input', { text: 'while you were out' });
+  await sseUntil(s.base, evs => evs.some(e => e.type === 'room' && e.speaker === 'claude' && /while you were out/.test(e.text)));
+
+  // back, naming the cursor: hello says delta, and only the new turn follows
+  const q = `?after=${cursor}&epoch=${encodeURIComponent(hello.epoch)}`;
+  const back = await sseUntil(s.base, evs => evs.some(e => e.type === 'replay_done'), { query: q });
+  assert.equal(back.find(e => e.type === 'hello').replay, 'delta');
+  const fresh = back.filter(e => typeof e.seq === 'number');
+  assert.ok(fresh.every(e => e.seq > cursor), 'nothing the page already holds');
+  assert.deepEqual(fresh.map(e => e.type), ['user_echo', 'stream', 'room', 'ready'],
+    'the echo, one coalesced stream run, the answer and its ready');
+  const run = fresh.find(e => e.type === 'stream');
+  assert.equal(run.text, 'thinking about your message');
+  assert.equal(run.at, 0, 'the run says where in its stream it starts');
+  const backDone = back.find(e => e.type === 'replay_done');
+  assert.equal(backDone.replay, 'delta');
+  assert.equal(backDone.count, 4);
+  // still pinned context and the sidebar, which are not history
+  assert.ok(back.some(e => e.type === 'completion_context'));
+  assert.ok(back.some(e => e.type === 'projects'));
+
+  // a cursor that saw only the first half of the coalesced run is sent the
+  // whole run again, from its start: the page puts it in place by `at`
+  const mid = run.seq - 1;
+  const half = await sseUntil(s.base, evs => evs.some(e => e.type === 'replay_done'),
+    { query: `?after=${mid}&epoch=${encodeURIComponent(hello.epoch)}` });
+  const again = half.find(e => e.type === 'stream');
+  assert.equal(again.text, 'thinking about your message');
+  assert.equal(again.at, 0);
+
+  // the cursor of another history, or one from the future, gets everything
+  for (const bad of [`?after=${cursor}&epoch=elsewhere`, `?after=999999&epoch=${encodeURIComponent(hello.epoch)}`,
+    `?after=-3&epoch=${encodeURIComponent(hello.epoch)}`]) {
+    const all = await sseUntil(s.base, evs => evs.some(e => e.type === 'replay_done'), { query: bad });
+    assert.equal(all.find(e => e.type === 'hello').replay, 'full', bad);
+    assert.ok(all.some(e => e.type === 'user_echo' && e.text === 'while you were out'));
+  }
+
+  // a wiped history (a /resume, a new chat) is a new epoch: the old cursor is void
+  await post(s.base, '/input', { text: '/trigger-clear' });
+  const wiped = await sseUntil(s.base, evs => evs.some(e => e.type === 'room' && /fresh chat/.test(e.text)));
+  const newEpoch = wiped.find(e => e.type === 'hello').epoch;
+  assert.notEqual(newEpoch, hello.epoch);
+  assert.equal(wiped.find(e => e.type === 'clear_panes').epoch, newEpoch, 'the wipe carries the new epoch');
+  const stale = await sseUntil(s.base, evs => evs.some(e => e.type === 'replay_done'), { query: q });
+  assert.equal(stale.find(e => e.type === 'hello').replay, 'full');
+});
+
 // ------------------------------------------------- UI: scroll + cache + copy
 
 // fresh happy-dom app instance with stubbed network + controllable scroll
 // geometry (happy-dom does no layout, so the chat pane's metrics are driven
 // by the test: content height grows per appended message)
-async function mkHarness(t) {
+async function mkHarness(t, { url = 'http://localhost/', before = null } = {}) {
   const { GlobalWindow } = await import('happy-dom');
   const vm = await import('node:vm');
-  const w = new GlobalWindow({ url: 'http://localhost/', width: 390, height: 844 });
+  const w = new GlobalWindow({ url, width: 390, height: 844 });
   t.after(() => w.happyDOM.close());
   const doc = w.document;
   const html = fs.readFileSync(path.join(HOME, 'frontends', 'council', 'assets', 'index.html'), 'utf8');
@@ -1111,6 +1183,7 @@ async function mkHarness(t) {
   // Records attach URLs so tests can assert which chat a reconnect targeted.
   const wsUrls = [];
   w.WebSocket = class { constructor(url) { wsUrls.push(url); } close() { } send() { } };
+  if (before) before(w);
   vm.createContext(w);
   vm.runInContext(fs.readFileSync(path.join(HOME, 'frontends', 'council', 'assets', 'app.js'), 'utf8'), w);
   const C = w.__council;
@@ -1130,24 +1203,21 @@ async function mkHarness(t) {
   return { w, doc, C, chat, transcript, geo, posts, wsUrls };
 }
 
-test('replay lands pinned at the bottom — heuristics suppressed mid-replay, late layout shift re-asserted',
+test('replay lands pinned at the bottom — no scroll work mid-replay, late layout shift re-asserted',
   { skip: HAPPY ? false : 'happy-dom not installed (cd tests && npm install)' }, async t => {
   const { w, doc, C, chat, geo } = await mkHarness(t);
   assert.equal(C.state.transcriptMode, 'catching_up', 'boots in server-replay mode');
-  // history replay: many messages, arriving in bursts with "paints" between
+  // history replay: drawn in one go, so nothing scrolls message by message
+  // (pinning after each one forced a layout of the whole growing transcript)
   C.handle({ type: 'hello' });
   for (let i = 0; i < 10; i++) C.handle({ type: 'room', speaker: i % 2 ? 'claude' : 'codex', text: `long replayed message ${i}` });
-  // simulate the real-world misfire: between two bursts the viewport/layout
-  // shifted and scrollTop is now parked far above the bottom (>90px gap)
   geo.top = 120;
   C.handle({ type: 'room', speaker: 'claude', text: 'next burst' });
-  assert.equal(chat.scrollTop, chat.scrollHeight, 'mid-replay append still pins — no scrolled-up misfire');
+  assert.equal(chat.scrollTop, 120, 'mid-replay appends leave the scroll alone');
   // a HISTORICAL ready (replayed from server history) must not end replay mode
   C.handle({ type: 'ready' });
   assert.equal(C.state.transcriptMode, 'catching_up', 'historical ready does not end the replay');
-  geo.top = 120;
   C.handle({ type: 'room', speaker: 'codex', text: 'after historical ready' });
-  assert.equal(chat.scrollTop, chat.scrollHeight, 'still pinned after a replayed ready');
   // the server boundary ends the replay: pinned at the very bottom
   C.handle({ type: 'replay_done' });
   assert.equal(C.state.transcriptMode, 'live');
@@ -1163,6 +1233,236 @@ test('replay lands pinned at the bottom — heuristics suppressed mid-replay, la
   C.handle({ type: 'room', speaker: 'claude', text: 'live message' });
   assert.equal(chat.scrollTop, 100, 'live events never yank a scrolled-up reader');
   assert.equal(doc.getElementById('jump').hasAttribute('hidden'), false, 'jump pill offers the way down');
+});
+
+// ------------------------------------------------- UI: resuming on a phone
+
+// what a page hears, one line at a time, the way the socket delivers it
+const feed = (sock, ...evs) => { for (const ev of evs) sock.onmessage({ data: JSON.stringify(ev) }); };
+// an in-memory stand-in for the device's snapshot store (IndexedDB in a browser)
+function memStore() {
+  const m = new Map();
+  return {
+    m,
+    get: async sid => m.get(sid),
+    put: async rec => { m.set(rec.sid, JSON.parse(JSON.stringify(rec))); },
+    del: async sid => { m.delete(sid); },
+    all: async () => [...m.values()],
+  };
+}
+// layout for the reading anchor: transcript child i sits at i*perMsg
+function stubRects(w, chat, transcript, geo) {
+  const P = w.HTMLElement.prototype;
+  const orig = P.getBoundingClientRect;
+  P.getBoundingClientRect = function () {
+    if (this === chat) return { top: 0, height: geo.client, bottom: geo.client, left: 0, right: 390, width: 390 };
+    if (this.parentNode === transcript) {
+      const i = [...transcript.children].indexOf(this);
+      const top = i * geo.perMsg - geo.top;
+      return { top, height: geo.perMsg, bottom: top + geo.perMsg, left: 0, right: 390, width: 390 };
+    }
+    return orig.call(this);
+  };
+}
+
+test('history arrives held and is drawn in one go; it is never typed, and only live text is',
+  { skip: HAPPY ? false : 'happy-dom not installed (cd tests && npm install)' }, async t => {
+  const { C, transcript } = await mkHarness(t);
+  const sock = C.conn.sock;
+  sock.onopen();
+  feed(sock, { type: 'hello', bridge_id: 'b1', replay: 'full', epoch: 'E1', chat: 'sidA' });
+  assert.equal(C.conn.mode, 'catching_up');
+  feed(sock,
+    { type: 'user_echo', text: 'an old question', seq: 1 },
+    { type: 'stream', kind: 'text_delta', model: 'claude', stream_id: 's1', text: 'an old answer, streamed long ago', at: 0, seq: 2 },
+    { type: 'room', speaker: 'claude', stream_id: 's1', text: 'an old answer, streamed long ago', seq: 3 },
+    { type: 'ready', seq: 4 },
+    { type: 'stream', kind: 'text_delta', model: 'codex', stream_id: 's2', text: 'still being written', at: 0, seq: 5 });
+  assert.equal(transcript.children.length, 0, 'nothing is drawn while the history is still arriving');
+  assert.equal(C.conn.inbox.length, 5);
+  feed(sock, { type: 'replay_done', replay: 'full', head: 5, epoch: 'E1' });
+  assert.equal(C.conn.mode, 'live');
+  assert.equal(C.conn.inbox, null);
+  assert.equal(transcript.querySelectorAll('.msg').length, 3, 'all of it at once');
+  assert.equal(C.conn.lastSeq, 5);
+  // the codex answer still open at the boundary is shown whole, not typed out
+  const open = transcript.querySelector('.msg.codex');
+  assert.match(open.textContent, /still being written/);
+  assert.equal(C.state.streams['codex:s2'].shown, 'still being written'.length);
+  // …and what arrives from now on is live, so it is typed as it lands
+  feed(sock, { type: 'stream', kind: 'text_delta', model: 'codex', stream_id: 's2',
+    text: ' — and these words are new, arriving now', at: 19, seq: 6 });
+  const s = C.state.streams['codex:s2'];
+  assert.equal(s.text, 'still being written — and these words are new, arriving now');
+  assert.ok(s.shown < s.text.length, 'live text is revealed, not dumped');
+  // an event this page already holds is not drawn twice
+  feed(sock, { type: 'room', speaker: 'system', text: 'a repeat', seq: 6 });
+  assert.doesNotMatch(transcript.textContent, /a repeat/);
+});
+
+test('waking after a sleep reopens naming the cursor; the screen is kept and only what is new is drawn',
+  { skip: HAPPY ? false : 'happy-dom not installed (cd tests && npm install)' }, async t => {
+  const { w, doc, C, transcript, wsUrls } = await mkHarness(t);
+  const sock = C.conn.sock;
+  sock.onopen();
+  feed(sock, { type: 'hello', bridge_id: 'b1', replay: 'full', epoch: 'E1', chat: 'sidA', heartbeat_ms: 15000 },
+    { type: 'user_echo', text: 'first', seq: 1 },
+    { type: 'room', speaker: 'claude', text: 'first answer', seq: 2 },
+    { type: 'ready', seq: 3 },
+    { type: 'replay_done', replay: 'full', head: 3, epoch: 'E1' });
+  C.handle({ type: 'projects', inbox_sessions: [{ session_id: 'sidA', title: 'A', active: true }], projects: [] });
+  // a live answer had begun before the phone slept
+  feed(sock, { type: 'user_echo', text: 'second', seq: 4 },
+    { type: 'stream', kind: 'text_delta', model: 'claude', stream_id: 's9', text: 'Half ', at: 0, seq: 5 });
+  const before = [...transcript.children];
+  // the phone sleeps: the socket says nothing for a minute
+  C.conn.heardAt = Date.now() - 60000;
+  doc.dispatchEvent(new w.Event('visibilitychange'));
+  assert.equal(wsUrls.length, 2);
+  assert.match(wsUrls[1], /\/ws\?chat=sidA&after=5&epoch=E1$/, 'the reopen names what the page holds');
+  assert.equal(C.state.transcriptMode, 'topping_up');
+  assert.deepEqual([...transcript.children], before, 'nothing on screen was cleared or rebuilt');
+  const again = C.conn.sock;
+  again.onopen();
+  // the server tops it up: the run the page half-saw comes again whole (at 0)
+  feed(again, { type: 'hello', bridge_id: 'b1', replay: 'delta', epoch: 'E1', chat: 'sidA' },
+    { type: 'stream', kind: 'text_delta', model: 'claude', stream_id: 's9', text: 'Half done, then finished.', at: 0, seq: 7 },
+    { type: 'room', speaker: 'claude', stream_id: 's9', text: 'Half done, then finished.', seq: 8 },
+    { type: 'ready', seq: 9 });
+  assert.deepEqual([...transcript.children], before, 'held until the boundary');
+  feed(again, { type: 'replay_done', replay: 'delta', head: 9, epoch: 'E1' });
+  assert.equal(C.state.transcriptMode, 'live');
+  const claude = [...transcript.querySelectorAll('.msg.claude')];
+  assert.equal(claude.length, 2, 'the half-seen answer is the same message, not a second one');
+  assert.equal(claude[1].querySelector('.body').textContent, 'Half done, then finished.', 'and its words are not doubled');
+  assert.equal(claude[1], before[before.length - 1], 'the very element that was on screen');
+  assert.equal(transcript.querySelectorAll('.msg.streaming').length, 0);
+  // a server that cannot top it up (another epoch) rebuilds out of sight
+  C.conn.heardAt = Date.now() - 60000;
+  doc.dispatchEvent(new w.Event('visibilitychange'));
+  const third = C.conn.sock;
+  third.onopen();
+  feed(third, { type: 'hello', bridge_id: 'b7', replay: 'full', epoch: 'E2', chat: 'sidA' });
+  assert.equal(C.state.transcriptMode, 'offscreen_catching_up');
+  assert.match(transcript.textContent, /Half done, then finished/, 'the old screen stays up meanwhile');
+  feed(third, { type: 'user_echo', text: 'first', seq: 1 }, { type: 'room', speaker: 'claude', text: 'first answer', seq: 2 },
+    { type: 'replay_done', replay: 'full', head: 2, epoch: 'E2' });
+  assert.equal(C.state.transcriptMode, 'live');
+  assert.equal(transcript.querySelectorAll('.msg').length, 2);
+  assert.equal(C.conn.epoch, 'E2');
+});
+
+test('the device remembers the open chat and the reading place; a cold start paints it at once and asks only for what is new',
+  { skip: HAPPY ? false : 'happy-dom not installed (cd tests && npm install)' }, async t => {
+  const store = memStore();
+  const tick = (ms = 10) => new Promise(r => setTimeout(r, ms));
+  // ---- the first visit: read a long chat, stop half way down, leave
+  const one = await mkHarness(t, { before: w => { w.councilDeviceStore = store; } });
+  stubRects(one.w, one.chat, one.transcript, one.geo);
+  const s1 = one.C.conn.sock;
+  s1.onopen();
+  const evs = [];
+  for (let i = 1; i <= 12; i++) evs.push(i % 2 ? { type: 'user_echo', text: `question ${i}`, seq: i } : { type: 'room', speaker: 'codex', text: `answer ${i}`, seq: i });
+  feed(s1, { type: 'hello', bridge_id: 'b1', replay: 'full', epoch: 'E1', chat: 'sidA' }, ...evs,
+    { type: 'ready', seq: 13 }, { type: 'replay_done', replay: 'full', head: 13, epoch: 'E1' });
+  one.C.handle({ type: 'projects', inbox_sessions: [{ session_id: 'sidA', title: 'A', active: true }], projects: [] });
+  one.geo.top = 650;   // reading message 3, 50px in
+  assert.deepEqual({ ...one.C.readingAnchor(), h: 'x' }, { i: 3, off: 50, h: 'x', n: 12 });
+  one.doc.dispatchEvent(new one.w.Event('visibilitychange'));   // happy-dom's document is never hidden: persist directly too
+  one.C.persistNow();
+  await tick();
+  const memo = one.C.readMemo();
+  assert.equal(memo.sid, 'sidA');
+  assert.equal(memo.v, 1, 'the memo is versioned');
+  assert.equal(memo.snap, true);
+  assert.equal(memo.read.i, 3);
+  const rec = store.m.get('sidA');
+  assert.ok(rec && rec.v === 1 && rec.epoch === 'E1' && rec.seq === 13, 'the snapshot keeps the cursor it was drawn to');
+  assert.match(rec.html, /answer 12/);
+  const memoJson = one.w.localStorage.getItem('council-device');
+
+  // ---- the home-screen app is started cold, from its old start URL
+  const two = await mkHarness(t, {
+    url: 'http://localhost/#/chat/old00001',
+    before: w => {
+      w.councilDeviceStore = store;
+      w.localStorage.setItem('council-device', memoJson);
+      const mm = w.matchMedia.bind(w);
+      w.matchMedia = q => (q === '(display-mode: standalone)' ? { matches: true, addEventListener() { } } : mm(q));
+    },
+  });
+  stubRects(two.w, two.chat, two.transcript, two.geo);
+  await tick();
+  assert.equal(two.C.bootChat(), 'sidA', 'the app opens the chat that was open, not its start URL');
+  assert.equal(two.transcript.querySelectorAll('.msg').length, 12, 'drawn from the device before the server has said a word');
+  assert.equal(two.geo.top, 650, 'at the place the reader was');
+  assert.equal(two.wsUrls.length, 1);
+  assert.match(two.wsUrls[0], /\/ws\?chat=sidA&after=13&epoch=E1$/, 'and the server is asked only for what is new');
+  assert.equal(two.C.state.transcriptMode, 'topping_up');
+  const s2 = two.C.conn.sock;
+  s2.onopen();
+  feed(s2, { type: 'hello', bridge_id: 'b1', replay: 'delta', epoch: 'E1', chat: 'sidA' },
+    { type: 'room', speaker: 'claude', text: 'something said while the phone was in a pocket', seq: 14 },
+    { type: 'replay_done', replay: 'delta', head: 14, epoch: 'E1' });
+  assert.equal(two.transcript.querySelectorAll('.msg').length, 13);
+  assert.equal(two.geo.top, 650, 'the new message does not move the reader');
+  assert.equal(two.doc.getElementById('jump').hasAttribute('hidden'), false, 'the way down is offered');
+
+  // ---- in a browser tab, a link names the chat and wins over the memo
+  const three = await mkHarness(t, {
+    url: 'http://localhost/#/chat/link0001',
+    before: w => { w.councilDeviceStore = store; w.localStorage.setItem('council-device', memoJson); },
+  });
+  await tick();
+  assert.equal(three.C.bootChat(), 'link0001');
+  assert.match(three.wsUrls[0], /\/ws\?chat=link0001$/);
+  assert.equal(three.transcript.children.length, 0, 'another chat is not painted from this one');
+});
+
+test('what the device keeps is versioned and bounded; an unreadable record is ignored, not trusted',
+  { skip: HAPPY ? false : 'happy-dom not installed (cd tests && npm install)' }, async t => {
+  const store = memStore();
+  store.m.set('sidZ', { v: 99, sid: 'sidZ', html: '<div class="msg">from the future</div>', epoch: 'E', seq: 4 });
+  const h = await mkHarness(t, {
+    url: 'http://localhost/#/chat/sidZ',
+    before: w => {
+      w.councilDeviceStore = store;
+      w.localStorage.setItem('council-device', JSON.stringify({ v: 0, sid: 'sidQ', snap: true }));
+    },
+  });
+  await new Promise(r => setTimeout(r, 10));
+  assert.equal(h.C.readMemo(), null, 'a memo of another version is not read');
+  assert.equal(h.C.bootChat(), 'sidZ');
+  assert.equal(await h.C.loadSnap('sidZ'), null, 'nor a snapshot of another version');
+  h.w.localStorage.setItem('council-device', '{not json');
+  assert.equal(h.C.readMemo(), null, 'nor garbage');
+  // at most six chats are kept, the newest
+  for (let i = 0; i < 9; i++) {
+    await h.C.saveSnap({ sid: `chat${i}`, html: '<div></div>', epoch: 'E', seq: 1 });
+    await new Promise(r => setTimeout(r, 2));
+  }
+  assert.deepEqual([...store.m.keys()].sort(), ['chat3', 'chat4', 'chat5', 'chat6', 'chat7', 'chat8']);
+  // and none bigger than the cap
+  assert.equal(await h.C.saveSnap({ sid: 'huge', html: 'x'.repeat(3 * 1024 * 1024 + 1), epoch: 'E', seq: 1 }), false);
+  assert.equal(store.m.has('huge'), false);
+  // a chat the server says is gone is forgotten
+  h.C.writeMemo({ sid: 'chat8', snap: true });
+  h.C.handle({ type: 'route_error', error: 'chat not found' });
+  await new Promise(r => setTimeout(r, 5));
+  assert.equal(store.m.has('sidZ'), false, 'the refused chat leaves the device');
+});
+
+test('the connection modes: catching_up is named, entered by a hello, and refuses an illegal move',
+  { skip: HAPPY ? false : 'happy-dom not installed (cd tests && npm install)' }, async t => {
+  const { C } = await mkHarness(t);
+  assert.deepEqual([...C.CONN_MODES], ['connecting', 'live', 'catching_up', 'retrying']);
+  C.conn.sock.onopen();
+  assert.equal(C.setConnMode('catching_up'), true);
+  assert.equal(C.setConnMode('catching_up'), false, 'no move to where it is');
+  assert.equal(C.setConnMode('retrying'), true);
+  assert.equal(C.conn.inbox, null, 'leaving it drops what was held');
+  assert.equal(C.setConnMode('catching_up'), false, 'a dropped stream cannot be catching up');
+  assert.equal(C.setConnMode('connecting'), true);
 });
 
 // ------------------------------------------------- UI: the verification badge
@@ -1417,7 +1717,7 @@ test('the transcript pane has one named mode, moved only by the legal moves (pur
   const { C } = await mkHarness(t);
   const M = C.transcriptMove;
   assert.deepEqual([...C.TRANSCRIPT_MODES], ['live', 'catching_up', 'redrawing',
-    'offscreen_catching_up', 'offscreen_redrawing', 'offscreen_waiting']);
+    'offscreen_catching_up', 'offscreen_redrawing', 'offscreen_waiting', 'topping_up']);
   // the pure rule: legal moves…
   for (const [from, to, pane] of [
     ['catching_up', 'live', false], ['redrawing', 'live', false], ['live', 'redrawing', false],
@@ -1426,6 +1726,11 @@ test('the transcript pane has one named mode, moved only by the legal moves (pur
     ['live', 'catching_up', false], ['offscreen_waiting', 'catching_up', false],
     ['live', 'offscreen_catching_up', true], ['catching_up', 'offscreen_catching_up', true],
     ['offscreen_waiting', 'offscreen_redrawing', true], ['offscreen_waiting', 'offscreen_redrawing', false],
+    // a reconnect that names what the screen holds, from anywhere; it ends at
+    // replay_done, or meets a reset of the chat
+    ['live', 'topping_up', false], ['offscreen_catching_up', 'topping_up', false],
+    ['topping_up', 'live', false], ['topping_up', 'redrawing', false],
+    ['topping_up', 'offscreen_catching_up', true],
   ]) assert.equal(M(from, to, pane), true, `${from} > ${to}${pane ? ' (new hidden pane)' : ''}`);
   // …and refused ones: into a hidden build without a hidden pane, out of one
   // with a pane, a redraw that skips the server's catch-up, unknown names
@@ -1435,6 +1740,8 @@ test('the transcript pane has one named mode, moved only by the legal moves (pur
     ['live', 'offscreen_waiting', false], ['redrawing', 'offscreen_waiting', false],
     ['catching_up', 'offscreen_redrawing', true], ['live', 'live', false],
     ['live', 'replaying', false], ['bogus', 'live', false],
+    ['topping_up', 'topping_up', false], ['topping_up', 'offscreen_waiting', false],
+    ['topping_up', 'offscreen_catching_up', false],
   ]) assert.equal(M(from, to, pane), false, `${from} > ${to}${pane ? ' (new hidden pane)' : ''}`);
   // the setter refuses an illegal move and leaves the mode alone
   assert.equal(C.state.transcriptMode, 'catching_up');

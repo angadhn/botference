@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <!-- the council: three voices at one table -->
+  <rect width="512" height="512" rx="112" fill="#1d2126"/>
+  <circle cx="256" cy="256" r="150" fill="none" stroke="#3a4049" stroke-width="10"/>
+  <circle cx="256" cy="150" r="58" fill="#d9774e"/>
+  <circle cx="164" cy="309" r="58" fill="#5b93d6"/>
+  <circle cx="348" cy="309" r="58" fill="#3fae8c"/>
+</svg>

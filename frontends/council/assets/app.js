@@ -382,7 +382,7 @@
   // the one pure rule for moving between them. freshPane: the move brings a
   // new hidden pane (a switch's or a redraw's offscreen build).
   const TRANSCRIPT_MODES = ['live', 'catching_up', 'redrawing',
-    'offscreen_catching_up', 'offscreen_redrawing', 'offscreen_waiting'];
+    'offscreen_catching_up', 'offscreen_redrawing', 'offscreen_waiting', 'topping_up'];
   const OFFSCREEN_MODES = ['offscreen_catching_up', 'offscreen_redrawing', 'offscreen_waiting'];
   // what each offscreen mode becomes when its hidden pane is swapped in
   const SWAPS_TO = { offscreen_catching_up: 'catching_up', offscreen_redrawing: 'redrawing', offscreen_waiting: 'live' };
@@ -396,6 +396,12 @@
     ...Object.entries(SWAPS_TO).map(([a, b]) => a + '>' + b),
     // a (re)connect with no switch starts a clean catch-up from anywhere
     ...TRANSCRIPT_MODES.map(m => m + '>catching_up'),
+    // a reconnect that names what this tab already holds keeps the screen
+    // and is sent only what is new (from anywhere: a cached paint of the
+    // switched-to chat counts as holding it)…
+    ...TRANSCRIPT_MODES.filter(m => m !== 'topping_up').map(m => m + '>topping_up'),
+    // …which is over at replay_done, or met a reset of the chat
+    'topping_up>live', 'topping_up>redrawing',
   ]);
   const TRANSCRIPT_MOVES_WITH_PANE = new Set([
     // a (re)connect for a switch, or a clear during the server's replay
@@ -1493,14 +1499,27 @@
   //                           (no blank flash);
   //   offscreen_redrawing   — a cleared chat is being drawn in a hidden pane;
   //   offscreen_waiting     — the hidden pane has the history; it swaps in at
-  //                           the opening chat's first live ready.
+  //                           the opening chat's first live ready;
+  //   topping_up            — the stream was reopened on the chat already on
+  //                           screen, naming the last event this tab holds, and
+  //                           the server is sending only what came after it:
+  //                           it lands on screen as it is, typed by nobody,
+  //                           with nothing cleared ((re)connect → replay_done).
   // The hidden pane (replayBuffer) exists exactly in the offscreen_ modes;
   // only setTranscriptMode sets or drops it. Swapping it in moves each
   // offscreen_ mode to its on-screen twin (SWAPS_TO).
   let replayBuffer = null;
   const container = () => replayBuffer || els.transcript;
   function offscreen() { return OFFSCREEN_MODES.includes(state.transcriptMode); }
-  function serverReplay() { return state.transcriptMode === 'catching_up' || state.transcriptMode === 'offscreen_catching_up'; }
+  // the server is sending history (all of it, or only what is new): nothing
+  // arriving now is being written as we watch
+  // a whole transcript is being drawn (a replay, a hidden pane, a redraw):
+  // the rounds are laid out once, when it is in place
+  const layoutDeferred = () => serverReplay() || offscreen();
+  function serverReplay() {
+    return state.transcriptMode === 'catching_up' || state.transcriptMode === 'offscreen_catching_up'
+      || state.transcriptMode === 'topping_up';
+  }
   function setTranscriptMode(to, freshPane = null) {
     if (!transcriptMove(state.transcriptMode, to, !!freshPane)) return false;
     state.transcriptMode = to;
@@ -1514,7 +1533,8 @@
   // While a replay streams in, the "did the user scroll up?" heuristic is
   // meaningless (the user did nothing — the layout is moving under them),
   // so it is suppressed entirely and the view stays pinned.
-  const replayActive = () => state.transcriptMode !== 'live' && state.transcriptMode !== 'offscreen_waiting';
+  const replayActive = () => state.transcriptMode !== 'live' && state.transcriptMode !== 'offscreen_waiting'
+    && state.transcriptMode !== 'topping_up';
   const pinned = () => replayActive() || atBottom();
   function pinBottom() { els.chat.scrollTop = els.chat.scrollHeight; els.jump.hidden = true; }
   // pin now AND after layout settles (fonts, images, status strip): a late
@@ -1527,45 +1547,190 @@
   let holdFollowUntil = 0;   // a deliberate layout change (unfolding a report) is not new content
   function follow(wasPinned) {
     if (offscreen()) return; // offscreen render: nothing to scroll
+    // a whole history drawn on screen in one go (catching_up), or a cleared
+    // chat being drawn again (redrawing): the end of it lands the view
+    // (replay_done, ready), and pinning after every message would force a
+    // layout of the whole growing transcript per message
+    if (state.transcriptMode === 'catching_up' || state.transcriptMode === 'redrawing') return;
     if (Date.now() < holdFollowUntil) return;
     if (wasPinned) pinBottom();
     else els.jump.hidden = false;
   }
   els.chat.addEventListener('scroll', () => { if (atBottom()) els.jump.hidden = true; rememberScroll(); });
-  // ── where you were, across a reload ────────────────────────────────
-  // A phone evicts a background tab and reloads it on return; the replay
-  // would land at the bottom, wherever you had been reading. So the place is
-  // written to sessionStorage (this tab only) as you scroll and when the tab
-  // hides, and put back once the same chat's replay has landed — unless you
-  // were at the bottom, where "the bottom" is the right answer anyway.
-  const SCROLL_KEY = 'council-scroll';
+  // ── what this device remembers, across a reload or a cold start ─────────
+  // A phone's home-screen app is often killed in the background and started
+  // again from scratch: no tab, no URL worth trusting, no page in memory. So
+  // the device keeps, for itself:
+  //   • the MEMO (localStorage, one small record): which chat was open and
+  //     where in it the reader was. It is what a cold start opens, before
+  //     anything has been asked of the server.
+  //   • SNAPSHOTS (IndexedDB, a few chats): the drawn transcript of a chat,
+  //     with the replay cursor it was drawn to (epoch + seq). A cold start
+  //     paints the open chat from it at once and asks the server only for
+  //     what came after (?after=<seq>&epoch=<epoch>); a snapshot taken while
+  //     a bot was mid-answer is painted but not trusted as a cursor.
+  // Both are versioned: a record of any other version is ignored and
+  // overwritten, so a change of format can never stop the page loading.
+  // Both are bounded: one memo, SNAP_MAX snapshots of at most SNAP_BYTES.
+  // There is no sign-out in this app to clear them on; forgetChat() drops a
+  // chat the server says is gone.
+  const MEMO_KEY = 'council-device';
+  const MEMO_V = 1;
+  const SNAP_V = 1, SNAP_MAX = 6, SNAP_BYTES = 3 * 1024 * 1024;
+  function readMemo() {
+    try {
+      const m = JSON.parse(localStorage.getItem(MEMO_KEY) || 'null');
+      return m && m.v === MEMO_V && typeof m.sid === 'string' && /^[\w-]+$/.test(m.sid) ? m : null;
+    } catch { return null; }
+  }
+  function writeMemo(patch) {
+    try {
+      const cur = readMemo() || { v: MEMO_V };
+      const next = { ...cur, ...patch, v: MEMO_V, at: Date.now() };
+      if (patch.sid && cur.sid !== patch.sid) { next.read = patch.read || null; next.snap = !!patch.snap; }
+      localStorage.setItem(MEMO_KEY, JSON.stringify(next));
+    } catch { /* a private window: this visit only */ }
+  }
+  // the snapshot store: IndexedDB, or (for the DOM tests) whatever the page
+  // was handed as window.councilDeviceStore — {get, put, del, all}, each a
+  // promise. No store at all is a store that remembers nothing.
+  const snapStore = (() => {
+    if (window.councilDeviceStore) return window.councilDeviceStore;
+    if (typeof indexedDB === 'undefined' || !indexedDB) return null;
+    let dbp = null;
+    const db = () => dbp || (dbp = new Promise((ok, no) => {
+      const r = indexedDB.open('council-device', 1);
+      r.onupgradeneeded = () => r.result.createObjectStore('chats', { keyPath: 'sid' });
+      r.onsuccess = () => ok(r.result);
+      r.onerror = () => no(r.error);
+    }));
+    const run = (mode, fn) => db().then(d => new Promise((ok, no) => {
+      const tx = d.transaction('chats', mode);
+      const q = fn(tx.objectStore('chats'));
+      tx.oncomplete = () => ok(q && q.result);
+      tx.onerror = () => no(tx.error);
+    }));
+    return {
+      get: sid => run('readonly', st => st.get(sid)),
+      put: rec => run('readwrite', st => st.put(rec)),
+      del: sid => run('readwrite', st => st.delete(sid)),
+      all: () => run('readonly', st => st.getAll()),
+    };
+  })();
+  const snapOk = rec => !!rec && rec.v === SNAP_V && typeof rec.html === 'string' && typeof rec.sid === 'string';
+  async function saveSnap(rec) {
+    if (!snapStore || !rec || !rec.sid) return false;
+    if (rec.html.length > SNAP_BYTES) { try { await snapStore.del(rec.sid); } catch { } return false; }
+    try {
+      await snapStore.put({ ...rec, v: SNAP_V, at: Date.now() });
+      const all = (await snapStore.all()) || [];
+      const extra = all.filter(r => r && r.sid !== rec.sid)
+        .sort((a, b) => (b.at || 0) - (a.at || 0)).slice(SNAP_MAX - 1);
+      for (const r of extra) await snapStore.del(r.sid);
+      for (const r of all) if (r && r.v !== SNAP_V) await snapStore.del(r.sid);
+      return true;
+    } catch { return false; }
+  }
+  async function loadSnap(sid) {
+    if (!snapStore || !sid) return null;
+    try { const r = await snapStore.get(sid); return snapOk(r) ? r : null; } catch { return null; }
+  }
+  // a chat the server says is not there any more
+  function forgetChat(sid) {
+    if (!sid) return;
+    sessionCache.delete(sid);
+    const m = readMemo();
+    if (m && m.sid === sid) { try { localStorage.removeItem(MEMO_KEY); } catch { } }
+    if (snapStore) snapStore.del(sid).catch(() => { });
+  }
+  // ── where the reader is: an anchor, not a pixel offset ──
+  // The first message whose bottom is below the top of the view, how far into
+  // it the view starts, and a short fingerprint of its text, so a transcript
+  // drawn again (another device width, a reflow, two new messages) still
+  // lands on the same words. {bottom: true} when the reader was at the end.
+  const topOf = el => el.getBoundingClientRect().top - els.chat.getBoundingClientRect().top + els.chat.scrollTop;
+  const kidPrint = el => hashText(String(el.textContent || '').slice(0, 160));
+  function readingAnchor() {
+    const kids = els.transcript.children;
+    if (!kids.length || atBottom()) return { bottom: true };
+    const top = els.chat.scrollTop;
+    let lo = 0, hi = kids.length - 1;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      const k = kids[mid];
+      if (topOf(k) + k.getBoundingClientRect().height <= top) lo = mid + 1; else hi = mid;
+    }
+    const k = kids[lo];
+    return { i: lo, off: Math.round(top - topOf(k)), h: kidPrint(k), n: kids.length };
+  }
+  function restoreAnchor(a) {
+    if (!a || a.bottom) return false;
+    const kids = els.transcript.children;
+    let k = kids[a.i];
+    if (!k || kidPrint(k) !== a.h) {
+      k = null;
+      for (let d = 1; d <= 8 && !k; d++) {
+        for (const j of [a.i - d, a.i + d]) if (kids[j] && kidPrint(kids[j]) === a.h) { k = kids[j]; break; }
+      }
+    }
+    if (!k) return false;
+    const land = () => { els.chat.scrollTop = Math.max(0, topOf(k) + (a.off || 0)); els.jump.hidden = atBottom(); };
+    land();
+    // content-visibility and late images settle sizes above the anchor: land
+    // again once layout has had a frame
+    raf(() => { if (!replayActive()) land(); });
+    return true;
+  }
+  // the chat whose transcript is on screen now
+  const shownSid = () => switchTarget() || state.currentSid || conn.chat || '';
   let scrollMemoTimer = null;
   function rememberScroll() {
-    if (!state.currentSid || offscreen() || serverReplay()) return;
+    if (!shownSid() || offscreen() || serverReplay()) return;
     if (scrollMemoTimer) return;
     scrollMemoTimer = setTimeout(() => {
       scrollMemoTimer = null;
-      try {
-        sessionStorage.setItem(SCROLL_KEY, JSON.stringify({
-          sid: state.currentSid, top: els.chat.scrollTop, atBottom: atBottom(),
-          n: els.transcript.children.length, at: Date.now(),
-        }));
-      } catch { }
+      if (!shownSid() || offscreen() || serverReplay()) return;
+      writeMemo({ sid: shownSid(), read: readingAnchor() });
     }, 250);
   }
+  // put the reader back where the memo says, if the memo is about this chat
   function recallScroll() {
-    let memo = null;
-    try { memo = JSON.parse(sessionStorage.getItem(SCROLL_KEY) || 'null'); } catch { }
-    if (!memo || memo.sid !== state.currentSid || memo.atBottom) return false;
-    // the same transcript, give or take a few live messages — otherwise the
-    // offsets mean nothing and the bottom is the honest landing
-    if (Math.abs((memo.n || 0) - els.transcript.children.length) > 3) return false;
-    els.chat.scrollTop = memo.top;
-    els.jump.hidden = atBottom();
-    return true;
+    const m = readMemo();
+    if (!m || m.sid !== shownSid() || !m.read) return false;
+    return restoreAnchor(m.read);
   }
-  document.addEventListener('visibilitychange', () => { if (document.hidden) { scrollMemoTimer = null; rememberScroll(); } });
-  window.addEventListener('pagehide', () => { if (scrollMemoTimer) { clearTimeout(scrollMemoTimer); scrollMemoTimer = null; } rememberScroll(); });
+  // what a snapshot of the chat on screen is, now
+  function snapshotNow() {
+    const sid = shownSid();
+    if (!sid || offscreen() || serverReplay() || !els.transcript.children.length) return null;
+    // a cursor is only honest when nothing is half-drawn: no answer streaming,
+    // no turn under way, the stream on this very chat
+    const idle = !Object.keys(state.streams).length && state.roomTurn === 'idle'
+      && state.attachMode === 'open' && conn.chat === sid && !!conn.epoch;
+    return {
+      sid, html: els.transcript.innerHTML, read: readingAnchor(),
+      epoch: idle ? conn.epoch : null, seq: idle ? conn.lastSeq : 0,
+      sticky: state.routeSticky, lastUser: state.lastUserText,
+      atBottom: atBottom(), scrollTop: els.chat.scrollTop,
+    };
+  }
+  function persistNow() {
+    const snap = snapshotNow();
+    if (!snap) return;
+    writeMemo({ sid: snap.sid, read: snap.read, snap: !!snapStore });
+    saveSnap(snap);
+  }
+  // after a turn settles, the snapshot is brought up to date once the room
+  // has been quiet a moment (one timer, rescheduled, never stacked)
+  let persistTimer = null;
+  function persistSoon() {
+    clearTimeout(persistTimer);
+    persistTimer = setTimeout(() => { persistTimer = null; persistNow(); }, 2500);
+  }
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) { clearTimeout(scrollMemoTimer); scrollMemoTimer = null; persistNow(); }
+  });
+  window.addEventListener('pagehide', () => { clearTimeout(scrollMemoTimer); scrollMemoTimer = null; persistNow(); });
   els.jump.addEventListener('click', () => pinBottom());
   // late layout shifts (image loads, font swaps) re-assert the bottom as
   // long as the user hasn't deliberately scrolled up (jump pill hidden)
@@ -2467,7 +2632,7 @@
   }
   // a message was painted: if it carries (or carried) a list, fold again
   function noteTasks(div) {
-    if (offscreen()) return;                // offscreen build: the flush rescans
+    if (offscreen() || serverReplay()) return;  // a replay or offscreen build: its end rescans
     if (div.hasAttribute('data-tasks')) renderTasks();
   }
   function rescanTasks() { renderTasks(); }  // boundary: the transcript was replaced
@@ -2679,7 +2844,8 @@
     return { title: m[0].trim().replace(/^\[|\]$/g, ''), rest: s.slice(m[0].length) };
   }
 
-  function addMsg(speaker, text, { streaming = false, attachments = [] } = {}) {
+  // layout: false — the caller lays the rounds out once, after a batch
+  function addMsg(speaker, text, { streaming = false, attachments = [], layout = true } = {}) {
     const wasPinned = pinned();
     const div = document.createElement('div');
     const who = String(speaker || 'system').toLowerCase();
@@ -2719,7 +2885,8 @@
       }
     }
     container().appendChild(div);
-    if (who === 'user') layoutRounds();
+    // a replay lays the rounds out once, at its end
+    if (who === 'user' && layout && !layoutDeferred()) layoutRounds();
     noteTasks(div);
     noteArtifacts(div);
     if (!offscreen()) {
@@ -2765,13 +2932,21 @@
       if (ev.stream_id) s.el.dataset.streamId = String(ev.stream_id);
     }
     const wasPinned = pinned();
-    s.text += String(ev.text || '');
+    s.text = withDelta(s.text, ev);
     // in instant mode `shown` is simply kept at the end, so a reader who flips
-    // the switch mid-answer does not watch the text rewind
-    if (!typewriterOn()) s.shown = s.text.length;
+    // the switch mid-answer does not watch the text rewind — and history
+    // (a replay, a top-up) is never typed: it was written long ago
+    if (!typewriterOn() || serverReplay()) s.shown = s.text.length;
     paint(s.el, shownText(s));
     follow(wasPinned);
-    startTyping();
+    if (!serverReplay()) startTyping();
+  }
+  // a delta that says where in its stream it starts (`at`) is put in place,
+  // so a run re-sent in a top-up never doubles the text it overlaps
+  function withDelta(text, ev) {
+    const add = String(ev.text || '');
+    return (typeof ev.at === 'number' && ev.at >= 0 && ev.at <= text.length)
+      ? text.slice(0, ev.at) + add : text + add;
   }
   function finalizeStream(ev) {
     const key = `${ev.speaker}:${ev.stream_id}`;
@@ -2877,7 +3052,7 @@
         Number(card.dataset.start) || 0);
     }
     if (to !== 'working') { const act = card.querySelector('.agent-act'); if (act) act.remove(); }
-    layoutRounds();
+    if (!layoutDeferred()) layoutRounds();
     return true;
   }
   // A card RESTORED from a saved chat (a /resume) still saying "working" can
@@ -2959,7 +3134,7 @@
       container().appendChild(card);   // no summoner on screen: stand alone
     }
     paintAgentHead(card, meta);
-    layoutRounds();
+    if (!layoutDeferred()) layoutRounds();
     if (!offscreen()) { updateEmpty(); follow(wasPinned); }
     return card;
   }
@@ -3013,11 +3188,11 @@
       if (!s) s = state.streams[key] = { text: '', shown: 0, el: card };
       const wasPinned = pinned();
       card.classList.add('streaming');
-      s.text += String(ev.text || '');
-      if (!typewriterOn()) s.shown = s.text.length;
+      s.text = withDelta(s.text, ev);
+      if (!typewriterOn() || serverReplay()) s.shown = s.text.length;
       paint(card, shownText(s));
       follow(wasPinned);
-      startTyping();
+      if (!serverReplay()) startTyping();
     } else if (ev.kind === 'tool_start') {
       const act = card.querySelector('.agent-act');
       if (act) act.textContent = laneActivity(ev);
@@ -4696,12 +4871,17 @@
   // old chat + a syncing pill — never a blank flash.
   function snapshotCurrent() {
     if (!state.currentSid || offscreen() || !els.transcript.children.length) return;
-    cachePut(state.currentSid, {
-      html: els.transcript.innerHTML,
-      scrollTop: els.chat.scrollTop,
-      atBottom: atBottom(),
-    });
+    const snap = snapshotNow();
+    if (!snap || snap.sid !== state.currentSid) {
+      cachePut(state.currentSid, { html: els.transcript.innerHTML, scrollTop: els.chat.scrollTop, atBottom: atBottom() });
+      return;
+    }
+    cachePut(snap.sid, snap);
+    saveSnap(snap);     // the device keeps it too, for a cold start
   }
+  // a cached paint that may stand as the cursor: drawn while idle, with the
+  // epoch and seq it was drawn to
+  const cursorOk = c => !!c && !!c.epoch && c.seq > 0;
   function setSyncing(on) { if (els.sync) els.sync.hidden = !on; }
   function switchTo(sid) {
     if (!sid) return;
@@ -4720,8 +4900,16 @@
       els.transcript.innerHTML = cached.html;
       updateEmpty();
       if (cached.atBottom) pinBottom();
-      else { els.chat.scrollTop = cached.scrollTop; els.jump.hidden = atBottom(); }
+      else if (!restoreAnchor(cached.read)) { els.chat.scrollTop = cached.scrollTop; els.jump.hidden = atBottom(); }
     }
+    // the cached paint is this chat up to a known event: reattach naming it,
+    // and only what came after is sent
+    if (cursorOk(cached)) {
+      holdCursor(sid, cached.epoch, cached.seq);
+      state.routeSticky = cached.sticky || '';
+      state.lastUserText = cached.lastUser || '';
+      renderRoutes();
+    } else dropCursor();
     // the panel always describes what is ON SCREEN: the cached paint if we had
     // one, the outgoing chat until its replay lands if we didn't
     rescanTasks();
@@ -4738,14 +4926,19 @@
     const buf = replayBuffer;
     setTranscriptMode(SWAPS_TO[state.transcriptMode]);
     const sameAsCached = !!cached && cached.html === buf.innerHTML;
+    // a rebuild of the chat already on screen (a reconnect the server could
+    // not top up): the reader stays on the words they were reading
+    const anchor = rebuildAnchor;
+    rebuildAnchor = null;
     els.transcript.innerHTML = '';
     while (buf.firstChild) els.transcript.appendChild(buf.firstChild);
     layoutRounds();
     updateEmpty();
     rescanTasks(); // whole transcript replaced: re-derive the current list
-    if (sameAsCached && !cached.atBottom) els.jump.hidden = atBottom();
-    else settleBottom();
+    if (sameAsCached && !cached.atBottom) { if (!restoreAnchor(cached.read)) els.jump.hidden = atBottom(); }
+    else if (!restoreAnchor(anchor)) settleBottom();
   }
+  let rebuildAnchor = null;   // where the reader was when a rebuild began, or null
   function endSwitch() {
     flushReplayBuffer();
     setAttachMode('open');
@@ -5564,9 +5757,25 @@
 
   // ── event handling ──
   function handle(ev) {
+    // the cursor: every recorded event names its place in the bridge's
+    // history; one this tab already holds (a run re-sent to top it up) is
+    // not drawn twice
+    if (typeof ev.seq === 'number') {
+      if (ev.seq <= conn.lastSeq && conn.epoch) return;
+      conn.lastSeq = ev.seq;
+    }
     switch (ev.type) {
       case 'hello':
         state.bridgeId = ev.bridge_id || null;
+        // the server says what follows: only what is new, or everything
+        if (ev.replay === 'delta') {
+          if (state.transcriptMode !== 'topping_up') setTranscriptMode('topping_up');
+        } else {
+          if (state.transcriptMode === 'topping_up') prepFull();   // asked for a top-up, given all
+          conn.lastSeq = 0;
+        }
+        if ('epoch' in ev) conn.epoch = ev.epoch || null;
+        if ('chat' in ev) conn.chat = ev.chat || switchTarget() || conn.chat;
         if (Number(ev.heartbeat_ms) > 0) conn.heartbeatMs = Number(ev.heartbeat_ms);
         // a freshly spawned bridge is still executing its /resume: its replay
         // shows the interstitial startup chat, so the offscreen buffer must
@@ -5580,6 +5789,7 @@
         // the next 'projects' event correct the URL. Remember the refused id
         // so routeHash doesn't immediately re-ask for it (toast loop).
         state.routeErrorSid = switchTarget() || hashSid() || null;
+        forgetChat(state.routeErrorSid);
         // put the URL back now: switchTo already wrote the refused id into
         // it, and a hash naming one chat over a header and transcript of
         // another is exactly the mismatch this toast is apologising for
@@ -5616,9 +5826,9 @@
             handleAgentRoom(e);
             const card = summonCard(e.agent.id);
             if (card) card.dataset.restored = '1';
-          } else addMsg(e.speaker, e.text);
+          } else addMsg(e.speaker, e.text, { layout: false });
         }
-        layoutRounds();
+        if (!layoutDeferred()) layoutRounds();
         break;
       case 'video_watch':
         // start / done / error for one Gemini video watch (core/botference.py
@@ -5736,12 +5946,13 @@
         if (!serverReplay()) {
           if (offscreen()) endSwitch();
           else if (switchTarget()) { dropSwitch(); setSyncing(false); }
-          if (state.transcriptMode === 'redrawing') { setTranscriptMode('live'); settleBottom(); renderTasks(); }
+          if (state.transcriptMode === 'redrawing') { setTranscriptMode('live'); layoutRounds(); settleBottom(); renderTasks(); }
         }
         // a watch always ends inside the turn it started in; if its 'done'
         // was lost (history trimmed, tab joined mid-watch) the idle boundary
         // settles the mark rather than leaving it spinning forever
         if (state.gemini.phase === 'watching') geminiPhase(null);
+        if (!serverReplay()) persistSoon();
         setRoomTurn('idle');
         settleCard();
         freezeLanes();
@@ -5753,6 +5964,7 @@
         showQueued(ev.pending || 0);
         break;
       case 'clear_panes':
+        if (ev.epoch) conn.epoch = ev.epoch;
         state.streams = {};
         liveCard = null;
         resetLanes();
@@ -5769,11 +5981,22 @@
           els.transcript.innerHTML = '';
           updateEmpty();
           rescanTasks();
-          const to = { live: 'redrawing', offscreen_waiting: 'offscreen_redrawing' }[state.transcriptMode];
+          const to = { live: 'redrawing', topping_up: 'redrawing', offscreen_waiting: 'offscreen_redrawing' }[state.transcriptMode];
           if (to) setTranscriptMode(to);
         }
         break;
       case 'replay_done': {
+        if ('epoch' in ev && ev.epoch) conn.epoch = ev.epoch;
+        // a top-up: the screen already had the chat, and now has what is new.
+        // Nothing moves under the reader; a switch onto a cached paint is over.
+        if (state.transcriptMode === 'topping_up') {
+          setTranscriptMode('live');
+          layoutRounds();
+          renderTasks();
+          if (switchTarget()) { dropSwitch(); setSyncing(false); }
+          if (atBottom()) els.jump.hidden = true;
+          break;
+        }
         // server-side history replay boundary (connect/reconnect/reattach):
         // the catch-up (or redraw) is over; a hidden pane waits to swap in
         const over = offscreen() ? 'offscreen_waiting' : 'live';
@@ -5786,7 +6009,7 @@
         // a resuming bridge keeps buffering until its live 'ready';
         // otherwise land where the reader was before the reload, or pinned
         // at the very bottom, re-asserted after layout settles
-        if (!offscreen()) { if (!recallScroll()) settleBottom(); renderTasks(); }
+        if (!offscreen()) { layoutRounds(); if (!recallScroll()) settleBottom(); renderTasks(); }
         break;
       }
       case 'permission_request': permissionCard(ev); break;
@@ -5807,6 +6030,8 @@
         // bridge. The chat is redrawn offscreen (clear_panes, above) and
         // swapped in at its ready, so the reader sees no blank moment.
         state.bridgeId = ev.bridge_id || null;
+        // another bridge, another history: its events count from one again
+        holdCursor(conn.chat, ev.epoch || null, 0);
         noteResuming(!!ev.resuming);
         addMsg('system', ev.text || 'The bots were stopped. They start again with your next message.');
         setRoomTurn('idle');
@@ -5845,17 +6070,23 @@
   // ever do — while WebSocket upgrades are proxied unbuffered.
   // The connection is in one of CONN_MODES, kept in conn.mode and moved
   // only by setConnMode, which refuses a move not in CONN_MOVES:
-  //   connecting — a stream is being opened (the status line is left as is);
-  //   live       — a stream is open and delivering events;
-  //   retrying   — the stream dropped; conn.retryTimer will open a new one.
+  //   connecting  — a stream is being opened (the status line is left as is);
+  //   live        — a stream is open and delivering events;
+  //   catching_up — a stream is open and the server is sending what this tab
+  //                 missed (hello … replay_done). Those events are HELD in
+  //                 conn.inbox and drawn in one go at replay_done, so a long
+  //                 history never builds up on screen message by message;
+  //   retrying    — the stream dropped; conn.retryTimer will open a new one.
   // conn.transport says which kind of stream: 'ws', or 'sse' once WebSocket
   // has proved unusable here (it stays on SSE for reattaches too). Opening a
   // stream always closes the old one first and cancels a pending retry, so
   // there is never more than one live stream (two meant every message twice).
-  const CONN_MODES = ['connecting', 'live', 'retrying'];
+  const CONN_MODES = ['connecting', 'live', 'catching_up', 'retrying'];
   const CONN_MOVES = new Set([
     'connecting>connecting', 'connecting>live', 'connecting>retrying',
     'live>connecting', 'live>retrying', 'retrying>connecting',
+    'connecting>catching_up', 'live>catching_up', 'catching_up>live',
+    'catching_up>connecting', 'catching_up>retrying',
   ]);
   //
   // A phone that sleeps, backgrounds the tab, or hops from wifi to mobile
@@ -5867,15 +6098,24 @@
   // anything, a ping included — tells a quiet room from a dead stream. A
   // stream silent for too long is reopened, and the reopen replays the chat
   // from the server, so whatever was missed is caught up (reviveIfSilent).
+  // The replay cursor: conn.chat is the chat this tab's transcript holds, up
+  // to event conn.lastSeq of bridge epoch conn.epoch (both from the server).
+  // A stream reopened on that same chat names them, and only what is new is
+  // sent; any other attach asks for everything.
   const conn = {
     mode: 'connecting', transport: 'ws', sock: null, es: null, retryTimer: null, retryMs: 1000,
     heardAt: Date.now(), heartbeatMs: 15000,
+    inbox: null, chat: null, epoch: null, lastSeq: 0,
   };
+  function holdCursor(sid, epoch, seq) { conn.chat = sid || null; conn.epoch = epoch || null; conn.lastSeq = Number(seq) || 0; }
+  function dropCursor() { conn.epoch = null; conn.lastSeq = 0; }
   function setConn(cls, txt) { els.conn.className = `conn ${cls}`; els.conn.textContent = txt; }
   function setConnMode(to) {
     if (!CONN_MODES.includes(to) || !CONN_MOVES.has(conn.mode + '>' + to)) return false;
     clearTimeout(conn.retryTimer);
     conn.retryTimer = null;
+    if (to !== 'catching_up') conn.inbox = null;
+    else if (!conn.inbox) conn.inbox = [];
     conn.mode = to;
     if (to === 'live') { conn.retryMs = 1000; setConn('ok', '● live'); }
     if (to === 'retrying') {
@@ -5889,7 +6129,18 @@
   // wins, then the open chat (reconnects stay on it), then a deep link
   function chatParam() {
     const sid = switchTarget() || state.currentSid || hashSid();
-    return sid ? '?chat=' + encodeURIComponent(sid) : '';
+    if (!sid) return '';
+    let q = '?chat=' + encodeURIComponent(sid);
+    if (cursorFor(sid)) q += `&after=${conn.lastSeq}&epoch=${encodeURIComponent(conn.epoch)}`;
+    return q;
+  }
+  // may this attach name the cursor? Only for the chat the screen holds, and
+  // only while what is on screen is that chat drawn to that event
+  function cursorFor(sid) {
+    if (!sid || sid !== conn.chat || !conn.epoch || !(conn.lastSeq > 0)) return false;
+    if (offscreen()) return false;
+    return state.transcriptMode === 'live' || state.transcriptMode === 'topping_up'
+      || (state.transcriptMode === 'catching_up' && els.transcript.children.length > 0);
   }
   function resetView() {
     // reconnect replays server history from scratch: start clean, keep the
@@ -5906,8 +6157,21 @@
   // connect-time view prep: a deliberate chat switch keeps the visible
   // transcript (cached paint or the outgoing chat) and builds the replayed
   // one offscreen; anything else starts clean
+  // A cursor is named: the screen stays exactly as it is (topping_up). A chat
+  // already on screen otherwise is rebuilt in a hidden pane and swapped in
+  // whole, the reader kept on the words they were reading; an empty screen
+  // simply fills.
   function prepView() {
-    if (switchTarget()) {
+    const sid = switchTarget() || state.currentSid || hashSid();
+    if (cursorFor(sid)) {
+      setTranscriptMode('topping_up');
+      return;
+    }
+    prepFull();
+  }
+  function prepFull() {
+    if (switchTarget() || els.transcript.children.length) {
+      if (!switchTarget()) rebuildAnchor = readingAnchor();
       setTranscriptMode('offscreen_catching_up', document.createElement('div'));
       state.streams = {};
       liveCard = null;
@@ -5959,7 +6223,21 @@
   function onLine(data) {
     conn.heardAt = Date.now();
     let ev; try { ev = JSON.parse(data); } catch { return; }
-    if (ev.type !== 'ping') handle(ev);
+    if (ev.type === 'ping') return;
+    if (ev.type === 'hello') { setConnMode('catching_up'); handle(ev); return; }
+    if (conn.mode === 'catching_up') {
+      if (ev.type !== 'replay_done') { conn.inbox.push(ev); return; }
+      drawHeld(conn.inbox, ev);
+      setConnMode('live');
+      return;
+    }
+    handle(ev);
+  }
+  // everything the server sent between hello and replay_done, drawn in one
+  // synchronous pass: the page paints once, with the history in place
+  function drawHeld(held, done) {
+    for (const ev of held) handle(ev);
+    handle(done);
   }
   function connectWS() {
     prepView();
@@ -6007,7 +6285,55 @@
   updateEmpty();
   syncSend();
   renderPanel();
-  openStream();
+
+  // ── a cold start lands where the reader was ─────────────────────────────
+  // The chat to open: the one in the URL — except in the installed app,
+  // whose URL is only the one it was started from (there is no address bar
+  // to have changed it), where the device's own memo wins. Then, if the
+  // device has that chat drawn, it is painted at once at the reader's place,
+  // and the stream asks only for what came after it.
+  const standalone = () => {
+    try { return !!(navigator.standalone || window.matchMedia('(display-mode: standalone)').matches); }
+    catch { return false; }
+  };
+  function bootChat() {
+    const memo = readMemo();
+    const linked = hashSid();
+    if (memo && (standalone() || !linked)) return memo.sid;
+    return linked;
+  }
+  function paintSnap(snap) {
+    if (!snap || state.transcriptMode !== 'catching_up' || els.transcript.children.length) return false;
+    els.transcript.innerHTML = snap.html;
+    updateEmpty();
+    state.routeSticky = snap.sticky || '';
+    state.lastUserText = snap.lastUser || '';
+    renderRoutes();
+    layoutRounds();
+    renderTasks();
+    if (cursorOk(snap)) holdCursor(snap.sid, snap.epoch, snap.seq);
+    else conn.chat = snap.sid;
+    if (!restoreAnchor(snap.read)) settleBottom();
+    cachePut(snap.sid, snap);
+    return true;
+  }
+  let booted = false;
+  function boot() {
+    if (booted) return;
+    booted = true;
+    openStream();
+  }
+  {
+    const sid = bootChat();
+    if (sid && sid !== hashSid()) syncHash(sid);
+    const memo = readMemo();
+    if (sid && snapStore && memo && memo.sid === sid && memo.snap) {
+      // never wait long on the device: a slow store is no reason to sit blank
+      const late = setTimeout(boot, 400);
+      loadSnap(sid).then(snap => { if (!booted) paintSnap(snap); }).catch(() => { })
+        .then(() => { clearTimeout(late); boot(); });
+    } else boot();
+  }
 
   // exposed for the DOM test harness
   window.__council = {
@@ -6056,6 +6382,9 @@
     // dictation
     dict, dictMime, insertAtCaret, dictInit, setDictMode, setDictEngine, DICT_ENGINES,
     // the live connection
-    conn, setConnMode, reviveIfSilent, onWake, setAgentMode,
+    conn, setConnMode, reviveIfSilent, onWake, setAgentMode, CONN_MODES, onLine,
+    // what the device remembers: the memo, the reading anchor, snapshots
+    readMemo, writeMemo, readingAnchor, restoreAnchor, snapshotNow, persistNow, loadSnap, saveSnap,
+    bootChat, paintSnap, holdCursor, cursorFor,
   };
 })();

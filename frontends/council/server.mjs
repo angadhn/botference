@@ -261,6 +261,13 @@ function acquireLock() {
 // transcript) and its own subscriber sets. Consecutive text deltas of one
 // stream are coalesced in the history, so replay stays small after long turns.
 const HISTORY_MAX = 4000;
+// Every recorded event carries `seq`, this bridge's running count, and every
+// bridge an EPOCH: this server's start, the bridge, and how many times its
+// history has been wiped. A page that already holds a chat up to some seq
+// reconnects with ?after=<seq>&epoch=<epoch> and is sent only what came
+// after it ("delta"); anything it cannot trust — another epoch, a cursor
+// older than what history still holds — gets the whole history ("full").
+const BOOT = Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
 // Not a cap: past this many live bridges, opening another chat first parks
 // the least-recently-used idle, unwatched one (its process exits; reopening
 // it respawns and replays from disk). If every bridge is busy or watched, the
@@ -359,8 +366,12 @@ function publishProjects(ev, source) {
   for (const b of bridges.values()) b.broadcast(remarkProjects(ev, b, b === source), false);
 }
 
-const helloEvent = b => ({
+const helloEvent = (b, replay = 'full') => ({
   type: 'hello', hosted: HOSTED, noauth: NO_AUTH,
+  // what follows the hello: 'full' (the whole history) or 'delta' (only what
+  // came after the page's cursor), and the cursor to keep from here on
+  // (`head`, not `seq`: this event is not history and has no place in it)
+  replay, epoch: b ? b.epoch() : null, head: b ? b.seq : 0,
   bridge: !!(b && b.available),
   bridge_id: b ? b.id : null,
   chat: b ? (b.sid || b.claimedSid) : null,
@@ -418,6 +429,13 @@ export class Bridge {
     // slash-command autocomplete. It is replayed to every client on connect.
     this.pinnedCtx = null;
     this.history = [];
+    // the replay cursor (see BOOT): seq counts recorded events, gen counts
+    // wipes, trimmedThrough is the newest seq no longer in history, and
+    // streamLen is how much text each live stream has sent (the `at` offset)
+    this.seq = 0;
+    this.gen = 0;
+    this.trimmedThrough = 0;
+    this.streamLen = new Map();
     this.clients = new Set();     // SSE responses attached to this chat
     this.wsClients = new Set();   // WebSocket connections (primary transport)
     // messages the reader sent while a saved chat is still being opened: a
@@ -480,21 +498,62 @@ export class Bridge {
   opening() { return this.phase === 'opening' || this.phase === 'resuming'; }
   // the process's own start-up is over (its first 'ready' has come)
   startedUp() { return this.phase === 'resuming' || this.live(); }
+  epoch() { return `${BOOT}.${this.id}.${this.gen}`; }
+  // history is wiped (a resume or a new chat): every cursor into it is void
+  wipeHistory() {
+    this.history.length = 0;
+    this.gen++;
+    this.trimmedThrough = this.seq;
+    this.streamLen.clear();
+  }
+  // a text delta says where in its stream it starts (`at`), so a page that is
+  // re-sent a coalesced run it had partly seen puts the text in place rather
+  // than adding it twice
+  noteStream(ev) {
+    const key = `${ev.model}|${ev.stream_id}|${ev.pane}`;
+    if (ev.kind === 'text_delta') {
+      const at = this.streamLen.get(key) || 0;
+      this.streamLen.delete(key);
+      this.streamLen.set(key, at + String(ev.text || '').length);
+      while (this.streamLen.size > 500) this.streamLen.delete(this.streamLen.keys().next().value);
+      ev.at = at;
+    } else if (ev.kind === 'done') this.streamLen.delete(key);
+  }
   pushHistory(ev) {
     const history = this.history;
     if (ev.type === 'stream' && ev.kind === 'text_delta') {
       const last = history[history.length - 1];
       if (last && last.type === 'stream' && last.kind === 'text_delta'
         && last.stream_id === ev.stream_id && last.model === ev.model && last.pane === ev.pane) {
+        // the run keeps its first `at`, and takes the newest seq: a cursor
+        // that saw only part of it is sent the whole run again
         last.text = String(last.text || '') + String(ev.text || '');
+        last.seq = ev.seq;
         return;
       }
+      // the record is its own object: the coalescing above must never
+      // change an event that has already been sent
+      ev = { ...ev };
     }
     history.push(ev);
-    if (history.length > HISTORY_MAX) history.splice(0, history.length - HISTORY_MAX);
+    if (history.length > HISTORY_MAX) {
+      const gone = history.splice(0, history.length - HISTORY_MAX);
+      this.trimmedThrough = Math.max(this.trimmedThrough, gone[gone.length - 1].seq || 0);
+    }
+  }
+  // the events a page holding history up to `after` has not seen
+  historyAfter(after) { return this.history.filter(e => e.seq > after); }
+  // can a page with this cursor be sent only what is new?
+  canDelta(cursor) {
+    return !!cursor && cursor.epoch === this.epoch()
+      && cursor.after >= this.trimmedThrough && cursor.after <= this.seq;
   }
   broadcast(ev, record = true) {
-    if (record) this.pushHistory(ev);
+    if (record) {
+      ev.seq = ++this.seq;
+      if (ev.type === 'stream') this.noteStream(ev);
+      this.pushHistory(ev);
+    }
     const json = JSON.stringify(ev);
     const line = `data: ${json}\n\n`;
     for (const res of this.clients) res.write(line);
@@ -653,8 +712,10 @@ export class Bridge {
     if (ev.type === 'clear_panes') {
       presence.closeBridge(this.id, 'interrupted', 'chat_reset');
       // a resume/new-chat wipes the transcript: drop stale history so a
-      // reload doesn't replay the previous chat's events over the new one
-      this.history.length = 0;
+      // reload doesn't replay the previous chat's events over the new one.
+      // The new epoch rides the event, so a page that saw it keeps a cursor.
+      this.wipeHistory();
+      ev = { ...ev, epoch: this.epoch() };
     }
     if (ev.type === 'exit') {
       this.close();
@@ -925,24 +986,36 @@ function cleanAttachments(raw) {
   return out;
 }
 
+// ?after=<seq>&epoch=<epoch>: what the page already holds of this chat
+const cursorOf = reqUrl => {
+  const q = new URLSearchParams(String(reqUrl || '').split('?')[1] || '');
+  const after = Number(q.get('after'));
+  const epoch = String(q.get('epoch') || '');
+  if (!Number.isInteger(after) || after < 0 || !/^[\w.-]{1,80}$/.test(epoch)) return null;
+  return { after, epoch };
+};
 const chatParamOf = reqUrl => {
   const q = String(reqUrl || '').split('?')[1] || '';
   const m = /(?:^|&)chat=([^&]*)/.exec(q);
   return m ? decodeURIComponent(m[1]) : '';
 };
 // shared connect sequence for /events and /ws: route_error (if the requested
-// chat could not be attached), hello, pinned context, history, replay_done
-function replayTo(send, b, routeError) {
+// chat could not be attached), hello, pinned context, history, replay_done.
+// A page that names a cursor this bridge can honour is sent only the events
+// after it (the hello says which: replay 'delta' or 'full').
+function replayTo(send, b, routeError, cursor = null) {
   if (routeError) send({ type: 'route_error', error: routeError });
-  send(helloEvent(b));
+  const delta = !routeError && b.canDelta(cursor);
+  send(helloEvent(b, delta ? 'delta' : 'full'));
   if (b.pinnedCtx) send(b.pinnedCtx);
   // freshest workspace sidebar regardless of which bridge computed it —
   // per-bridge history no longer carries projects events
   if (latestProjects) send(remarkProjects(latestProjects, b, b.id === latestProjectsFrom));
-  for (const ev of b.history) send(ev);
+  const events = delta ? b.historyAfter(cursor.after) : b.history;
+  for (const ev of events) send(ev);
   // explicit replay boundary: the client pins the transcript to the bottom
   // here instead of trusting per-event scroll heuristics during replay
-  send({ type: 'replay_done', count: b.history.length });
+  send({ type: 'replay_done', count: events.length, replay: delta ? 'delta' : 'full', head: b.seq, epoch: b.epoch() });
 }
 const agentName = a => (String(a) === 'codex' ? 'Codex' : 'Claude');
 const anyBridgeAvailable = () => {
@@ -974,7 +1047,7 @@ function retireIdleBridges(why) {
     const text = `${why}, so Claude and Codex were stopped in this chat for the change to take effect. `
       + 'They start again with your next message.';
     if (nb.opening()) nb.notice = text;
-    nb.adopt(b, { type: 'bots_stopped', text, bridge_id: nb.id, resuming: nb.opening() });
+    nb.adopt(b, { type: 'bots_stopped', text, bridge_id: nb.id, resuming: nb.opening(), epoch: nb.epoch() });
     if (!nb.opening()) nb.broadcast({ type: 'room', speaker: 'system', text });
     // messages waiting for the retired process to open the chat wait for this one
     for (const m of b.held.splice(0)) nb.deliver(m.text, m.attachments);
@@ -1268,7 +1341,7 @@ export function handler(req, res) {
     }
     const { bridge: b, error } = attachTarget(chatParamOf(req.url));
     sseOpen(res);
-    replayTo(ev => res.write(`data: ${JSON.stringify(ev)}\n\n`), b, error);
+    replayTo(ev => res.write(`data: ${JSON.stringify(ev)}\n\n`), b, error, cursorOf(req.url));
     b.attach(res, 'sse');
     req.on('close', () => res.councilBridge.detach(res));
     return;
@@ -1625,7 +1698,7 @@ if (process.env.COUNCIL_NO_LISTEN !== '1') {
         return;
       }
       const { bridge: b, error } = attachTarget(chatParamOf(req && req.url));
-      replayTo(ev => ws.send(JSON.stringify(ev)), b, error);
+      replayTo(ev => ws.send(JSON.stringify(ev)), b, error, cursorOf(req && req.url));
       b.attach(ws, 'ws');
       ws.onclose = () => ws.councilBridge.detach(ws);
     },
