@@ -1676,3 +1676,21 @@ body.side-collapsed #side { margin-left: -288px }
 .msg .body pre code { border: 0; background: none; padding: 0; font-size: inherit; border-radius: 0 }
 .lp-search input:focus-visible { outline: none }
 #complete .opt code, #help-pop .help-row code { border: 0 }
+
+/* ── maths: typeset by KaTeX (loaded on first use); until then, and when a
+   formula will not parse, the source as typed ── */
+.md-math { font-family: var(--mono); font-size: .88em; white-space: pre-wrap }
+.md-math.typeset { font-family: inherit; font-size: inherit; white-space: normal }
+.md-math .katex { font-size: 1.08em; line-height: 1.2; text-rendering: auto }
+.msg.codex .md-math .katex { font-size: 1.12em }
+/* a display formula: its own line, scrolling sideways inside its own box
+   when wider than the column, never widening the page */
+.md-math.display { display: block; max-width: 100%; margin: .7rem 0; padding: .35rem .1rem;
+  overflow-x: auto; overflow-y: hidden; text-align: center; -webkit-overflow-scrolling: touch;
+  overscroll-behavior-x: contain }
+.md-math.display .katex-display { margin: 0 }
+.md-math.display .katex-display > .katex { white-space: nowrap; max-width: none }
+.md-math.bad { color: var(--muted); text-decoration: underline dotted color-mix(in srgb, var(--bad) 60%, transparent);
+  text-underline-offset: 3px }
+.md-math .katex-mathml { position: absolute; clip: rect(1px, 1px, 1px, 1px); padding: 0; border: 0;
+  height: 1px; width: 1px; overflow: hidden }

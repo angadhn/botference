@@ -1082,7 +1082,15 @@
   // one alternation, tried left to right: code spans win over emphasis, so
   // `**not bold**` in backticks stays literal, and the bare url comes LAST so
   // a [text](url) link is never autolinked twice
-  const INLINE = /(`+)([\s\S]*?)\1|\[([^\]\n]*)\]\(\s*([^()\s]+)\s*\)|\*\*([\s\S]+?)\*\*|\*([^*\n]+)\*|(https?:\/\/[^\s`<>*]+)/;
+  // Maths sits between code and links: a formula inside backticks is code,
+  // and a link text never hides one. Groups 8–12:
+  //   \$            an escaped dollar, shown as a dollar
+  //   $$…$$  \[…\]  display maths (within one paragraph: mdInline never sees
+  //                 a blank line)
+  //   \(…\)  $…$    inline maths. A single $ opens only before a non-space
+  //                 and closes only after one, never before a digit — so
+  //                 "it costs $5 and $10" is prose, as in Pandoc
+  const INLINE = /(`+)([\s\S]*?)\1|(\\\$)|\$\$([^$]+?)\$\$|\\\[([\s\S]+?)\\\]|\\\(([^\n]+?)\\\)|\$([^\s$](?:[^$\n]*?[^\s$\\])?)\$(?!\d)|\[([^\]\n]*)\]\(\s*([^()\s]+)\s*\)|\*\*([\s\S]+?)\*\*|\*([^*\n]+)\*|(https?:\/\/[^\s`<>*]+)/;
   const URL_TAIL = /[.,;:!?'"\)\]\}]+$/;
   const mk = (tag, cls) => {
     const e = document.createElement(tag);
@@ -1107,17 +1115,20 @@
         const c = mk('code');
         c.textContent = m[2].replace(/^ (.*) $/, '$1');
         out.appendChild(c);
-      } else if (m[3] !== undefined) {
+      } else if (m[3] !== undefined) out.appendChild(document.createTextNode('$'));
+      else if (m[4] !== undefined || m[5] !== undefined) out.appendChild(mathNode(m[4] ?? m[5], true, m[0]));
+      else if (m[6] !== undefined || m[7] !== undefined) out.appendChild(mathNode(m[6] ?? m[7], false, m[0]));
+      else if (m[8] !== undefined) {
         // anything that is not plain http(s) — javascript:, data:, mailto: —
         // is never linkified; the source text shows as it was written
-        if (SAFE_URL.test(m[4])) out.appendChild(anchor(m[4], m[3] || m[4]));
+        if (SAFE_URL.test(m[9])) out.appendChild(anchor(m[9], m[8] || m[9]));
         else out.appendChild(document.createTextNode(m[0]));
-      } else if (m[5] !== undefined) mdInline(m[5], out.appendChild(mk('strong')));
-      else if (m[6] !== undefined) mdInline(m[6], out.appendChild(mk('em')));
-      else if (m[7] !== undefined) {
+      } else if (m[10] !== undefined) mdInline(m[10], out.appendChild(mk('strong')));
+      else if (m[11] !== undefined) mdInline(m[11], out.appendChild(mk('em')));
+      else if (m[12] !== undefined) {
         // a pasted url: same rules as a markdown link, minus the sentence
         // punctuation that trails it ("see https://x.example/a.")
-        let url = m[7], tail = '';
+        let url = m[12], tail = '';
         const t = URL_TAIL.exec(url);
         if (t) { tail = t[0]; url = url.slice(0, -tail.length); }
         if (SAFE_URL.test(url) && url.length > 'https://'.length) out.appendChild(anchor(url, url));
@@ -1129,6 +1140,100 @@
     if (s) out.appendChild(document.createTextNode(s));
     return out;
   }
+  // ── maths ───────────────────────────────────────────────────────────────
+  // A formula is a span holding its own source (data-src, and as its text
+  // until it is typeset), so a copy, a search or a failed parse always has the
+  // words as typed. KaTeX is the plugin's own copy, served through the
+  // assets/katex link (no second copy, nothing from the network), loaded the
+  // first time a message has maths. Typesetting is trust off, no macros
+  // carried between formulas, size and expansion capped; KaTeX builds nodes
+  // itself and is never handed message HTML. A parse that fails leaves the
+  // source text, marked, and never an error box.
+  const KATEX_LOADS = Object.freeze(['idle', 'loading', 'ready', 'failed']);
+  function katexMove(from, to) {
+    if (to === 'loading') return from === 'idle';
+    return (to === 'ready' || to === 'failed') && from === 'loading';
+  }
+  const mathState = { load: 'idle' };          // load: one of KATEX_LOADS — setKatexLoad
+  function setKatexLoad(to) {
+    if (!KATEX_LOADS.includes(to) || !katexMove(mathState.load, to)) return false;
+    mathState.load = to;
+    return true;
+  }
+  const KATEX_OPTS = { throwOnError: true, trust: false, strict: 'ignore', maxSize: 40, maxExpand: 500,
+    output: 'htmlAndMathml' };
+  const mathCache = new Map();                 // `${display}|${tex}` → typeset node, or null for a failed parse
+  function typesetInto(el) {
+    const K = window.katex;
+    const tex = el.getAttribute('data-tex');
+    const display = el.classList.contains('display');
+    const key = (display ? 'd|' : 'i|') + tex;
+    let made = mathCache.get(key);
+    if (made === undefined) {
+      try {
+        const box = document.createElement('span');
+        K.render(tex, box, { ...KATEX_OPTS, displayMode: display });
+        made = box;
+      } catch { made = null; }
+      if (mathCache.size > 800) mathCache.delete(mathCache.keys().next().value);
+      mathCache.set(key, made);
+    }
+    if (!made) { el.classList.add('bad'); el.setAttribute('title', 'this formula could not be typeset'); return; }
+    el.textContent = '';
+    for (const c of made.childNodes) el.appendChild(c.cloneNode(true));
+    el.classList.add('typeset');
+  }
+  function mathNode(tex, display, src) {
+    const el = mk('span', 'md-math' + (display ? ' display' : ''));
+    el.setAttribute('data-tex', tex.trim());
+    el.setAttribute('data-src', src);
+    el.textContent = src;
+    if (mathState.load === 'idle') loadKatex();
+    if (mathState.load === 'ready') typesetInto(el);
+    return el;
+  }
+  // every formula on the page still in source form, in one pass
+  function typesetPending(root = document) {
+    if (mathState.load !== 'ready') return;
+    for (const el of root.querySelectorAll('.md-math:not(.typeset):not(.bad)')) typesetInto(el);
+  }
+  // a transcript put back from the device or the cache has typeset maths
+  // in it: its stylesheet must be on the page too
+  function mathIn(root) {
+    if (root && root.querySelector && root.querySelector('.md-math')) loadKatex();
+  }
+  function loadKatex() {
+    if (!setKatexLoad('loading')) return;
+    const css = document.createElement('link');
+    css.rel = 'stylesheet';
+    css.href = '/assets/katex/katex.min.css';
+    document.head.appendChild(css);
+    // already on the page (a test, or a page that bundled it): no script
+    if (window.katex && window.katex.render) { setKatexLoad('ready'); return; }
+    const js = document.createElement('script');
+    js.src = '/assets/katex/katex.min.js';
+    js.async = true;
+    js.onload = () => {
+      if (!window.katex || !setKatexLoad('ready')) { setKatexLoad('failed'); return; }
+      // the whole page at once, between two frames: no per-formula layout
+      requestAnimationFrame(() => typesetPending());
+    };
+    js.onerror = () => setKatexLoad('failed');
+    document.head.appendChild(js);
+  }
+  // a copy of a selection gives the formulas as typed, not KaTeX's glyphs
+  document.addEventListener('copy', e => {
+    const sel = window.getSelection && window.getSelection();
+    if (!sel || !sel.rangeCount || !e.clipboardData) return;
+    const frag = sel.getRangeAt(0).cloneContents();
+    if (!frag.querySelector || !frag.querySelector('.md-math')) return;
+    for (const m of frag.querySelectorAll('.md-math')) m.replaceWith(document.createTextNode(m.getAttribute('data-src') || ''));
+    const d = document.createElement('div');
+    d.appendChild(frag);
+    e.clipboardData.setData('text/plain', d.textContent);
+    e.preventDefault();
+  });
+
   // GFM tables: a header row with |, a delimiter row of ---, then body rows
   const splitRow = line => {
     let s = line.trim();
@@ -1413,6 +1518,13 @@
   // The rich write is attempted SYNCHRONOUSLY, before any await: Safari only
   // honours a clipboard write while the tap that caused it is still live, and
   // an await in between is what lost it on the phone.
+  // the rich flavour of a copy: formulas as typed, never KaTeX's glyph markup
+  function sourceHtml(body) {
+    if (!body.querySelector('.md-math')) return body.innerHTML;
+    const c = body.cloneNode(true);
+    for (const m of c.querySelectorAll('.md-math')) m.replaceWith(document.createTextNode(m.getAttribute('data-src') || ''));
+    return c.innerHTML;
+  }
   function copyMessage(msg) {
     const text = msg.getAttribute('data-raw') || (msg.querySelector('.body') || msg).textContent || '';
     const body = msg.querySelector('.body');
@@ -1421,7 +1533,7 @@
         typeof window.ClipboardItem === 'function' && typeof window.Blob === 'function') {
       try {
         const p = nav.clipboard.write([new window.ClipboardItem({
-          'text/html': new window.Blob([body.innerHTML], { type: 'text/html' }),
+          'text/html': new window.Blob([sourceHtml(body)], { type: 'text/html' }),
           'text/plain': new window.Blob([text], { type: 'text/plain' }),
         })]);
         p.then(() => toast('copied ✓')).catch(() => copyText(text));
@@ -5021,6 +5133,7 @@
     const cached = cacheGet(sid);
     if (cached) {
       els.transcript.innerHTML = cached.html;
+      mathIn(els.transcript);
       updateEmpty();
       if (cached.atBottom) pinBottom();
       else if (!restoreAnchor(cached.read)) { els.chat.scrollTop = cached.scrollTop; els.jump.hidden = atBottom(); }
@@ -6428,6 +6541,7 @@
   function paintSnap(snap) {
     if (!snap || state.transcriptMode !== 'catching_up' || els.transcript.children.length) return false;
     els.transcript.innerHTML = snap.html;
+    mathIn(els.transcript);
     updateEmpty();
     state.routeSticky = snap.sticky || '';
     state.lastUserText = snap.lastUser || '';
@@ -6487,6 +6601,7 @@
     // the left panel: each list, its pure move rule and its one setter
     PANEL_VIEWS, panelViewMove, setPanelView, ROW_MODES, rowMove, setRowMode,
     SLIDE_MODES, slideMove, setSlideOut, CONTENTS_LOADS, contentsMove, setContentsLoad,
+    KATEX_LOADS, katexMove, setKatexLoad, mathState, typesetPending, loadKatex, mdInline,
     setPanelNote, homeView, searchRows, relTime, renderPanel, panelAct, PANEL_ACTIONS,
     PAGE_CHATS_LOADS, pageChatsMove, setPageChatsLoad, loadPageChats, searchPages,
     PAGE_COPY_STATES, pageCopyMove, setPageCopy,

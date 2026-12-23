@@ -1235,6 +1235,124 @@ test('replay lands pinned at the bottom — no scroll work mid-replay, late layo
   assert.equal(doc.getElementById('jump').hasAttribute('hidden'), false, 'jump pill offers the way down');
 });
 
+// ------------------------------------------------- UI: maths
+
+// the plugin's own KaTeX, put on the harness page the way its script tag would
+async function withKatex(t, opts) {
+  const h = await mkHarness(t, opts);
+  const vm = await import('node:vm');
+  // the page is in standards mode (index.html has its doctype); the harness's
+  // written document does not say so, and KaTeX refuses quirks mode
+  Object.defineProperty(h.doc, 'compatMode', { value: 'CSS1Compat' });
+  vm.runInContext(fs.readFileSync(path.join(HOME, 'frontends', 'council', 'assets', 'katex', 'katex.min.js'), 'utf8'), h.w);
+  h.C.handle({ type: 'hello', bridge_id: 'b1' }); h.C.handle({ type: 'replay_done' });
+  return h;
+}
+const mathsOf = el => [...el.querySelectorAll('.md-math')].map(m => [m.classList.contains('display') ? 'display' : 'inline', m.getAttribute('data-tex')]);
+const said = (C, text, speaker = 'claude') => { C.handle({ type: 'room', speaker, text }); return [...C.els.transcript.querySelectorAll('.msg')].pop(); };
+
+test('maths: what is a formula and what is not — inline, display, money, code, escapes, the unfinished',
+  { skip: HAPPY ? false : 'happy-dom not installed (cd tests && npm install)' }, async t => {
+  const { C, doc } = await mkHarness(t);
+  const p = text => C.mdInline(text, doc.createElement('p'));
+  assert.deepEqual(mathsOf(p('Energy is $E = mc^2$, and \\(a+b\\) too.')), [['inline', 'E = mc^2'], ['inline', 'a+b']]);
+  assert.deepEqual(mathsOf(p('$$\\int_0^1 x\\,dx$$ and \\[ y = 2 \\]')), [['display', '\\int_0^1 x\\,dx'], ['display', 'y = 2']]);
+  for (const prose of ['it costs $5 and $10 together', 'from $3.50 to $4.20', 'pay $ 20 or $30 $',
+    'a lone $ sign', 'an unfinished $\\frac{a}{b', 'two lines $a\nb$ never join']) {
+    assert.deepEqual(mathsOf(p(prose)), [], prose);
+  }
+  assert.equal(p('it costs $5 and $10 together').textContent, 'it costs $5 and $10 together');
+  // inside code, a formula is code
+  const code = p('run `echo $HOME and $PATH$` now');
+  assert.deepEqual(mathsOf(code), []);
+  assert.equal(code.querySelector('code').textContent, 'echo $HOME and $PATH$');
+  const fenced = said(C, '```\nx = $a$ + $$b$$\n```');
+  assert.deepEqual(mathsOf(fenced), []);
+  // an escaped dollar is a dollar, and does not open a formula
+  const esc = p('\\$x$ is literal, $y$ is not');
+  assert.deepEqual(mathsOf(esc), [['inline', 'y']]);
+  assert.match(esc.textContent, /^\$x\$ is literal/);
+  // never across paragraphs
+  const two = said(C, 'first $a\n\nsecond b$ ends');
+  assert.deepEqual(mathsOf(two), []);
+  // a human's message gets it too
+  const mine = (C.handle({ type: 'user_echo', text: 'is it $\\sqrt{2}$?' }), [...C.els.transcript.querySelectorAll('.msg.user')].pop());
+  assert.deepEqual(mathsOf(mine), [['inline', '\\sqrt{2}']]);
+  // the loader is a named mode with a pure rule
+  assert.deepEqual([...C.KATEX_LOADS], ['idle', 'loading', 'ready', 'failed']);
+  for (const [f, to, ok] of [['idle', 'loading', true], ['loading', 'ready', true], ['loading', 'failed', true],
+    ['idle', 'ready', false], ['ready', 'loading', false], ['failed', 'loading', false], ['ready', 'idle', false]]) {
+    assert.equal(C.katexMove(f, to), ok, `${f} > ${to}`);
+  }
+});
+
+test('maths: typeset with KaTeX; a formula that will not parse shows its source; copy gives the source',
+  { skip: HAPPY ? false : 'happy-dom not installed (cd tests && npm install)' }, async t => {
+  const { C, doc, w } = await withKatex(t);
+  const m = said(C, 'So $\\Delta v = \\omega L$ holds, but $\\frac{1}{$ does not, and $$\\sum_{i=1}^n i = \\frac{n(n+1)}{2}$$ always.');
+  assert.equal(C.mathState.load, 'ready');
+  const [ok, bad, disp] = [...m.querySelectorAll('.md-math')];
+  assert.ok(ok.classList.contains('typeset') && ok.querySelector('.katex'), 'typeset');
+  assert.ok(disp.querySelector('.katex-display'), 'display maths is a display');
+  assert.ok(bad.classList.contains('bad'));
+  assert.equal(bad.textContent, '$\\frac{1}{$', 'the source, as typed');
+  assert.equal(m.querySelector('.katex-error'), null, 'no error box');
+  // trust is off: no links, no HTML, from inside a formula
+  const evil = said(C, 'see $\\href{javascript:alert(1)}{x}$ and $\\htmlId{a}{b}$');
+  assert.equal(evil.querySelector('a'), null);
+  assert.equal(evil.querySelector('[id="a"]'), null);
+  // the message's copy button copies its source
+  const copied = [];
+  w.ClipboardItem = class { constructor(items) { this.items = items; } };
+  w.Blob = class { constructor(parts) { this.text = String(parts[0]); } };
+  Object.defineProperty(w.navigator, 'clipboard', { configurable: true,
+    value: { write: items => { copied.push(items[0].items); return Promise.resolve(); }, writeText: () => Promise.resolve() } });
+  m.querySelector('.msg-copy').click();
+  await new Promise(r => setTimeout(r, 5));
+  assert.doesNotMatch(copied[0]['text/html'].text, /katex/, 'the rich flavour has the formulas as typed');
+  assert.match(copied[0]['text/html'].text, /\$\\Delta v = \\omega L\$/);
+  assert.equal(copied[0]['text/plain'].text, 'So $\\Delta v = \\omega L$ holds, but $\\frac{1}{$ does not, and $$\\sum_{i=1}^n i = \\frac{n(n+1)}{2}$$ always.');
+  // a selection across a formula copies the formula as typed
+  const range = doc.createRange();
+  range.selectNodeContents(m.querySelector('.body p'));
+  const sel = w.getSelection(); sel.removeAllRanges(); sel.addRange(range);
+  const data = {};
+  const ev = new w.Event('copy', { bubbles: true, cancelable: true });
+  ev.clipboardData = { setData: (k, v) => { data[k] = v; } };
+  doc.dispatchEvent(ev);
+  assert.match(data['text/plain'], /So \$\\Delta v = \\omega L\$ holds/);
+  assert.doesNotMatch(data['text/plain'], /Δ/);
+});
+
+test('maths while streaming: an open formula is plain text until it closes; history is typeset in one go, untyped',
+  { skip: HAPPY ? false : 'happy-dom not installed (cd tests && npm install)' }, async t => {
+  const { C } = await withKatex(t);
+  C.setTyping('instant');
+  const delta = (text, at) => C.handle({ type: 'stream', kind: 'text_delta', model: 'codex', stream_id: 'm1', text, at });
+  delta('The period is $T = 2\\pi', 0);
+  const msg = C.els.transcript.querySelector('.msg.codex');
+  assert.equal(msg.querySelectorAll('.md-math').length, 0, 'unfinished: plain text');
+  assert.match(msg.querySelector('.body').textContent, /The period is \$T = 2\\pi/);
+  delta('\\sqrt{L/g}$ for small swings.', 24);
+  const f = msg.querySelector('.md-math');
+  assert.ok(f && f.classList.contains('typeset'), 'closed: typeset');
+  assert.equal(f.getAttribute('data-tex'), 'T = 2\\pi\\sqrt{L/g}');
+  assert.match(msg.querySelector('.body').textContent, /for small swings\./);
+  C.handle({ type: 'room', speaker: 'codex', stream_id: 'm1', text: 'The period is $T = 2\\pi\\sqrt{L/g}$ for small swings.' });
+  assert.equal(msg.querySelector('.md-math').getAttribute('data-tex'), 'T = 2\\pi\\sqrt{L/g}');
+  // history: held, drawn at once, never typed
+  const sock = C.conn.sock;
+  sock.onopen();
+  const evs = [{ type: 'hello', bridge_id: 'b1', replay: 'full', epoch: 'E', chat: 's' }];
+  for (let i = 1; i <= 40; i++) evs.push({ type: 'room', speaker: i % 2 ? 'claude' : 'codex', text: `step ${i}: $x_${i} = ${i}^2$`, seq: i });
+  const before = C.els.transcript.querySelectorAll('.md-math').length;
+  for (const ev of evs) sock.onmessage({ data: JSON.stringify(ev) });
+  assert.equal(C.els.transcript.querySelectorAll('.md-math').length, before, 'nothing drawn mid-replay');
+  sock.onmessage({ data: JSON.stringify({ type: 'replay_done', replay: 'full', head: 40, epoch: 'E' }) });
+  assert.equal(C.els.transcript.querySelectorAll('.md-math.typeset[data-tex^="x_"]').length, 40);
+  assert.equal(C.els.transcript.querySelectorAll('.msg.streaming').length, 0);
+});
+
 // ------------------------------------------------- UI: resuming on a phone
 
 // what a page hears, one line at a time, the way the socket delivers it
