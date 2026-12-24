@@ -1566,7 +1566,7 @@ body.side-collapsed #side { margin-left: -288px }
 .lp-row.active { background: var(--card); box-shadow: 0 0 0 1px var(--card-line), 0 1px 2px rgba(0, 0, 0, .04);
   font-weight: inherit }
 .lp-row.active .lp-title { font-weight: 650; color: var(--heading) }
-.lp-row.page .t { flex-direction: row; align-items: center }
+.lp-row.page .t { flex-direction: row; align-items: center; justify-content: flex-start; text-align: left }
 @media (hover: hover) and (min-width: 901px) {
   .lp-row:hover .lp-meta .when, .lp-row:focus-within .lp-meta .when { display: inline }
 }

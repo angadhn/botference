@@ -428,6 +428,10 @@ export class Bridge {
     // and front-trimmed in long chats means late-connecting clients lose
     // slash-command autocomplete. It is replayed to every client on connect.
     this.pinnedCtx = null;
+    // the chat's latest status (title, models, efforts, context), merged from
+    // every status event: a top-up starts after the last one, so it is sent
+    // on every connect, outside history and without a seq
+    this.pinnedStatus = null;
     this.history = [];
     // the replay cursor (see BOOT): seq counts recorded events, gen counts
     // wipes, trimmedThrough is the newest seq no longer in history, and
@@ -549,6 +553,10 @@ export class Bridge {
       && cursor.after >= this.trimmedThrough && cursor.after <= this.seq;
   }
   broadcast(ev, record = true) {
+    if (ev.type === 'status') {
+      const { seq, ...rest } = ev;
+      this.pinnedStatus = { ...(this.pinnedStatus || {}), ...rest };
+    }
     if (record) {
       ev.seq = ++this.seq;
       if (ev.type === 'stream') this.noteStream(ev);
@@ -1008,6 +1016,7 @@ function replayTo(send, b, routeError, cursor = null) {
   const delta = !routeError && b.canDelta(cursor);
   send(helloEvent(b, delta ? 'delta' : 'full'));
   if (b.pinnedCtx) send(b.pinnedCtx);
+  if (b.pinnedStatus) send(b.pinnedStatus);
   // freshest workspace sidebar regardless of which bridge computed it —
   // per-bridge history no longer carries projects events
   if (latestProjects) send(remarkProjects(latestProjects, b, b.id === latestProjectsFrom));

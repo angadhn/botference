@@ -1131,6 +1131,30 @@ test('a reconnect that names its cursor is sent only what is new; any other curs
   // still pinned context and the sidebar, which are not history
   assert.ok(back.some(e => e.type === 'completion_context'));
   assert.ok(back.some(e => e.type === 'projects'));
+  // …and the chat's latest status, though it came before the cursor: a
+  // top-up must never leave the page with no models, efforts or context
+  const st = back.find(e => e.type === 'status');
+  assert.ok(st, 'a delta carries the status');
+  assert.equal(st.seq, undefined, 'pinned, not history');
+  assert.equal(st.claude_model, 'claude-fable-5');
+  assert.equal(st.claude_pct, 12);
+  assert.ok(back.indexOf(st) < back.findIndex(e => typeof e.seq === 'number'), 'before the new events');
+
+  // the same top-up over the WebSocket, the transport a page uses first
+  const wsEvs = await new Promise((resolve, reject) => {
+    const ws = new WebSocket(`${s.base.replace('http', 'ws')}/ws${q}`);
+    const got = [];
+    const timer = setTimeout(() => { ws.close(); reject(new Error('ws timeout: ' + JSON.stringify(got.map(e => e.type)))); }, 8000);
+    ws.onmessage = m => {
+      const ev = JSON.parse(m.data);
+      got.push(ev);
+      if (ev.type === 'replay_done') { clearTimeout(timer); ws.close(); resolve(got); }
+    };
+    ws.onerror = e => { clearTimeout(timer); reject(e); };
+  });
+  assert.equal(wsEvs.find(e => e.type === 'hello').replay, 'delta');
+  assert.deepEqual(wsEvs.filter(e => typeof e.seq === 'number').map(e => e.seq), fresh.map(e => e.seq), 'the same events as over SSE');
+  assert.ok(wsEvs.some(e => e.type === 'status' && e.claude_model === 'claude-fable-5'));
 
   // a cursor that saw only the first half of the coalesced run is sent the
   // whole run again, from its start: the page puts it in place by `at`
@@ -1262,6 +1286,18 @@ test('maths: what is a formula and what is not — inline, display, money, code,
     assert.deepEqual(mathsOf(p(prose)), [], prose);
   }
   assert.equal(p('it costs $5 and $10 together').textContent, 'it costs $5 and $10 together');
+  // shell variables in prose are prose: the closing $ is never followed by a
+  // letter or digit, and a candidate that reads as shell is declined
+  for (const shell of ['set $HOME/$USER first', 'echo $PATH and $SHELL', 'export PATH=$HOME/bin:$PATH',
+    'the $PATH$ line', 'cd ${HOME}/${PROJECT}', '$LANG.$LC_ALL', 'see $HOME/$', 'from $x$y to', 'try $1$2']) {
+    const el = p(shell);
+    assert.deepEqual(mathsOf(el), [], shell);
+    assert.equal(el.textContent, shell, `${shell}: shown as written`);
+  }
+  // …and real formulas are untouched, shell-looking text beside them too
+  assert.deepEqual(mathsOf(p('take $x$, then $E=mc^2$ and $\\alpha_i$.')), [['inline', 'x'], ['inline', 'E=mc^2'], ['inline', '\\alpha_i']]);
+  assert.deepEqual(mathsOf(p('$HOME/$USER and $x$')), [['inline', 'x']]);
+  assert.deepEqual(mathsOf(p('$AB$ is a product, $N_0$ a count, $ABC$ a triangle')), [['inline', 'AB'], ['inline', 'N_0'], ['inline', 'ABC']]);
   // inside code, a formula is code
   const code = p('run `echo $HOME and $PATH$` now');
   assert.deepEqual(mathsOf(code), []);
@@ -1418,6 +1454,38 @@ test('history arrives held and is drawn in one go; it is never typed, and only l
   assert.doesNotMatch(transcript.textContent, /a repeat/);
 });
 
+test('a cursor older than the server still holds (history trimmed, same epoch): a full replay, and the page rebuilds it whole, once',
+  { skip: HAPPY ? false : 'happy-dom not installed (cd tests && npm install)' }, async t => {
+  const { w, doc, C, transcript, wsUrls } = await mkHarness(t);
+  let sock = C.conn.sock;
+  sock.onopen();
+  feed(sock, { type: 'hello', bridge_id: 'b1', replay: 'full', epoch: 'E1', chat: 'sidA' },
+    { type: 'status', claude_model: 'model-a' },
+    { type: 'user_echo', text: 'old question', seq: 1 }, { type: 'room', speaker: 'claude', text: 'old answer', seq: 2 },
+    { type: 'ready', seq: 3 }, { type: 'replay_done', replay: 'full', head: 3, epoch: 'E1' });
+  C.handle({ type: 'projects', inbox_sessions: [{ session_id: 'sidA', title: 'A', active: true }], projects: [] });
+  C.conn.heardAt = Date.now() - 60000;
+  doc.dispatchEvent(new w.Event('visibilitychange'));
+  assert.match(wsUrls[wsUrls.length - 1], /after=3&epoch=E1$/, 'the page names its cursor');
+  sock = C.conn.sock; sock.onopen();
+  // the server has trimmed past seq 3: same epoch, but everything it still has
+  feed(sock, { type: 'hello', bridge_id: 'b1', replay: 'full', epoch: 'E1', chat: 'sidA' });
+  assert.equal(C.state.transcriptMode, 'offscreen_rebuilding');
+  assert.match(transcript.textContent, /old answer/, 'the screen stays up while it is rebuilt');
+  const kept = [];
+  for (let i = 4000; i < 4006; i++) kept.push({ type: 'room', speaker: i % 2 ? 'claude' : 'codex', text: `kept ${i}`, seq: i });
+  feed(sock, { type: 'status', claude_model: 'model-a', claude_pct: 40 }, ...kept,
+    { type: 'replay_done', replay: 'full', head: 4005, epoch: 'E1' });
+  assert.equal(C.state.transcriptMode, 'live');
+  assert.doesNotMatch(transcript.textContent, /old answer/, 'what the server no longer holds is not mixed in');
+  assert.equal(transcript.querySelectorAll('.msg').length, 6, 'each kept event once');
+  assert.equal(C.conn.lastSeq, 4005, 'the cursor is the server’s again');
+  assert.equal(C.state.models.claude, 'model-a');
+  // and the next event lands live
+  feed(sock, { type: 'room', speaker: 'claude', text: 'after the rebuild', seq: 4006 });
+  assert.match(transcript.textContent, /after the rebuild/);
+});
+
 test('waking after a sleep reopens naming the cursor; the screen is kept and only what is new is drawn',
   { skip: HAPPY ? false : 'happy-dom not installed (cd tests && npm install)' }, async t => {
   const { w, doc, C, transcript, wsUrls } = await mkHarness(t);
@@ -1461,13 +1529,151 @@ test('waking after a sleep reopens naming the cursor; the screen is kept and onl
   const third = C.conn.sock;
   third.onopen();
   feed(third, { type: 'hello', bridge_id: 'b7', replay: 'full', epoch: 'E2', chat: 'sidA' });
-  assert.equal(C.state.transcriptMode, 'offscreen_catching_up');
+  assert.equal(C.state.transcriptMode, 'offscreen_rebuilding', 'a rebuild of the chat on screen, named as such');
   assert.match(transcript.textContent, /Half done, then finished/, 'the old screen stays up meanwhile');
   feed(third, { type: 'user_echo', text: 'first', seq: 1 }, { type: 'room', speaker: 'claude', text: 'first answer', seq: 2 },
     { type: 'replay_done', replay: 'full', head: 2, epoch: 'E2' });
   assert.equal(C.state.transcriptMode, 'live');
   assert.equal(transcript.querySelectorAll('.msg').length, 2);
   assert.equal(C.conn.epoch, 'E2');
+});
+
+test('a switch shows nothing of the last chat: header, models, context, the live turn and the words are reset before the next is painted',
+  { skip: HAPPY ? false : 'happy-dom not installed (cd tests && npm install)' }, async t => {
+  const { doc, C, transcript, wsUrls } = await mkHarness(t);
+  const list = active => ({ type: 'projects', inbox_session_count: 2, projects: [], inbox_sessions: [
+    { session_id: 'sidA', title: 'Chat A', updated_at: new Date().toISOString(), active: active === 'sidA' },
+    { session_id: 'sidB', title: 'Chat B', updated_at: new Date().toISOString(), active: active === 'sidB' }] });
+  const stA = { type: 'status', title: 'Chat A', claude_model: 'model-a', codex_model: 'codex-a', claude_pct: 61, codex_pct: 7 };
+  const stB = { type: 'status', title: 'Chat B', claude_model: 'model-b', codex_model: 'codex-b', claude_pct: 12, codex_pct: 3 };
+  let sock = C.conn.sock;
+  sock.onopen();
+  feed(sock, { type: 'hello', bridge_id: 'b1', replay: 'full', epoch: 'EA', chat: 'sidA' }, stA,
+    { type: 'user_echo', text: 'words of A', seq: 1 }, { type: 'room', speaker: 'claude', text: 'answer of A', seq: 2 },
+    { type: 'ready', seq: 3 }, { type: 'replay_done', replay: 'full', head: 3, epoch: 'EA' });
+  C.handle(list('sidA'));
+  assert.equal(C.state.models.claude, 'model-a');
+  // first visit to B: nothing cached, so the screen is empty until B lands
+  C.switchTo('sidB');
+  assert.equal(transcript.textContent.includes('words of A'), false);
+  assert.equal(C.state.models.claude, null, 'A’s model is not shown under B');
+  assert.equal(doc.getElementById('st-ctx').textContent, '', 'nor A’s context');
+  assert.notEqual(doc.getElementById('st-title').textContent, 'Chat A', 'nor A’s title');
+  sock = C.conn.sock; sock.onopen();
+  feed(sock, { type: 'hello', bridge_id: 'b2', replay: 'full', epoch: 'EB', chat: 'sidB' }, stB,
+    { type: 'user_echo', text: 'words of B', seq: 1 }, { type: 'ready', seq: 2 },
+    { type: 'replay_done', replay: 'full', head: 2, epoch: 'EB' });
+  C.handle(list('sidB'));
+  assert.equal(C.state.models.claude, 'model-b');
+  // back to A, which has a cached paint and a cursor: a top-up
+  C.switchTo('sidA');
+  assert.match(wsUrls[wsUrls.length - 1], /chat=sidA&after=3&epoch=EA$/);
+  assert.match(transcript.textContent, /words of A/);
+  assert.doesNotMatch(transcript.textContent, /words of B/);
+  assert.equal(C.state.models.claude, null, 'B’s model is not shown under A');
+  assert.equal(doc.getElementById('st-ctx').textContent, '');
+  assert.equal(doc.getElementById('st-title').textContent, 'Chat A', 'the title is the target’s, from the list');
+  // the server's top-up brings no new events, only A's pinned status
+  sock = C.conn.sock; sock.onopen();
+  feed(sock, { type: 'hello', bridge_id: 'b1', replay: 'delta', epoch: 'EA', chat: 'sidA' }, stA,
+    { type: 'replay_done', replay: 'delta', head: 3, epoch: 'EA' });
+  C.handle(list('sidA'));
+  assert.equal(C.state.models.claude, 'model-a', 'A’s settings are back');
+  assert.match(doc.getElementById('st-ctx').textContent, /61%/);
+  // A is mid-turn when the reader leaves for B
+  feed(sock, { type: 'user_echo', text: 'one more', seq: 4 },
+    { type: 'stream', kind: 'text_delta', model: 'claude', stream_id: 'z1', text: 'half an answer', at: 0, seq: 5 });
+  assert.equal(doc.getElementById('stop').hidden, false);
+  C.switchTo('sidB');
+  assert.equal(doc.getElementById('stop').hidden, true, 'no Stop for a turn that is not B’s');
+  assert.deepEqual({ ...C.state.streams }, {});
+  assert.equal(C.state.roomTurn, 'idle');
+  assert.equal(transcript.querySelector('.msg.streaming'), null);
+  assert.doesNotMatch(transcript.textContent, /half an answer|words of A/);
+  assert.match(transcript.textContent, /words of B/);
+});
+
+test('a paint put back from the device answers every card control: notice, choice, permission, lasso',
+  { skip: HAPPY ? false : 'happy-dom not installed (cd tests && npm install)' }, async t => {
+  // the cards, drawn live on one page…
+  const one = await mkHarness(t);
+  one.C.handle({ type: 'replay_done' });
+  one.C.handle({ type: 'completion_context', global: [], scoped: { '/model @claude ': ['claude-fable-5', 'claude-opus-4-8'] } });
+  one.C.handle({ type: 'status', claude_model: 'claude-fable-5', codex_model: 'gpt-5.6-sol' });
+  one.C.handle({ type: 'user_echo', text: '@claude look at the rig log' });
+  one.C.handle({ type: 'room', speaker: 'claude', text: 'insufficient credits — out of credits' });
+  one.C.handle({ type: 'lasso', query: 'rig', source: 'companion', results: [{ id: 'r1', title: 'Rig notes', kind: 'page', hit: 'latch' }, { id: 'r2', title: 'Spool', kind: 'paper', hit: 'x' }] });
+  one.C.handle({ type: 'choice_request', request_id: 'q7', prompt: 'Which rig?', options: ['North rig', 'South rig'] });
+  const html = one.transcript.innerHTML;
+  // …and put back, as plain HTML, by a cold start from the device
+  const store = memStore();
+  store.m.set('sidR', { v: 1, sid: 'sidR', html, epoch: 'E1', seq: 9, lastUser: '@claude look at the rig log', at: Date.now() });
+  const two = await mkHarness(t, {
+    url: 'http://localhost/#/chat/sidR',
+    before: w => { w.councilDeviceStore = store; w.localStorage.setItem('council-device', JSON.stringify({ v: 1, sid: 'sidR', snap: true })); },
+  });
+  await new Promise(r => setTimeout(r, 10));
+  assert.ok(two.transcript.querySelector('.msg.notice.exhaust'), 'painted from the device');
+  two.C.handle({ type: 'completion_context', global: [], scoped: { '/model @claude ': ['claude-fable-5', 'claude-opus-4-8'] } });
+  const $ = q => two.transcript.querySelector(q);
+  const sent = () => two.posts.filter(p => p.url === '/input').map(p => p.body.text);
+  const tick = () => new Promise(r => setTimeout(r, 5));
+  two.C.handle({ type: 'hello', bridge_id: 'b9' });
+  // the out-of-credits notice: switch the model, retry with the other, dismiss
+  const sel = $('.msg.notice.exhaust .ms-select');
+  sel.value = 'claude-opus-4-8';
+  sel.dispatchEvent(new two.w.Event('change', { bubbles: true }));
+  $('.msg.notice.exhaust .notice-retry').click();
+  await tick();
+  assert.deepEqual(sent().slice(0, 2), ['/model @claude claude-opus-4-8', '@codex look at the rig log']);
+  $('.msg.notice.exhaust .notice-x').click();
+  assert.equal($('.msg.notice.exhaust'), null, 'dismissed');
+  // the lasso offer
+  $('.msg.card.lasso button[data-n="2"]').click();
+  await tick();
+  assert.equal(sent()[2], '/lasso attach 2');
+  assert.equal($('.msg.card.lasso button[data-n="2"]').disabled, true);
+  $('.msg.card.lasso [data-act="lasso-no"]').click();
+  assert.ok($('.msg.card.lasso').classList.contains('answered'));
+  // the choice: answered by its own request id
+  $('.msg.card.choice button[data-i="1"]').click();
+  await tick();
+  assert.deepEqual(two.posts.find(p => p.url === '/choice').body.request_id, 'q7');
+  assert.equal(two.posts.find(p => p.url === '/choice').body.index, 1);
+  assert.match($('.msg.card.choice').textContent, /you picked: South rig/);
+  // a permission card, put back the same way
+  one.C.handle({ type: 'permission_request', request_id: 'p3', model: 'codex', path: '/made/up.md', reason: 'a draft' });
+  const perm = one.transcript.querySelector('.msg.card.perm').outerHTML;
+  two.transcript.insertAdjacentHTML('beforeend', perm);
+  $('.msg.card.perm .deny').click();
+  await tick();
+  assert.deepEqual(two.posts.find(p => p.url === '/permission').body, { allow: false, request_id: 'p3', bridge: 'b9' });
+});
+
+test('the page starts in one named boot mode: the device read, then the stream; a paint that comes too late is refused',
+  { skip: HAPPY ? false : 'happy-dom not installed (cd tests && npm install)' }, async t => {
+  // a store that never answers: the timeout moves the page on by itself
+  let answer;
+  const slow = { get: () => new Promise(r => { answer = r; }), put: async () => { }, del: async () => { }, all: async () => [] };
+  const h = await mkHarness(t, {
+    url: 'http://localhost/#/chat/sidS',
+    before: w => { w.councilDeviceStore = slow; w.localStorage.setItem('council-device', JSON.stringify({ v: 1, sid: 'sidS', snap: true })); },
+  });
+  assert.deepEqual([...h.C.BOOT_MODES], ['reading_device', 'streaming']);
+  assert.equal(h.C.bootMove('reading_device', 'streaming'), true);
+  for (const [a, b] of [['streaming', 'reading_device'], ['streaming', 'streaming'], ['reading_device', 'reading_device'], ['reading_device', 'nope']])
+    assert.equal(h.C.bootMove(a, b), false, `${a} > ${b}`);
+  assert.equal(h.C.bootMode(), 'reading_device');
+  assert.equal(h.wsUrls.length, 0, 'nothing asked of the server while the device is read');
+  await new Promise(r => setTimeout(r, 450));
+  assert.equal(h.C.bootMode(), 'streaming', 'a slow device is no reason to sit blank');
+  assert.equal(h.wsUrls.length, 1);
+  // the device answers after all: too late, not drawn, and no second stream
+  answer({ v: 1, sid: 'sidS', html: '<div class="msg">late paint</div>', epoch: 'E', seq: 3 });
+  await new Promise(r => setTimeout(r, 10));
+  assert.doesNotMatch(h.transcript.textContent, /late paint/);
+  assert.equal(h.C.setBootMode('streaming'), false, 'the second ask is refused');
+  assert.equal(h.wsUrls.length, 1);
 });
 
 test('the device remembers the open chat and the reading place; a cold start paints it at once and asks only for what is new',
@@ -1835,7 +2041,16 @@ test('the transcript pane has one named mode, moved only by the legal moves (pur
   const { C } = await mkHarness(t);
   const M = C.transcriptMove;
   assert.deepEqual([...C.TRANSCRIPT_MODES], ['live', 'catching_up', 'redrawing',
-    'offscreen_catching_up', 'offscreen_redrawing', 'offscreen_waiting', 'topping_up']);
+    'offscreen_catching_up', 'offscreen_rebuilding', 'offscreen_redrawing', 'offscreen_waiting', 'topping_up']);
+  // a rebuild of the chat on screen is its own mode (not a flag beside a
+  // switch's catch-up): entered only with a fresh pane, ended like a catch-up
+  for (const from of ['live', 'catching_up', 'redrawing', 'topping_up', 'offscreen_waiting'])
+    assert.equal(M(from, 'offscreen_rebuilding', true), true, `${from} > offscreen_rebuilding`);
+  for (const [from, to, pane] of [['live', 'offscreen_rebuilding', false], ['offscreen_catching_up', 'offscreen_rebuilding', true],
+    ['offscreen_rebuilding', 'offscreen_rebuilding', true], ['offscreen_rebuilding', 'live', false]])
+    assert.equal(M(from, to, pane), false, `${from} > ${to}`);
+  assert.equal(M('offscreen_rebuilding', 'offscreen_waiting', false), true);
+  assert.equal(M('offscreen_rebuilding', 'catching_up', false), true, 'swapped in');
   // the pure rule: legal moves…
   for (const [from, to, pane] of [
     ['catching_up', 'live', false], ['redrawing', 'live', false], ['live', 'redrawing', false],
@@ -1886,7 +2101,7 @@ test('the transcript pane has one named mode, moved only by the legal moves (pur
   assert.equal(C.state.transcriptMode, 'live', 'the hidden pane swaps in at the ready');
 });
 
-test('chat switch: reattach to the target bridge, optimistic cached render, offscreen reconcile, never a blank transcript',
+test('chat switch: reattach to the target bridge, optimistic cached render, offscreen reconcile, nothing of A under B',
   { skip: HAPPY ? false : 'happy-dom not installed (cd tests && npm install)' }, async t => {
   const { doc, C, transcript, wsUrls } = await mkHarness(t);
   C.handle({ type: 'hello', bridge_id: 'b1' });
@@ -1906,22 +2121,21 @@ test('chat switch: reattach to the target bridge, optimistic cached render, offs
   C.handle({ type: 'user_echo', text: 'hello from A' });
   C.handle({ type: 'room', speaker: 'claude', text: 'A says hi' });
   // switch to B (first visit, no live bridge for it yet): the tab reconnects
-  // with ?chat=sidB; the old transcript stays on screen + syncing pill
+  // with ?chat=sidB; A's words leave the screen at once (nothing of A may be
+  // seen under B's name), and the syncing pill says B is on its way
   C.switchTo('sidB');
   assert.match(wsUrls[wsUrls.length - 1], /\/ws\?chat=sidB$/, 'reattaches to the target chat');
-  assert.match(transcript.textContent, /hello from A/, 'no blank state while the switch is in flight');
+  assert.doesNotMatch(transcript.textContent, /hello from A/, 'A is not shown under B');
   assert.equal(doc.getElementById('sync').hasAttribute('hidden'), false, 'syncing pill shows');
   // a freshly spawned bridge answers with resuming:true and replays its
   // interstitial startup burst — none of which may blank or paint the pane
   C.handle({ type: 'hello', bridge_id: 'b2', resuming: true });
   C.handle({ type: 'room', speaker: 'system', text: 'Council room ready.' });
   C.handle({ type: 'replay_done', count: 1 });
-  assert.match(transcript.textContent, /hello from A/, 'startup replay of a resuming bridge stays offscreen');
-  // the live /resume lands: clear_panes must NOT blank the visible pane
+  assert.doesNotMatch(transcript.textContent, /Council room ready/, 'startup replay of a resuming bridge stays offscreen');
   C.handle({ type: 'clear_panes' });
-  assert.ok(transcript.children.length > 0, 'clear_panes during a switch keeps content on screen');
   C.handle({ type: 'restore', entries: [{ speaker: 'user', text: 'hello from B' }, { speaker: 'codex', text: 'B replies' }] });
-  assert.match(transcript.textContent, /hello from A/, 'replay builds offscreen');
+  assert.doesNotMatch(transcript.textContent, /B replies/, 'replay builds offscreen');
   C.handle(projects('sidB'));
   C.handle({ type: 'ready' });
   assert.match(transcript.textContent, /B replies/, 'ready swaps the fresh transcript in');

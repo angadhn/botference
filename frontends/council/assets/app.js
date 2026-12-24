@@ -382,14 +382,16 @@
   // the one pure rule for moving between them. freshPane: the move brings a
   // new hidden pane (a switch's or a redraw's offscreen build).
   const TRANSCRIPT_MODES = ['live', 'catching_up', 'redrawing',
-    'offscreen_catching_up', 'offscreen_redrawing', 'offscreen_waiting', 'topping_up'];
-  const OFFSCREEN_MODES = ['offscreen_catching_up', 'offscreen_redrawing', 'offscreen_waiting'];
+    'offscreen_catching_up', 'offscreen_rebuilding', 'offscreen_redrawing', 'offscreen_waiting', 'topping_up'];
+  const OFFSCREEN_MODES = ['offscreen_catching_up', 'offscreen_rebuilding', 'offscreen_redrawing', 'offscreen_waiting'];
   // what each offscreen mode becomes when its hidden pane is swapped in
-  const SWAPS_TO = { offscreen_catching_up: 'catching_up', offscreen_redrawing: 'redrawing', offscreen_waiting: 'live' };
+  const SWAPS_TO = { offscreen_catching_up: 'catching_up', offscreen_rebuilding: 'catching_up',
+    offscreen_redrawing: 'redrawing', offscreen_waiting: 'live' };
   const TRANSCRIPT_MOVES = new Set([
     // the server's replay is over (replay_done), or a redraw ends (ready)
     'catching_up>live', 'redrawing>live',
-    'offscreen_catching_up>offscreen_waiting', 'offscreen_redrawing>offscreen_waiting',
+    'offscreen_catching_up>offscreen_waiting', 'offscreen_rebuilding>offscreen_waiting',
+    'offscreen_redrawing>offscreen_waiting',
     // the chat is cleared with no switch under way
     'live>redrawing', 'offscreen_waiting>offscreen_redrawing',
     // the hidden pane is swapped in
@@ -406,6 +408,8 @@
   const TRANSCRIPT_MOVES_WITH_PANE = new Set([
     // a (re)connect for a switch, or a clear during the server's replay
     ...TRANSCRIPT_MODES.map(m => m + '>offscreen_catching_up'),
+    // a reconnect the server could not top up, for the chat on screen
+    ...['live', 'catching_up', 'redrawing', 'topping_up', 'offscreen_waiting'].map(m => m + '>offscreen_rebuilding'),
     // a clear while switching or opening, once the server's replay is over
     ...['live', 'redrawing', 'offscreen_redrawing', 'offscreen_waiting'].map(m => m + '>offscreen_redrawing'),
   ]);
@@ -866,12 +870,8 @@
         <label class="notice-switch">switch <select class="ms-select" data-agent="${agent}" aria-label="${cap(agent)} model">${opts}</select></label>
         <button class="notice-retry" data-retry="${o}">↻ retry with @${o}</button>
       </div>`;
-    div.querySelector('.notice-x').addEventListener('click', () => div.remove());
-    div.querySelector('.ms-select').addEventListener('change', e => switchModel(agent, e.target.value));
-    div.querySelector('.notice-retry').addEventListener('click', () => {
-      const body = state.lastUserText.replace(/@(claude|codex|all)\b/gi, '').trim();
-      sendInput(`@${o} ${body}`.trim());
-    });
+    // its controls are answered by the transcript's delegated handlers
+    // (cardClick / cardChange), so a paint restored from the device works
     const wasPinned = pinned();
     container().appendChild(div);
     if (!offscreen()) { updateEmpty(); follow(wasPinned); }
@@ -1088,9 +1088,11 @@
   //   $$…$$  \[…\]  display maths (within one paragraph: mdInline never sees
   //                 a blank line)
   //   \(…\)  $…$    inline maths. A single $ opens only before a non-space
-  //                 and closes only after one, never before a digit — so
-  //                 "it costs $5 and $10" is prose, as in Pandoc
-  const INLINE = /(`+)([\s\S]*?)\1|(\\\$)|\$\$([^$]+?)\$\$|\\\[([\s\S]+?)\\\]|\\\(([^\n]+?)\\\)|\$([^\s$](?:[^$\n]*?[^\s$\\])?)\$(?!\d)|\[([^\]\n]*)\]\(\s*([^()\s]+)\s*\)|\*\*([\s\S]+?)\*\*|\*([^*\n]+)\*|(https?:\/\/[^\s`<>*]+)/;
+  //                 and closes only after one, never before a letter or a
+  //                 digit — so "it costs $5 and $10" and "$HOME/$USER" are
+  //                 prose, as in Pandoc — and what looks like shell
+  //                 variables ($PATH$, ${HOME}/$) is declined (shellish)
+  const INLINE = /(`+)([\s\S]*?)\1|(\\\$)|\$\$([^$]+?)\$\$|\\\[([\s\S]+?)\\\]|\\\(([^\n]+?)\\\)|\$([^\s$](?:[^$\n]*?[^\s$\\])?)\$(?![A-Za-z0-9])|\[([^\]\n]*)\]\(\s*([^()\s]+)\s*\)|\*\*([\s\S]+?)\*\*|\*([^*\n]+)\*|(https?:\/\/[^\s`<>*]+)/;
   const URL_TAIL = /[.,;:!?'"\)\]\}]+$/;
   const mk = (tag, cls) => {
     const e = document.createElement(tag);
@@ -1105,6 +1107,11 @@
     a.textContent = label;
     return a;
   }
+  // a $…$ candidate that reads as shell, not maths: an upper-case name of
+  // four or more characters that starts with two letters ($PATH$, $HOME/…;
+  // $ABC$ and $N_0$ stay maths), or a braced one (${HOME}), at its start
+  const SHELL_VAR = /^(?:[A-Z]{2}[A-Z0-9_]{2,}|\{[A-Za-z_][A-Za-z0-9_]*\})(?:$|[\/:.,;\s-])/;
+  const shellish = body => SHELL_VAR.test(body);
   function mdInline(text, out) {
     let s = String(text == null ? '' : text);
     for (let guard = 0; guard < 2000; guard++) {
@@ -1117,7 +1124,12 @@
         out.appendChild(c);
       } else if (m[3] !== undefined) out.appendChild(document.createTextNode('$'));
       else if (m[4] !== undefined || m[5] !== undefined) out.appendChild(mathNode(m[4] ?? m[5], true, m[0]));
-      else if (m[6] !== undefined || m[7] !== undefined) out.appendChild(mathNode(m[6] ?? m[7], false, m[0]));
+      else if (m[7] !== undefined && shellish(m[7])) {
+        // not maths: the dollar is prose, and the rest is read again after it
+        out.appendChild(document.createTextNode('$'));
+        s = s.slice(m.index + 1);
+        continue;
+      } else if (m[6] !== undefined || m[7] !== undefined) out.appendChild(mathNode(m[6] ?? m[7], false, m[0]));
       else if (m[8] !== undefined) {
         // anything that is not plain http(s) — javascript:, data:, mailto: —
         // is never linkified; the source text shows as it was written
@@ -1619,8 +1631,12 @@
   //   redrawing             — the chat was cleared (resume / new chat) and is
   //                           being drawn again on screen, until the next ready;
   //   offscreen_catching_up — a switched-to chat's history is being built in
-  //                           a hidden pane while the old view stays on screen
-  //                           (no blank flash);
+  //                           a hidden pane while its cached paint (or
+  //                           nothing) stays on screen;
+  //   offscreen_rebuilding  — a reconnect the server could not top up: the
+  //                           chat on screen is built again in a hidden pane,
+  //                           which lands at the words the reader had (the
+  //                           pane carries that place: paneKeeps);
   //   offscreen_redrawing   — a cleared chat is being drawn in a hidden pane;
   //   offscreen_waiting     — the hidden pane has the history; it swaps in at
   //                           the opening chat's first live ready;
@@ -1642,13 +1658,17 @@
   const layoutDeferred = () => serverReplay() || offscreen();
   function serverReplay() {
     return state.transcriptMode === 'catching_up' || state.transcriptMode === 'offscreen_catching_up'
-      || state.transcriptMode === 'topping_up';
+      || state.transcriptMode === 'offscreen_rebuilding' || state.transcriptMode === 'topping_up';
   }
-  function setTranscriptMode(to, freshPane = null) {
+  // the hidden pane and where it should land (a reading anchor, for a
+  // rebuild of the chat on screen): data of the offscreen_ modes, set and
+  // dropped only here, together
+  let paneKeeps = null;
+  function setTranscriptMode(to, freshPane = null, keep = null) {
     if (!transcriptMove(state.transcriptMode, to, !!freshPane)) return false;
     state.transcriptMode = to;
-    if (!OFFSCREEN_MODES.includes(to)) replayBuffer = null;
-    else if (freshPane) replayBuffer = freshPane;
+    if (!OFFSCREEN_MODES.includes(to)) { replayBuffer = null; paneKeeps = null; }
+    else if (freshPane) { replayBuffer = freshPane; paneKeeps = to === 'offscreen_rebuilding' ? keep : null; }
     return true;
   }
   const raf = typeof window.requestAnimationFrame === 'function'
@@ -4064,19 +4084,77 @@
         `<button data-i="${i}">${esc(o)}</button>`).join('')}
       <button data-i="-1">Dismiss</button></div>
       <div class="card-note">auto-dismissed after 2 minutes if unanswered</div>`;
-    div.addEventListener('click', e => {
-      const b = e.target.closest('button[data-i]');
-      if (!b || div.classList.contains('answered')) return;
-      const i = Number(b.dataset.i);
-      // names the question it answers: a later question waiting behind this
-      // one can never be answered by a stale click
-      answerCard(div, '/choice', { index: i >= 0 ? i : null, request_id: ev.request_id },
-        i >= 0 ? `you picked: ${ev.options[i]}` : 'dismissed');
-    });
+    div.classList.add('choice');
+    if (ev.request_id != null) div.dataset.requestId = String(ev.request_id);
     container().appendChild(div);
     liveCard = div;
     if (!offscreen()) { updateEmpty(); follow(wasPinned); }
   }
+  // ── the cards' controls, delegated ──
+  // Every interactive card in the transcript (an out-of-credits notice, a
+  // choice, a permission, a lasso offer) keeps what its buttons need in its
+  // own attributes, and is answered HERE, on the transcript: a paint put back
+  // from the device or the switch cache is plain HTML with no listeners of its
+  // own, and must work exactly as the live one did.
+  const reqId = card => (card.dataset.requestId != null && card.dataset.requestId !== ''
+    ? (/^\d+$/.test(card.dataset.requestId) ? Number(card.dataset.requestId) : card.dataset.requestId) : undefined);
+  function cardClick(e) {
+    const t = e.target;
+    if (!t || typeof t.closest !== 'function') return false;
+    const notice = t.closest('.msg.notice.exhaust');
+    if (notice) {
+      if (t.closest('.notice-x')) { notice.remove(); return true; }
+      const retry = t.closest('.notice-retry');
+      if (retry) {
+        const body = state.lastUserText.replace(/@(claude|codex|all)\b/gi, '').trim();
+        sendInput(`@${retry.dataset.retry} ${body}`.trim());
+        return true;
+      }
+      return false;
+    }
+    const choice = t.closest('.msg.card.choice');
+    if (choice) {
+      const b = t.closest('button[data-i]');
+      if (!b || b.disabled || choice.classList.contains('answered')) return true;
+      const i = Number(b.dataset.i);
+      // names the question it answers: a later question waiting behind this
+      // one can never be answered by a stale click
+      answerCard(choice, '/choice', { index: i >= 0 ? i : null, request_id: reqId(choice) },
+        i >= 0 ? `you picked: ${b.textContent}` : 'dismissed');
+      return true;
+    }
+    const perm = t.closest('.msg.card.perm');
+    if (perm) {
+      const allow = t.closest('.allow'), deny = t.closest('.deny');
+      if (!allow && !deny) return false;
+      answerCard(perm, '/permission', { allow: !!allow, request_id: reqId(perm) }, allow ? 'allowed' : 'denied');
+      return true;
+    }
+    const lasso = t.closest('.msg.card.lasso');
+    if (lasso) {
+      if (t.closest('[data-act="lasso-no"]')) {
+        lasso.classList.add('answered');
+        for (const b of lasso.querySelectorAll('button')) b.disabled = true;
+        return true;
+      }
+      const b = t.closest('button[data-n]');
+      if (!b || b.disabled) return true;
+      b.disabled = true;
+      b.textContent = b.dataset.n === 'all' ? 'attaching…' : 'attached';
+      sendInput('/lasso attach ' + b.dataset.n);
+      return true;
+    }
+    return false;
+  }
+  function cardChange(e) {
+    const sel = e.target && typeof e.target.closest === 'function' ? e.target.closest('.msg.notice.exhaust .ms-select') : null;
+    if (!sel) return false;
+    switchModel(sel.dataset.agent, sel.value);
+    return true;
+  }
+  els.chat.addEventListener('click', cardClick);
+  els.chat.addEventListener('change', cardChange);
+
   // ── the lasso card ──
   // What a `/lasso <words>` (or a bot's `lasso:` line) turned up: past
   // discussions, pages read in the browser, papers in the reader's own
@@ -4107,18 +4185,6 @@
         <button data-n="${i + 1}">attach</button></div>`).join('')}
       ${rows.length ? `<div class="opts"><button data-n="all">Attach all</button>
         <button data-act="lasso-no">Dismiss</button></div>` : ''}`;
-    div.addEventListener('click', async e => {
-      if (e.target.closest('[data-act="lasso-no"]')) {
-        div.classList.add('answered');
-        for (const b of div.querySelectorAll('button')) b.disabled = true;
-        return;
-      }
-      const b = e.target.closest('button[data-n]');
-      if (!b || b.disabled) return;
-      b.disabled = true;
-      b.textContent = b.dataset.n === 'all' ? 'attaching…' : 'attached';
-      await sendInput('/lasso attach ' + b.dataset.n);
-    });
     container().appendChild(div);
     if (!offscreen()) { updateEmpty(); follow(wasPinned); }
   }
@@ -4148,12 +4214,7 @@
       <span class="path">${esc(ev.path)}</span>${ev.reason ? `<br>${esc(ev.reason)}` : ''}</div>
       <div class="acts"><button class="allow">Allow</button><button class="deny">Deny</button></div>
       <div class="card-note">auto-denied after 2 minutes if unanswered</div>`;
-    div.querySelector('.allow').addEventListener('click', () => {
-      answerCard(div, '/permission', { allow: true, request_id: ev.request_id }, 'allowed');
-    });
-    div.querySelector('.deny').addEventListener('click', () => {
-      answerCard(div, '/permission', { allow: false, request_id: ev.request_id }, 'denied');
-    });
+    if (ev.request_id != null) div.dataset.requestId = String(ev.request_id);
     container().appendChild(div);
     liveCard = div;
     if (!offscreen()) { updateEmpty(); follow(wasPinned); }
@@ -4868,7 +4929,9 @@
   function renderWhere() {
     const sub = document.getElementById('st-where');
     if (!sub) return;
-    const c = state.currentSid ? findChat(state.currentSid) : null;
+    // a switch in flight describes the chat it is going to, never the last one
+    const sid = switchTarget() || state.currentSid;
+    const c = sid ? findChat(sid) : null;
     sub.textContent = c && c.project ? c.project : '';
     sub.style.setProperty('--hue', c && c.pid ? projectHue(c.pid) : 0);
     sub.hidden = !(c && c.project);
@@ -5118,19 +5181,48 @@
   // epoch and seq it was drawn to
   const cursorOk = c => !!c && !!c.epoch && c.seq > 0;
   function setSyncing(on) { if (els.sync) els.sync.hidden = !on; }
+  // Everything on screen that belongs to ONE chat: its live answers and
+  // cards, whose turn it is, its title, models, efforts and context, its
+  // transcript. Put back to nothing in one place, on every switch, before
+  // anything of the next chat is painted — so nothing of chat A is ever seen
+  // under chat B. The next chat's own status (pinned by the server, sent on
+  // every connect) fills the header and the panel again.
+  function resetChatView() {
+    stopTyping();
+    state.streams = {};
+    liveCard = null;
+    resetLanes();
+    setRoomTurn('idle');
+    for (const a of AGENTS) {
+      state.models[a] = null; state.effort[a] = null; state.ctxStat[a] = null;
+      state.relay[a] = null; state.activity[a] = null; state.exhausted[a] = null;
+    }
+    state.facts = { route: '', project: '' };
+    state.lastUserText = '';
+    if (els.stTitle) els.stTitle.textContent = '';
+    els.stCtx.textContent = '';
+    document.title = 'council';
+    els.transcript.innerHTML = '';
+    els.jump.hidden = true;
+    renderAvatars();
+    renderAgentsPanel();
+  }
   function switchTo(sid) {
     if (!sid) return;
     if (sid === state.currentSid && !switchTarget()) return; // already live: nothing to do
     snapshotCurrent();
     showQueued(0);               // the old chat's waiting messages stay with it
     setAttachMode('switching', sid);
+    resetChatView();
     // …and a different conversation: the pill belongs to the chat it was
     // clicked in and the memory is rebuilt from the incoming replay, so
     // neither of them travels across the switch
     state.routeSticky = '';
     renderRoutes();
     syncHash(sid);                          // reflect the target chat in the URL now
+    renderWhere();
     const cached = cacheGet(sid);
+    updateEmpty();
     if (cached) {
       els.transcript.innerHTML = cached.html;
       mathIn(els.transcript);
@@ -5160,12 +5252,11 @@
     const sid = switchTarget();
     const cached = sid ? sessionCache.get(sid) : null;
     const buf = replayBuffer;
+    // a rebuild of the chat already on screen: the reader stays on the words
+    // they were reading (the pane's own data, gone with the pane)
+    const anchor = paneKeeps;
     setTranscriptMode(SWAPS_TO[state.transcriptMode]);
     const sameAsCached = !!cached && cached.html === buf.innerHTML;
-    // a rebuild of the chat already on screen (a reconnect the server could
-    // not top up): the reader stays on the words they were reading
-    const anchor = rebuildAnchor;
-    rebuildAnchor = null;
     els.transcript.innerHTML = '';
     while (buf.firstChild) els.transcript.appendChild(buf.firstChild);
     layoutRounds();
@@ -5174,7 +5265,6 @@
     if (sameAsCached && !cached.atBottom) { if (!restoreAnchor(cached.read)) els.jump.hidden = atBottom(); }
     else if (!restoreAnchor(anchor)) settleBottom();
   }
-  let rebuildAnchor = null;   // where the reader was when a rebuild began, or null
   function endSwitch() {
     flushReplayBuffer();
     setAttachMode('open');
@@ -6407,8 +6497,8 @@
   }
   function prepFull() {
     if (switchTarget() || els.transcript.children.length) {
-      if (!switchTarget()) rebuildAnchor = readingAnchor();
-      setTranscriptMode('offscreen_catching_up', document.createElement('div'));
+      if (switchTarget()) setTranscriptMode('offscreen_catching_up', document.createElement('div'));
+      else setTranscriptMode('offscreen_rebuilding', document.createElement('div'), readingAnchor());
       state.streams = {};
       liveCard = null;
       resetLanes();
@@ -6539,7 +6629,8 @@
     return linked;
   }
   function paintSnap(snap) {
-    if (!snap || state.transcriptMode !== 'catching_up' || els.transcript.children.length) return false;
+    if (!snap || bootMode !== 'reading_device' || state.transcriptMode !== 'catching_up'
+      || els.transcript.children.length) return false;
     els.transcript.innerHTML = snap.html;
     mathIn(els.transcript);
     updateEmpty();
@@ -6554,22 +6645,33 @@
     cachePut(snap.sid, snap);
     return true;
   }
-  let booted = false;
-  function boot() {
-    if (booted) return;
-    booted = true;
+  // How the page starts. One of BOOT_MODES, kept in bootMode and moved only
+  // by setBootMode, which refuses anything but the one move:
+  //   reading_device — the page is reading this chat's paint from the device
+  //                    (nothing has been asked of the server yet); a paint
+  //                    that arrives now is drawn;
+  //   streaming      — the stream to the server is open; a paint from the
+  //                    device that arrives now is too late and is not drawn.
+  // The device read ending, or a short timeout (a slow store is no reason to
+  // sit blank), each asks for the one move; whichever comes second is refused.
+  const BOOT_MODES = Object.freeze(['reading_device', 'streaming']);
+  let bootMode = 'reading_device';
+  function bootMove(from, to) { return from === 'reading_device' && to === 'streaming'; }
+  function setBootMode(to) {
+    if (!BOOT_MODES.includes(to) || !bootMove(bootMode, to)) return false;
+    bootMode = to;
     openStream();
+    return true;
   }
   {
     const sid = bootChat();
     if (sid && sid !== hashSid()) syncHash(sid);
     const memo = readMemo();
     if (sid && snapStore && memo && memo.sid === sid && memo.snap) {
-      // never wait long on the device: a slow store is no reason to sit blank
-      const late = setTimeout(boot, 400);
-      loadSnap(sid).then(snap => { if (!booted) paintSnap(snap); }).catch(() => { })
-        .then(() => { clearTimeout(late); boot(); });
-    } else boot();
+      const late = setTimeout(() => setBootMode('streaming'), 400);
+      loadSnap(sid).then(snap => paintSnap(snap)).catch(() => { })
+        .then(() => { clearTimeout(late); setBootMode('streaming'); });
+    } else setBootMode('streaming');
   }
 
   // exposed for the DOM test harness
@@ -6583,7 +6685,8 @@
     STRIP_MODES, setStripMode, updateStrip, summonBlocks, summonBriefs, briefTitle,
     setDetailFor,
     renderModelSwitcher, refreshPresendWarn, presendExhausted,
-    noteAgentTurn, exhaustReason, modelsFor, effortsFor,
+    noteAgentTurn, exhaustReason, modelsFor, effortsFor, resetChatView,
+    BOOT_MODES, bootMove, setBootMode, bootMode: () => bootMode, TRANSCRIPT_MODES_ALL: TRANSCRIPT_MODES,
     laneEvent, hashSid, syncHash, routeHash, chatParam,
     renderTasks, rescanTasks, mergeTaskLists, taskKey, taskState: () => lastMerge,
     TASK_ATTENTION, setTaskAttention, refreshTaskAttention,
