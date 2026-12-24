@@ -37,6 +37,7 @@ import { attachWs } from '../review/ws.mjs';
 import * as keys from '../shared/keys.mjs';
 import { isLocalDirect } from '../shared/local.mjs';
 import { formatDictation } from '../shared/dictation-cleanup.mjs';
+import { routeNote } from '../shared/note-route.mjs';
 import { transcribeRequest, whisperStatus, resolveEngine } from '../shared/transcribe.mjs';
 import { cohereTranscribeRequest, cohereStatus, prewarmCohere, cohereBroker } from '../shared/cohere-transcribe.mjs';
 import { attachCohereLive, liveStatus } from '../shared/cohere-live.mjs';
@@ -1439,6 +1440,19 @@ export function handler(req, res) {
   }
   if (req.method === 'GET' && transcriptionPath) {
     res.writeHead(200, JSON_HEAD).end(JSON.stringify({ ok: true, ...whisperStatus(), claude:claudeDictationStatus(), cohere:{ ...cohereStatus(), live: liveStatus().mode }, last_upload:transcriptionUploadStatus() }));
+    return;
+  }
+  // reading notes: which bot should answer them? A small model reads the
+  // reader's covering message (frontends/shared/note-route.mjs). `to` is null
+  // when no model could answer; the page then sends the notes untagged.
+  if (req.method === 'POST' && url === '/notes/route') {
+    readBody(req, res, 8000, async data => {
+      const abort = new AbortController();
+      res.on('close', () => { if (!res.writableEnded) abort.abort(); });
+      const r = await routeNote(data.text, { signal: abort.signal });
+      if (res.destroyed) return;
+      res.writeHead(200, JSON_HEAD).end(JSON.stringify({ ok: true, ...r }));
+    });
     return;
   }
   // a checklist tick: the item's text and its new state, to the bridge, which

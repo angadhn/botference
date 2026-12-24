@@ -76,14 +76,14 @@ export async function formatDictation(data,result,{signal,run=runCleanup}={}) {
     return withCleanupLabel({...result,body:{...result.body,cleanup:'unavailable',warning:'Formatting unavailable; original transcript returned.'}});
   }
 }
-export async function runHaiku(text,{signal,format='email'}={}) {
+export async function runHaiku(text,{signal,format='email',prompt=promptFor(format)}={}) {
   if(busy)throw new Error('formatter busy');
   if(signal?.aborted)throw new Error('cancelled');
   busy=true;
   try {return await new Promise((resolve,reject)=>{
     const bin=process.env.FNDICTATE_CLAUDE_CLI || path.join(os.homedir(),'.local/bin/claude');
     const env=Object.fromEntries(['HOME','PATH','USER','LOGNAME','LANG','TMPDIR'].filter(k=>process.env[k]).map(k=>[k,process.env[k]]));
-    const child=spawn(bin,['--print','--model','haiku','--safe-mode','--tools','','--strict-mcp-config','--no-session-persistence','--output-format','text','--system-prompt',promptFor(format)],{cwd:os.tmpdir(),env,stdio:['pipe','pipe','pipe']});
+    const child=spawn(bin,['--print','--model','haiku','--safe-mode','--tools','','--strict-mcp-config','--no-session-persistence','--output-format','text','--system-prompt',prompt],{cwd:os.tmpdir(),env,stdio:['pipe','pipe','pipe']});
     let out='',settled=false;
     const finish=(error)=>{if(settled)return;settled=true;clearTimeout(timer);signal?.removeEventListener('abort',abort);error?reject(error):resolve(out);};
     const abort=()=>{child.kill('SIGKILL');finish(new Error('cancelled'));};
@@ -98,16 +98,23 @@ export async function runHaiku(text,{signal,format='email'}={}) {
 }
 
 let haikuRetryAt=0;
-export async function runCleanup(text,{signal,format='email',haiku=runHaiku,codex=runCodex}={}) {
+// `prompt` replaces the format's own prompt: the same Haiku-then-Luna switch serves other small jobs (frontends/shared/note-route.mjs).
+export async function runCleanup(text,{signal,format='email',prompt,accept,haiku=runHaiku,codex=runCodex}={}) {
+  const job=prompt ? {signal,format,prompt} : {signal,format};
   if(Date.now()>=haikuRetryAt) {
-    try{return {text:await haiku(text,{signal,format}),model:'haiku'};}
-    catch{haikuRetryAt=Date.now()+60*60*1000;}
+    try {
+      const answer=await haiku(text,job);
+      if(!accept || accept(answer))return {text:answer,model:'haiku'};
+    } catch(error) {
+      if(signal?.aborted)throw error;
+      if(error?.message!=='formatter busy')haikuRetryAt=Date.now()+60*60*1000;
+    }
   }
   if(signal?.aborted)throw new Error('cancelled');
-  return {text:await codex(text,{signal,format}),model:'codex-luna'};
+  return {text:await codex(text,job),model:'codex-luna'};
 }
 let codexBusy=false;
-export async function runCodex(text,{signal,format='email'}={}) {
+export async function runCodex(text,{signal,format='email',prompt=promptFor(format)}={}) {
   if(codexBusy || signal?.aborted)throw new Error('unavailable');
   codexBusy=true;
   const dir=fs.mkdtempSync(path.join(os.tmpdir(),'bf-email-'));
@@ -124,7 +131,7 @@ export async function runCodex(text,{signal,format='email'}={}) {
     const timer=setTimeout(abort,25000);
     signal?.addEventListener('abort',abort,{once:true});
     child.on('error',finish);child.on('close',code=>finish(code===0?null:new Error('formatter failed')));
-    child.stdin.on('error',()=>{});child.stdin.end(promptFor(format)+'\n\n'+JSON.stringify({dictation:text}));
+    child.stdin.on('error',()=>{});child.stdin.end(prompt+'\n\n'+JSON.stringify({dictation:text}));
     if(signal?.aborted)abort();
   });}finally{codexBusy=false;fs.rmSync(dir,{recursive:true,force:true});}
 }
