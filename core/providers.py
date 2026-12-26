@@ -70,13 +70,22 @@ def get_context_window(model: str) -> int:
 
 
 
+# The yield line: the share of a model's context window at which the room asks
+# it to hand over. Large windows yield early (long contexts cost more per turn
+# and answers thin out well before the window is full); small ones later.
+LARGE_WINDOW_TOKENS = 800_000
+LARGE_WINDOW_YIELD = 0.25
+SMALL_WINDOW_YIELD = 0.45
+
+
 def percent_of_limit(input_tokens: int, output_tokens: int,
                      tool_result_est: int, context_window: int) -> float:
     """Projected next-turn usage as %% of yield limit. 100 = yield now.
 
-    Threshold: 20%% for windows >= 1M tokens, 45%% for smaller windows.
+    Threshold: 25%% for windows of 800k tokens or more, 45%% for smaller ones.
     """
-    threshold = 0.20 if context_window >= 1_000_000 else 0.45
+    threshold = (LARGE_WINDOW_YIELD if context_window >= LARGE_WINDOW_TOKENS
+                 else SMALL_WINDOW_YIELD)
     limit = context_window * threshold
     if limit <= 0:
         return 0.0

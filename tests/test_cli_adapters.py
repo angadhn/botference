@@ -1082,7 +1082,7 @@ class TestContextPercent:
         """Claude context_percent uses occupancy_tokens; tool_result_tokens_estimate is ignored.
 
         occupancy_tokens=180_000, tool_result_tokens_estimate=20_000, text="".
-        Expected: 180_000 / (1M * 0.20) * 100 = 90.0 (not 100.0)."""
+        Expected: 180_000 / (1M * 0.25) * 100 = 72.0 (not 80.0)."""
         adapter = ClaudeAdapter(model="claude-opus-4-6")
         resp = AdapterResponse(
             text="",
@@ -1092,7 +1092,7 @@ class TestContextPercent:
             tool_result_tokens_estimate=20_000,
             context_window=1_000_000,
         )
-        assert adapter.context_percent(resp) == pytest.approx(90.0)
+        assert adapter.context_percent(resp) == pytest.approx(72.0)
 
     def test_claude_context_percent_uses_occupancy_from_fixture(self):
         """Claude context_percent uses occupancy_tokens from assistant event usage.
@@ -1232,7 +1232,7 @@ class TestContextPercent:
                cache_read_tokens=1281129, tool_result_tokens_estimate=50000,
                context_window=1000000.
         Expected: base=105000, projected=105000+500=105500,
-                  pct = 105500 / (1M * 0.20) * 100 = 52.75%
+                  pct = 105500 / (1M * 0.25) * 100 = 42.2%
         Bug (before fix): uses cumulative result fields → ~715%."""
         adapter = ClaudeAdapter(model="claude-opus-4-6")
         resp = AdapterResponse(
@@ -1245,7 +1245,7 @@ class TestContextPercent:
             context_window=1_000_000,
         )
         pct = adapter.context_percent(resp)
-        assert pct == pytest.approx(52.75)
+        assert pct == pytest.approx(42.2)
 
 # ── AdapterResponse construction ─────────────────────────────
 
@@ -2070,16 +2070,16 @@ class TestNormalizedContextPercent:
 
     Claude formula: occupancy_tokens + text//4, divided by (window * threshold) * 100.
     Codex formula: turn_input_tokens / (window * threshold) * 100.
-    Threshold is 0.20 for window >= 1M, 0.45 for window < 1M.
+    Threshold is 0.25 for windows of 800k or more, 0.45 for smaller ones.
     100% means "yield now".
     """
 
     def test_claude_100pct_means_yield(self):
-        """Claude: occupancy_tokens=200000 → 200000 / (1M * 0.20) * 100 = 100.0 → yield now."""
+        """Claude: occupancy_tokens=250000 → 250000 / (1M * 0.25) * 100 = 100.0 → yield now."""
         adapter = ClaudeAdapter(model="claude-opus-4-6")
         resp = AdapterResponse(
             text="",
-            occupancy_tokens=200_000,
+            occupancy_tokens=250_000,
             context_window=1_000_000,
         )
         pct = adapter.context_percent(resp)
@@ -2110,12 +2110,20 @@ class TestNormalizedContextPercent:
         pct = adapter.context_percent(resp)
         assert pct == pytest.approx(50.0)
 
+    def test_a_window_of_800k_or_more_uses_the_large_line(self):
+        """872k counts as large: 218k / (872k * 0.25) = 100%; 799,999 does not."""
+        adapter = CodexAdapter(model="gpt-5.4")
+        large = AdapterResponse(text="", turn_input_tokens=218_000, context_window=872_000)
+        assert adapter.context_percent(large) == pytest.approx(100.0)
+        small = AdapterResponse(text="", turn_input_tokens=180_000, context_window=799_999)
+        assert adapter.context_percent(small) == pytest.approx(180_000 / (799_999 * 0.45) * 100)
+
     def test_tool_heavy_turn_does_not_inflate_claude_percent(self):
         """Claude: tool_result_tokens_estimate does NOT inflate context_percent.
 
         Two responses with occupancy_tokens=100k, context_window=1M:
-        - no tools:   100000 / (1M * 0.20) * 100 = 50.0%
-        - with tools:  100000 / (1M * 0.20) * 100 = 50.0% (same)
+        - no tools:   100000 / (1M * 0.25) * 100 = 40.0%
+        - with tools:  100000 / (1M * 0.25) * 100 = 40.0% (same)
         Under old semantics tool_result would have inflated to 75%."""
         adapter = ClaudeAdapter(model="claude-opus-4-6")
         resp_no_tools = AdapterResponse(
@@ -2132,8 +2140,8 @@ class TestNormalizedContextPercent:
         pct_no_tools = adapter.context_percent(resp_no_tools)
         pct_with_tools = adapter.context_percent(resp_with_tools)
 
-        assert pct_no_tools == pytest.approx(50.0)
-        assert pct_with_tools == pytest.approx(50.0)
+        assert pct_no_tools == pytest.approx(40.0)
+        assert pct_with_tools == pytest.approx(40.0)
 
 
 # ── context_tokens (raw display value) ───────────────────────
